@@ -1,0 +1,120 @@
+-- The byte-level SVM input: the Agave sBPF v1 serialized parameter buffer a program receives
+-- (lean-svm `LeanSVM/Verify/World.lean` `serializeMem` / `slotByte`, `LeanSVM/Types.lean` `ABI`):
+--   u64 number of accounts; per account either a full slot
+--     [0xFF, is_signer, is_writable, is_executable, 0 ×4, key 32, owner 32, lamports u64,
+--      data_len u64, data, 10240 bytes of realloc room + alignment to 8, rent_epoch u64]
+--   or, for a repeated key, an 8-byte stub [index of its first slot, 0 ×7];
+--   then u64 instruction-data length, the data, and the program id.
+-- Proved once here: reading a field at its serialized address gives the account model's field.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, replicate, length-append, length-replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from native.Nat use zero-add, add-zero, suc-add
+from svm.Bytes use rd, wr, le, length-le, rd-app-r, rd-app-l, wr-app-r, wr-app-l
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld
+
+-- ABI offsets inside a full slot (lean-svm `ABI`)
+abbrev pub accIsSignerOffset : ℕ
+accIsSignerOffset = 1
+abbrev pub accIsWritableOffset : ℕ
+accIsWritableOffset = 2
+abbrev pub accKeyOffset : ℕ
+accKeyOffset = 8
+abbrev pub accOwnerOffset : ℕ
+accOwnerOffset = 40
+abbrev pub accLamportsOffset : ℕ
+accLamportsOffset = 72
+abbrev pub accDataLenOffset : ℕ
+accDataLenOffset = 80
+abbrev pub accDataOffset : ℕ
+accDataOffset = 88
+abbrev pub maxPermittedDataIncrease : ℕ
+maxPermittedDataIncrease = 10240
+
+abbrev pub bit : Bool → ℕ
+bit b = cond b 1 0
+
+-- the 88-byte slot header
+unfoldable pub slotHdr : Bool → Bool → ℕ → Account → List ℕ
+slotHdr s w k a = [ 255, bit s, bit w, bit a.executable, 0, 0, 0, 0 ] ++ (le 32 k ++ (le 32 a.owner ++ (le 8 a.lamports ++ le 8 (length a.bytes))))
+
+-- realloc room, alignment, rent epoch
+unfoldable pub slotTail : ℕ → List ℕ
+slotTail len = replicate (maxPermittedDataIncrease + ((len + 7) / 8 * 8 - len)) 0 ++ le 8 0
+
+unfoldable pub fullSlot : Bool → Bool → ℕ → Account → List ℕ
+fullSlot s w k a = slotHdr s w k a ++ (a.bytes ++ slotTail (length a.bytes))
+
+-- index of the first occurrence of `k`
+unfoldable pub firstIdx : ℕ → List ℕ → ℕ
+firstIdx k [] = 0
+firstIdx k (x ∷ xs) = cond (eqb k x) 0 (suc (firstIdx k xs))
+
+unfoldable pub slotAt : Ix → Db → ℕ → List ℕ
+slotAt ix db j = cond (isDup ix j) (le 8 (firstIdx (key ix j) ix.accs))
+  (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)))
+
+-- the slots of accounts j .. j+n-1
+unfoldable pub slots : Ix → Db → ℕ → ℕ → List ℕ
+slots ix db j zero = []
+slots ix db j (suc n) = slotAt ix db j ++ slots ix db (suc j) n
+
+-- the serialized input of instruction `ix` over database `db`
+unfoldable pub image : Ix → Db → List ℕ
+image ix db = le 8 (nAccs ix) ++ (slots ix db 0 (nAccs ix) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)))
+
+-- where account i's slot starts, and its data
+unfoldable pub slotAddr : Ix → Db → ℕ → ℕ
+slotAddr ix db i = 8 + length (slots ix db 0 i)
+
+unfoldable pub dataAddr : Ix → Db → ℕ → ℕ
+dataAddr ix db i = slotAddr ix db i + accDataOffset
+
+pub length-slotHdr : (s w : Bool) (k : ℕ) (a : Account) → length (slotHdr s w k a) ≡ 88
+unfolding slotHdr
+length-slotHdr s w k a = simp (length-append, length-le) refl
+
+pub slots-split : (ix : Ix) (db : Db) (j a b : ℕ) → slots ix db j (a + b) ≡ slots ix db j a ++ slots ix db (j + a) b
+unfolding slots
+slots-split ix db j zero b = rw (zero-add b, add-zero j) refl
+slots-split ix db j (suc a) b =
+  rw (suc-add a b, slots-split ix db (suc j) a b, let e : j + suc a ≡ suc j + a = omega in e) (sym (append_assoc (slotAt ix db j) (slots ix db (suc j) a) (slots ix db (suc j + a) b)))
+
+pub slots-at : (ix : Ix) (db : Db) (i n : ℕ) → i < n → slots ix db 0 n ≡ slots ix db 0 i ++ (slotAt ix db i ++ slots ix db (suc i) (n - suc i))
+slots-at ix db i n h = ap (slots ix db 0) (let e : n ≡ i + suc (n - suc i) = omega in e) ∙ slots-split ix db 0 i (suc (n - suc i))
+  ∙ rw (zero-add i) (unfold slots in refl)
+
+-- any read inside account i's slot, at its serialized address
+pub rd-slot : (ix : Ix) (db : Db) (i w p : ℕ) → i < nAccs ix → p + w ≤ length (slotAt ix db i)
+  → rd w (image ix db) (slotAddr ix db i + p) ≡ rd w (slotAt ix db i) p
+unfolding image slotAddr
+rd-slot ix db i w p h b =
+  let S0 = slots ix db 0 i in let sl = slotAt ix db i in let R = slots ix db (suc i) (nAccs ix - suc i) in
+  let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in
+  let e : 8 + length S0 + p ≡ length (le 8 (nAccs ix)) + (length S0 + p) = rw (length-le 8 (nAccs ix)) omega in
+  rw (slots-at ix db i (nAccs ix) h, e, rd-app-r w (le 8 (nAccs ix)) ((S0 ++ (sl ++ R)) ++ T) (length S0 + p),
+      rd-app-l w (S0 ++ (sl ++ R)) T (length S0 + p) (rw (length-append S0 (sl ++ R), length-append sl R) omega),
+      rd-app-r w S0 (sl ++ R) p, rd-app-l w sl R p b) refl
+
+pub slotAt-full : (ix : Ix) (db : Db) (i : ℕ) → isDup ix i ≡ false
+  → slotAt ix db i ≡ fullSlot (isSigner ix i) (isWritable ix i) (key ix i) (db (key ix i))
+unfolding slotAt
+slotAt-full ix db i d = rw d refl
+
+pub length-fullSlot : (s w : Bool) (k : ℕ) (a : Account) → 88 + length a.bytes ≤ length (fullSlot s w k a)
+unfolding fullSlot
+length-fullSlot s w k a = rw (length-append (slotHdr s w k a) _, length-slotHdr s w k a, length-append a.bytes _) omega
+
+-- R1 (reads): a data field of account i, read at its serialized address, is the model's field
+pub rd-data : (ix : Ix) (db : Db) (i w o : ℕ) → i < nAccs ix → isDup ix i ≡ false → o + w ≤ length (db (key ix i)).bytes
+  → rd w (image ix db) (dataAddr ix db i + o) ≡ fld w db (key ix i) o
+unfolding dataAddr fld fullSlot
+rd-data ix db i w o h d b =
+  let a = db (key ix i) in let hd = slotHdr (isSigner ix i) (isWritable ix i) (key ix i) a in
+  rw (let e : slotAddr ix db i + accDataOffset + o ≡ slotAddr ix db i + (88 + o) = omega in e,
+      rd-slot ix db i w (88 + o) h (rw (slotAt-full ix db i d) (omega (length-fullSlot (isSigner ix i) (isWritable ix i) (key ix i) a))),
+      slotAt-full ix db i d, let e2 : 88 + o ≡ length hd + o = rw (length-slotHdr _ _ _ _) refl in e2,
+      rd-app-r w hd _ o, rd-app-l w a.bytes _ o b) refl

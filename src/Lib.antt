@@ -4,3 +4,4 @@ pub mod Contract
 pub mod Cpi
 pub mod Spl
 pub mod Queue
+pub mod Serial
