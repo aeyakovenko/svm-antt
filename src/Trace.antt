@@ -742,10 +742,14 @@ bind-cond true x y k = refl
 bind-cond false x y k = refl
 
 -- a CPI to a callee that dispatches on the called program is the CPI to the chosen branch
-pub invoke-cond : (b : ℕ → Bool) (f g : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (d : Db)
-  → svm.Cpi.invoke (λ c x. cond (b c.prog) (f c x) (g c x)) me cix d ≡ cond (b cix.prog) (svm.Cpi.invoke f me cix d) (svm.Cpi.invoke g me cix d)
+pub invoke-cond : (b : Ix → Bool) (f g : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (d : Db)
+  → svm.Cpi.invoke (λ c x. cond (b c) (f c x) (g c x)) me cix d ≡ cond (b cix) (svm.Cpi.invoke f me cix d) (svm.Cpi.invoke g me cix d)
 unfolding svm.Cpi.invoke
-invoke-cond b f g me cix d = bind-cond (b cix.prog) (f cix d) (g cix d) _
+invoke-cond b f g me cix d = bind-cond (b cix) (f cix d) (g cix d) _
+
+pub invoke-err : (me c : ℕ) (cix : Ix) (d d' : Db) → svm.Cpi.invoke (λ x y. err c) me cix d ≡ ok d' → ⊥
+unfolding svm.Cpi.invoke
+invoke-err me c cix d d' h = absurd cc
 
 -- ---- facts about a world depend only on its registry and PDA classification
 
