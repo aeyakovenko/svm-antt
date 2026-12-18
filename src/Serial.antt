@@ -529,7 +529,7 @@ apply-fits es db k h f = (rw (apply-lamports es db k h) f.0, rw (svm.Contract.ap
 
 -- account 0 is always its own first slot
 pub firstIdx-head : (ix : Ix) → 0 < nAccs ix → (firstIdx (key ix 0) ix.accs ≡ 0) × (isDup ix 0 ≡ false)
-unfolding firstIdx key isDup
+unfolding firstIdx key isDup mem
 firstIdx-head ix h = go ix.accs h
   where
     go : (l : List ℕ) → 0 < length l → (firstIdx (get_or l 0 0) l ≡ 0) × (mem (get_or l 0 0) (take 0 l) ≡ false)
