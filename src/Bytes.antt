@@ -153,3 +153,11 @@ le n v = wr n (replicate n 0) 0 v
 pub length-le : (n v : ℕ) → length (le n v) ≡ n
 unfolding le
 length-le n v = length-wr n (replicate n 0) 0 v ∙ length-replicate n 0
+
+-- writing 0 over a whole prefix zero-fills it
+pub wr-zero-prefix : (n : ℕ) (xs : List ℕ) → n ≤ length xs → wr n xs 0 0 ≡ std.List.◌++◌ (replicate n 0) (native.List.drop n xs)
+unfolding wr replicate
+wr-zero-prefix zero xs h = refl
+wr-zero-prefix (suc n) [] h = absurd omega
+wr-zero-prefix (suc n) (x ∷ xs) h =
+  rw (wr-app-r n [ 0 ] xs 0 0) (ap (λ r. 0 ∷ r) (wr-zero-prefix n xs omega))

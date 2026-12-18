@@ -8,13 +8,13 @@
 -- Proved once here: reading a field at its serialized address gives the account model's field.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from native.Bool use leb, ltb, eqb
-from native.List use length, replicate, length-append, length-replicate
+from native.List use length, replicate, length-append, length-replicate, drop, drop-length
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
-from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from native.Nat use zero-add, add-zero, suc-add
-from svm.Bytes use rd, wr, le, length-le, length-wr, rd-app-r, rd-app-l, wr-app-r, wr-app-l
-from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd-same, put-other, nonDup-ne
+from svm.Bytes use rd, wr, le, length-le, length-wr, wr-wr, wr-zero-prefix, rd-app-r, rd-app-l, wr-app-r, wr-app-l
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne
 
 -- ABI offsets inside a full slot (lean-svm `ABI`)
 abbrev pub accIsSignerOffset : ℕ
@@ -169,3 +169,52 @@ wr-data ix db i w o v h d b =
       wr-app-l w (hd ++ (a.bytes ++ tl)) R (length hd + o) v (rw (length-append hd _, length-append a.bytes tl) omega),
       wr-app-r w hd (a.bytes ++ tl) o v, wr-app-l w a.bytes tl o v b)
     (sym (rw (slots-at ix db' i (nAccs ix) h, s0, r0, sl) refl))
+
+-- the generic step: a write inside account i's slot that turns the slot into the slot of a new
+-- database agreeing with the old one on every other key is a write of the whole image
+pub wr-in-slot : (ix : Ix) (db db' : Db) (i w p v : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → ((k : ℕ) → (k ≡ key ix i → ⊥) → db' k ≡ db k) → p + w ≤ length (slotAt ix db i)
+  → wr w (slotAt ix db i) p v ≡ slotAt ix db' i
+  → wr w (image ix db) (slotAddr ix db i + p) v ≡ image ix db'
+unfolding image slotAddr
+wr-in-slot ix db db' i w p v h d same b sl =
+  let S0 = slots ix db 0 i in let R = slots ix db (suc i) (nAccs ix - suc i) in
+  let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in let L8 = le 8 (nAccs ix) in let X = slotAt ix db i in
+  let e : 8 + length S0 + p ≡ length L8 + (length S0 + p) = rw (length-le 8 (nAccs ix)) omega in
+  let s0 : slots ix db' 0 i ≡ S0 = sym (slots-cong ix db db' 0 i (λ j q r. slotAt-cong ix db db' j (λ dj. sym (same (key ix j) (λ x. nonDup-ne ix i j d (omega r) omega (sym x)))))) in
+  let r0 : slots ix db' (suc i) (nAccs ix - suc i) ≡ R = sym (slots-cong ix db db' (suc i) (nAccs ix - suc i)
+             (λ j q r. slotAt-cong ix db db' j (λ dj. sym (same (key ix j) (λ x. nonDup-ne ix j i dj omega omega x))))) in
+  rw (slots-at ix db i (nAccs ix) h, e, wr-app-r w L8 ((S0 ++ (X ++ R)) ++ T) _ v,
+      wr-app-l w (S0 ++ (X ++ R)) T (length S0 + p) v (rw (length-append S0 _, length-append X R) omega),
+      wr-app-r w S0 (X ++ R) p v, wr-app-l w X R p v b, sl)
+    (sym (rw (slots-at ix db' i (nAccs ix) h, s0, r0) refl))
+
+-- lamports: a u64 write at slot offset 72
+pub wr-lam : (ix : Ix) (db : Db) (i v : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → wr 8 (image ix db) (slotAddr ix db i + accLamportsOffset) v ≡ image ix (upd db (key ix i) (record (db (key ix i)) { lamports = v }))
+wr-lam ix db i v h d =
+  let k = key ix i in let a = db k in let s = isSigner ix i in let w = isWritable ix i in
+  let F8 = [ 255, bit s, bit w, bit a.executable, 0, 0, 0, 0 ] in
+  let hd = slotHdr s w k a in let tl = slotTail (length a.bytes) in
+  let e : 72 ≡ length F8 + (length (le 32 k) + (length (le 32 a.owner) + 0)) = rw (length-le 32 k, length-le 32 a.owner) refl in
+  wr-in-slot ix db _ i 8 72 v h d (λ j n. upd-other db k j _ n)
+    (rw (slotAt-full ix db i d) (omega (length-fullSlot s w k a)))
+    (rw (slotAt-full ix db i d, slotAt-full ix (upd db k (record a { lamports = v })) i d, upd-same db k (record a { lamports = v }))
+      (unfold fullSlot slotHdr in rw (wr-app-l 8 hd (a.bytes ++ tl) 72 v (rw (length-slotHdr s w k a) omega))
+        (unfold slotHdr in rw (e, wr-app-r 8 F8 _ _ v, wr-app-r 8 (le 32 k) _ _ v, wr-app-r 8 (le 32 a.owner) _ 0 v,
+             wr-app-l 8 (le 8 a.lamports) (le 8 (length a.bytes)) 0 v (rw (length-le 8 a.lamports) omega)) (unfold le in rw (wr-wr 8 (replicate 8 0) 0 a.lamports v) refl))))
+
+-- zero-filling the data: a write of 0 over the data range
+pub wr-zero : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → wr (length (db (key ix i)).bytes) (image ix db) (dataAddr ix db i) 0
+      ≡ image ix (setData db (key ix i) (replicate (length (db (key ix i)).bytes) 0))
+unfolding dataAddr fullSlot
+wr-zero ix db i h d =
+  let k = key ix i in let a = db k in let s = isSigner ix i in let w = isWritable ix i in let L = length a.bytes in
+  let hd = slotHdr s w k a in let tl = slotTail L in
+  wr-in-slot ix db _ i L 88 0 h d (λ j n. unfold setData in upd-other db k j _ n)
+    (rw (slotAt-full ix db i d) (omega (length-fullSlot s w k a)))
+    (rw (slotAt-full ix db i d, slotAt-full ix (setData db k (replicate L 0)) i d)
+      (unfold setData in rw (upd-same db k (record a { bytes = replicate L 0 }), fullSlot-bytes s w k a (replicate L 0) (length-replicate L 0))
+        (rw (let e : 88 ≡ length hd + 0 = rw (length-slotHdr s w k a) refl in e, wr-app-r L hd (a.bytes ++ tl) 0 0,
+             wr-app-l L a.bytes tl 0 0 omega, wr-zero-prefix L a.bytes omega, drop-length a.bytes, append-nil (replicate {A = ℕ} L zero)) refl)))
