@@ -14,6 +14,7 @@ from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from native.Nat use zero-add, add-zero, suc-add
 from svm.Bytes use rd, wr, le, length-le, length-wr, wr-wr, wr-zero-prefix, rd-app-r, rd-app-l, wr-app-r, wr-app-l
+from svm.Contract use Eff, wfield, wlam, wzero, effKey, apply, apply1, apply1-length
 from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne
 
 -- ABI offsets inside a full slot (lean-svm `ABI`)
@@ -218,3 +219,111 @@ wr-zero ix db i h d =
       (unfold setData in rw (upd-same db k (record a { bytes = replicate L 0 }), fullSlot-bytes s w k a (replicate L 0) (length-replicate L 0))
         (rw (let e : 88 ≡ length hd + 0 = rw (length-slotHdr s w k a) refl in e, wr-app-r L hd (a.bytes ++ tl) 0 0,
              wr-app-l L a.bytes tl 0 0 omega, wr-zero-prefix L a.bytes omega, drop-length a.bytes, append-nil (replicate {A = ℕ} L zero)) refl)))
+
+-- ---- addresses depend only on the data lengths
+
+abbrev pub SameLens : Db → Db → Type 0
+SameLens db db' = (k : ℕ) → length (db' k).bytes ≡ length (db k).bytes
+
+pub length-slotAt-cong : (ix : Ix) (db db' : Db) (j : ℕ) → SameLens db db' → length (slotAt ix db' j) ≡ length (slotAt ix db j)
+unfolding slotAt fullSlot
+length-slotAt-cong ix db db' j h = go (isDup ix j) refl
+  where
+    go : (t : Bool) → isDup ix j ≡ t
+      → length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db' (key ix j))))
+        ≡ length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j))))
+    go true e = refl
+    go false e = rw (length-append (slotHdr _ _ _ (db' (key ix j))) _, length-append (slotHdr _ _ _ (db (key ix j))) _,
+      length-slotHdr _ _ _ (db' (key ix j)), length-slotHdr _ _ _ (db (key ix j)), length-append (db' (key ix j)).bytes _,
+      length-append (db (key ix j)).bytes _, h (key ix j)) refl
+
+pub length-slots-cong : (ix : Ix) (db db' : Db) (a m : ℕ) → SameLens db db' → length (slots ix db' a m) ≡ length (slots ix db a m)
+unfolding slots
+length-slots-cong ix db db' a zero h = refl
+length-slots-cong ix db db' a (suc m) h =
+  rw (length-append (slotAt ix db' a) _, length-append (slotAt ix db a) _, length-slotAt-cong ix db db' a h, length-slots-cong ix db db' (suc a) m h) refl
+
+pub slotAddr-cong : (ix : Ix) (db db' : Db) (i : ℕ) → SameLens db db' → slotAddr ix db' i ≡ slotAddr ix db i
+unfolding slotAddr
+slotAddr-cong ix db db' i h = rw (length-slots-cong ix db db' 0 i h) refl
+
+-- ---- lowering the contract's effects to byte writes on the serialized input
+
+-- an effect as a byte write: (width, absolute address, value)
+unfoldable pub lower : Ix → Db → Eff → ℕ × ℕ × ℕ
+lower ix db (wfield w k o v) = (w, dataAddr ix db (firstIdx k ix.accs) + o, v)
+lower ix db (wlam k v) = (8, slotAddr ix db (firstIdx k ix.accs) + accLamportsOffset, v)
+lower ix db (wzero k) = (length (db k).bytes, dataAddr ix db (firstIdx k ix.accs), 0)
+
+-- run byte writes on a memory image
+unfoldable pub execB : List (ℕ × ℕ × ℕ) → List ℕ → List ℕ
+execB [] m = m
+execB (t ∷ r) m = execB r (wr t.0 m t.1 t.2)
+
+unfoldable pub lowerAll : Ix → Db → List Eff → List (ℕ × ℕ × ℕ)
+lowerAll ix db [] = []
+lowerAll ix db (e ∷ es) = lower ix db e ∷ lowerAll ix db es
+
+-- a well-formed effect: on an account passed to the instruction (its first slot), inside its data
+unfoldable pub inData : Db → Eff → Bool
+inData db (wfield w k o v) = leb (o + w) (length (db k).bytes)
+inData db (wlam k v) = true
+inData db (wzero k) = true
+
+unfoldable pub wfE : Ix → Db → Eff → Bool
+wfE ix db e = ltb (firstIdx (effKey e) ix.accs) (nAccs ix) && not (isDup ix (firstIdx (effKey e) ix.accs))
+  && eqb (key ix (firstIdx (effKey e) ix.accs)) (effKey e) && inData db e
+
+unfoldable pub wfAll : Ix → Db → List Eff → Bool
+wfAll ix db [] = true
+wfAll ix db (e ∷ es) = wfE ix db e && wfAll ix db es
+
+pub lower-cong : (ix : Ix) (db db' : Db) (e : Eff) → SameLens db db' → lower ix db' e ≡ lower ix db e
+unfolding lower dataAddr
+lower-cong ix db db' (wfield w k o v) h = rw (slotAddr-cong ix db db' _ h) refl
+lower-cong ix db db' (wlam k v) h = rw (slotAddr-cong ix db db' _ h) refl
+lower-cong ix db db' (wzero k) h = rw (slotAddr-cong ix db db' _ h, h k) refl
+
+pub wfE-cong : (ix : Ix) (db db' : Db) (e : Eff) → SameLens db db' → wfE ix db' e ≡ wfE ix db e
+unfolding wfE inData
+wfE-cong ix db db' (wfield w k o v) h = rw (h k) refl
+wfE-cong ix db db' (wlam k v) h = refl
+wfE-cong ix db db' (wzero k) h = refl
+
+-- one effect
+pub wr-lower : (ix : Ix) (db : Db) (e : Eff) → wfE ix db e ≡ true
+  → wr (lower ix db e).0 (image ix db) (lower ix db e).1 (lower ix db e).2 ≡ image ix (apply1 e db)
+unfolding lower apply1
+wr-lower ix db (wfield w k o v) h =
+  let c : (firstIdx k ix.accs < nAccs ix) × (isDup ix (firstIdx k ix.accs) ≡ false) × (key ix (firstIdx k ix.accs) ≡ k) × (o + w ≤ length (db k).bytes)
+        = unfold wfE inData effKey in grind_qf h in
+  rw c.2 at (wr-data ix db (firstIdx k ix.accs) w o v c.0 c.1 (rw c.2 c.3))
+wr-lower ix db (wlam k v) h =
+  let c : (firstIdx k ix.accs < nAccs ix) × (isDup ix (firstIdx k ix.accs) ≡ false) × (key ix (firstIdx k ix.accs) ≡ k)
+        = unfold wfE inData effKey in grind_qf h in
+  rw c.2 at (wr-lam ix db (firstIdx k ix.accs) v c.0 c.1)
+wr-lower ix db (wzero k) h =
+  let c : (firstIdx k ix.accs < nAccs ix) × (isDup ix (firstIdx k ix.accs) ≡ false) × (key ix (firstIdx k ix.accs) ≡ k)
+        = unfold wfE inData effKey in grind_qf h in
+  rw c.2 at (wr-zero ix db (firstIdx k ix.accs) c.0 c.1)
+
+pub lowerAll-cong : (ix : Ix) (db db' : Db) (es : List Eff) → SameLens db db' → lowerAll ix db' es ≡ lowerAll ix db es
+unfolding lowerAll
+lowerAll-cong ix db db' [] h = refl
+lowerAll-cong ix db db' (e ∷ es) h = rw (lower-cong ix db db' e h, lowerAll-cong ix db db' es h) refl
+
+pub wfAll-cong : (ix : Ix) (db db' : Db) (es : List Eff) → SameLens db db' → wfAll ix db' es ≡ wfAll ix db es
+unfolding wfAll
+wfAll-cong ix db db' [] h = refl
+wfAll-cong ix db db' (e ∷ es) h = rw (wfE-cong ix db db' e h, wfAll-cong ix db db' es h) refl
+
+-- R2 (THE REFINEMENT OF EFFECTS, proved once): running a handler's effect list as byte writes at
+-- their serialized addresses turns the serialized input of the pre state into the serialized
+-- input of the model's post state
+pub execB-apply : (ix : Ix) (es : List Eff) (db : Db) → wfAll ix db es ≡ true → execB (lowerAll ix db es) (image ix db) ≡ image ix (apply es db)
+unfolding execB lowerAll wfAll apply
+execB-apply ix [] db h = refl
+execB-apply ix (e ∷ es) db h =
+  let sl : SameLens db (apply1 e db) = λ k. apply1-length e db k in
+  rw (wr-lower ix db e (grind_qf h), sym (lowerAll-cong ix db (apply1 e db) es sl))
+    (execB-apply ix es (apply1 e db) (rw (wfAll-cong ix db (apply1 e db) es sl) (grind_qf h)))
