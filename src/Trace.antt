@@ -938,3 +938,52 @@ pub close-lamUp2 : (db0 db : Db) (r c o t : ℕ) → eqb r c ≡ false → eqb o
   → (db o).lamports ≤ (db0 o).lamports + (db0 c).lamports → lamUp db r (svm.Contract.closeEffs db0 c o t) ≡ true
 unfolding svm.Contract.closeEffs lamUp svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
 close-lamUp2 db0 db r c o t n1 n2 le = grind_qf (n1, n2, svm.Account.eqb-refl r, (leb-eq-true_iff _ _).1 le)
+
+-- ---- sums of a u64 field over a list of accounts (for invariants that bound totals by parts)
+
+unfoldable pub sumAt : Db → List ℕ → ℕ → ℕ
+sumAt db [] o = 0
+sumAt db (s ∷ ss) o = fld 8 db s o + sumAt db ss o
+
+unfoldable pub nodupL : List ℕ → Bool
+nodupL [] = true
+nodupL (s ∷ ss) = not (mem s ss) && nodupL ss
+
+-- a sum over accounts whose field is unchanged is unchanged
+pub sum-frame : (db db' : Db) (o : ℕ) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → fld 8 db' s o ≡ fld 8 db s o) → sumAt db' S o ≡ sumAt db S o
+unfolding sumAt mem
+sum-frame db db' o [] h = refl
+sum-frame db db' o (s ∷ ss) h = rw (h s (grind_qf (eqb-refl s)), sum-frame db db' o ss (λ x m. h x (grind_qf m))) refl
+
+-- changing the field at ONE member `m` of a duplicate-free list changes the sum by exactly that change
+pub sum-one : (db db' : Db) (o m : ℕ) (S : List ℕ) → nodupL S ≡ true → mem m S ≡ true
+  → ((s : ℕ) → mem s S ≡ true → (s ≡ m → ⊥) → fld 8 db' s o ≡ fld 8 db s o)
+  → sumAt db' S o + fld 8 db m o ≡ sumAt db S o + fld 8 db' m o
+unfolding sumAt mem nodupL
+sum-one db db' o m [] nd mm h = absurd cc
+sum-one db db' o m (s ∷ ss) nd mm h = go (eqb m s) refl (λ mm2. sum-one db db' o m ss (grind_qf nd) mm2 (λ x mx n. h x (grind_qf mx) n))
+  where
+    go : (b : Bool) → eqb m s ≡ b → (mem m ss ≡ true → sumAt db' ss o + fld 8 db m o ≡ sumAt db ss o + fld 8 db' m o)
+      → fld 8 db' s o + sumAt db' ss o + fld 8 db m o ≡ fld 8 db s o + sumAt db ss o + fld 8 db' m o
+    go true e ih = let ms : m ≡ s = (eqb-eq-true_iff _ _).0 e in
+      let nm : mem s ss ≡ false = grind_qf nd in
+      let fr = sum-frame db db' o ss (λ x mx. h x (grind_qf mx) (λ xe. let y : mem s ss ≡ true = rw (← ms, ← xe) mx in let z : true ≡ false = rw y at nm in absurd cc)) in
+      rw (← ms) (omega fr)
+    go false e ih0 =
+      let ih = ih0 (grind_qf (mm, e)) in
+      let hs : fld 8 db' s o ≡ fld 8 db s o = h s (grind_qf (eqb-refl s)) (λ x. let y : eqb m s ≡ true = rw x (eqb-refl m) in let z : true ≡ false = rw y at e in absurd cc) in
+      omega (ih, hs)
+
+pub sum-snoc : (db : Db) (o m : ℕ) (S : List ℕ) → sumAt db (std.List.◌++◌ S [ m ]) o ≡ sumAt db S o + fld 8 db m o
+unfolding sumAt
+sum-snoc db o m [] = omega
+sum-snoc db o m (s ∷ ss) = rw (sum-snoc db o m ss) omega
+
+pub nodup-snoc : (m : ℕ) (S : List ℕ) → nodupL S ≡ true → mem m S ≡ false → nodupL (std.List.◌++◌ S [ m ]) ≡ true
+unfolding nodupL mem
+nodup-snoc m [] h n = refl
+nodup-snoc m (s ∷ ss) h n =
+  let nms : eqb m s ≡ false = grind_qf n in
+  let nsm : eqb s m ≡ false = (eqb-eq-false_iff s m).1 (λ e. (eqb-eq-false_iff m s).0 nms (sym e)) in
+  let t : (mem s (std.List.◌++◌ ss [ m ])) ≡ false = rw (mem-app s ss [ m ]) (grind_qf (h, nsm)) in
+  grind_qf (t, nodup-snoc m ss (grind_qf h) (grind_qf n))
