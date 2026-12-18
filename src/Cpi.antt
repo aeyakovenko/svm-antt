@@ -113,3 +113,9 @@ tail-fld true callee me cix cs db1 db' h j w o own other =
   let e : db1 ≡ b.0 = (svm.Contract.step-ok cs [] db1 b.0 b.1).1 in
   rw e (invoke-keeps-fld callee me cix b.0 db' j w o b.2 (rw (← e) own) other)
 tail-fld false callee me cix cs db1 db' h j w o own other = rw (let e : db1 ≡ db' = cc in e) refl
+
+-- a passed account reads as the callee left it
+pub invoke-passed : (callee : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (db db' : Db) (k : ℕ) → invoke callee me cix db ≡ ok db'
+  → mem k cix.accs ≡ true → (post : Db) × (callee cix db ≡ ok post) × (db' k ≡ post k)
+invoke-passed callee me cix db db' k h m =
+  let q = invoke-ok callee me cix db db' h in (q.0, q.1, sym (ap (λ d. d k) q.3) ∙ (unfold restrict in rw m refl))
