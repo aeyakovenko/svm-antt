@@ -1,0 +1,71 @@
+-- Traces: every state reachable from a genesis state by ANY finite sequence of ANY instructions of
+-- ANY programs, sent by ANY signers, in any order and at any slots.
+--   * The deployed programs (the registry) run their modeled handlers.
+--   * Every other program (System, SPL Token, adversarial programs, …) is FOREIGN: it may do anything
+--     the runtime allows (Agave): change only the data and owner of accounts it owns (assigning an
+--     account away only with zeroed data), never lower another program's account's lamports. The SPL
+--     Token program additionally follows its specification (`SplSpec`, a named trust assumption).
+--   * Top-level signers are wallets or PDAs of foreign programs (a foreign program CPIing into a
+--     registry program can sign for its own PDAs); a PDA of a registry program is signed only by that
+--     program inside its own handler (named trust assumption: PDAs are off-curve).
+-- A foreign program CPIing into a registry program is covered: the CPI is a registry step whose
+-- signers may include the foreign program's PDAs, and its own effects are foreign steps around it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit
+from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN
+
+pub record World : Type 0 where
+  -- ids of the deployed (registry) programs and their entrypoints
+  pub regIds : List ℕ
+  pub run : ℕ → Ix → Db → Res Db
+  -- PDA classification: `isPda k` and the program `pdaOf k` it derives from
+  pub isPda : ℕ → Bool
+  pub pdaOf : ℕ → ℕ
+
+-- top-level signers: no PDA of a registry program
+unfoldable pub signersOk : World → List ℕ → Bool
+signersOk w [] = true
+signersOk w (s ∷ ss) = (not (w.isPda s) || not (mem (w.pdaOf s) w.regIds)) && signersOk w ss
+
+unfoldable pub zeros : List ℕ → Bool
+zeros [] = true
+zeros (x ∷ xs) = eqb x 0 && zeros xs
+
+-- what the runtime lets program `p` do to the database
+pub record ForeignOk (p : ℕ) (db db' : Db) : Type 0 where
+  -- an account `p` does not own keeps its data and owner and loses no lamports
+  pub others : (k : ℕ) → ((db k).owner ≡ p → ⊥) → ((db' k).bytes ≡ (db k).bytes) × ((db' k).owner ≡ (db k).owner) × ((db k).lamports ≤ (db' k).lamports)
+  -- an account `p` hands to another owner leaves with zeroed data
+  pub assign : (k : ℕ) → (db k).owner ≡ p → ((db' k).owner ≡ p → ⊥) → zeros (db' k).bytes ≡ true
+
+-- the SPL Token program's specification (named trust assumption): a token account's balance falls,
+-- or its owner or delegate field changes, only when its owner — or, for a balance, its delegate — signed
+pub record SplSpec (ix : Ix) (db db' : Db) : Type 0 where
+  pub guard : (k : ℕ) → (db k).owner ≡ TOKEN_PROGRAM →
+    ((amount db' k < amount db k) ⊎ ((svm.Account.fld 32 db' k T_owner ≡ svm.Account.fld 32 db k T_owner) → ⊥)
+       ⊎ ((svm.Account.fld 4 db' k T_delegateOpt ≡ svm.Account.fld 4 db k T_delegateOpt) → ⊥))
+    → (mem (svm.Account.fld 32 db k T_owner) ix.signers ≡ true)
+      ⊎ ((amount db' k < amount db k) × (svm.Account.fld 4 db k T_delegateOpt ≡ 1) × (mem (svm.Account.fld 32 db k T_delegate) ix.signers ≡ true))
+
+-- one transaction (one top-level instruction)
+pub data Step (w : World) : Db → Db → Type 0 where
+  ours : {db : Db} (ix : Ix) (post : Db) → mem ix.prog w.regIds ≡ true → signersOk w ix.signers ≡ true
+    → w.run ix.prog ix db ≡ ok post → Step w db (commit ix.writable db post)
+  foreign : {db : Db} (ix : Ix) (post : Db) → mem ix.prog w.regIds ≡ false → signersOk w ix.signers ≡ true
+    → ForeignOk ix.prog db post → (ix.prog ≡ TOKEN_PROGRAM → SplSpec ix db post) → Step w db (commit ix.writable db post)
+
+-- any finite sequence of transactions
+pub data Reach (w : World) (g : Db) : Db → Type 0 where
+  here : Reach w g g
+  next : {d d' : Db} → Reach w g d → Step w d d' → Reach w g d'
+
+-- AN INDUCTIVE INVARIANT HOLDS ALONG EVERY TRACE (proved once)
+pub inv-trace : (w : World) (I : Db → Type 0) → ((d d' : Db) → I d → Step w d d' → I d') → (g d : Db) → I g → Reach w g d → I d
+inv-trace w I pres g d ig (here) = ig
+inv-trace w I pres g d ig (next r s) = pres _ d (inv-trace w I pres g _ ig r) s
