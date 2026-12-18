@@ -527,6 +527,19 @@ pda-token-safe w ix db post t so sp o ow dg ca ln r = go (tokSafe db post t) ref
         no (inr (inl d)) = let d2 : 0 ≡ 1 = sym dg ∙ d.0 in absurd cc
         no (inr (inr d)) = let d2 : 0 ≡ 1 = sym ca ∙ d.0 in absurd cc
 
+-- a CPI into the modeled token program (TransferChecked) has the transfer's shape at every account
+pub invoke-tc-shape : (me : ℕ) (T : Ix) (db post : Db) → svm.Cpi.invoke svm.Spl.tokenProgram me T db ≡ ok post
+  → svm.Bytes.rd 1 T.ixd 0 ≡ 12 → (j : ℕ) → TcShape T db post j
+unfolding fld svm.Cpi.restrict
+invoke-tc-shape me T db post h op j =
+  let q = svm.Cpi.invoke-ok svm.Spl.tokenProgram me T db post h in
+  let tc = rw (svm.Spl.tokenProgram-tc T db op) at q.1 in
+  rw (← q.3) (go q.0 (tc-shape T db q.0 tc j) (mem j T.accs) refl)
+  where
+    go : (p : Db) → TcShape T db p j → (b : Bool) → mem j T.accs ≡ b → TcShape T db (svm.Cpi.restrict T.accs db p) j
+    go p s true e = rw e s
+    go p s false e = rw e (refl, refl, refl, refl, omega, refl, refl)
+
 -- ---- lamOk for the effect shapes the handlers use
 
 pub noLam-lamOk : (p : ℕ) (es : List svm.Contract.Eff) (db : Db) → svm.Serial.noLam es ≡ true → lamOk db p es ≡ true
