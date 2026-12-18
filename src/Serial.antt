@@ -7,15 +7,15 @@
 --   then u64 instruction-data length, the data, and the program id.
 -- Proved once here: reading a field at its serialized address gives the account model's field.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
-from native.Bool use leb, ltb, eqb
-from native.List use length, replicate, length-append, length-replicate, drop, drop-length, get_or, take, drop-append_of_le, take_left
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use length, replicate, length-append, length-replicate, drop, drop-length, get_or, take, drop-append_of_le, take_left, take-length
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from native.Nat use zero-add, add-zero, suc-add
 from svm.Bytes use drop-app, rd, wr, le, rd-le, length-le, length-wr, wr-wr, wr-zero-prefix, rd-app-r, rd-app-l, wr-app-r, wr-app-l
-from svm.Contract use Eff, wfield, wlam, wzero, effKey, apply, apply1, apply1-length
-from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne
+from svm.Contract use Eff, wfield, wlam, wzero, effKey, apply, apply1, apply1-length, apply1-frame, apply-length, step, step-err
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne, mem, mem-take-get, reap, commit, runTx, runTx-ok, runTx-err, allOk, guard, ok, err
 
 -- ABI offsets inside a full slot (lean-svm `ABI`)
 abbrev pub accIsSignerOffset : ℕ
@@ -428,3 +428,110 @@ readAcc-image ix db i h d f =
     go : (t : Bool) → not (eqb (bit t) 0) ≡ t
     go true = refl
     go false = refl
+
+-- ---- the first occurrence of a passed key
+pub firstIdx-mem : (l : List ℕ) (k : ℕ) → mem k l ≡ true
+  → (firstIdx k l < length l) × (get_or l (firstIdx k l) 0 ≡ k) × (mem k (take (firstIdx k l) l) ≡ false)
+unfolding firstIdx mem
+firstIdx-mem [] k h = absurd cc
+firstIdx-mem (x ∷ xs) k h = go (eqb k x) refl (λ m. firstIdx-mem xs k m)
+  where
+    go : (t : Bool) → eqb k x ≡ t → (mem k xs ≡ true → (firstIdx k xs < length xs) × (get_or xs (firstIdx k xs) 0 ≡ k) × (mem k (take (firstIdx k xs) xs) ≡ false))
+      → (cond t 0 (suc (firstIdx k xs)) < suc (length xs)) × (get_or (x ∷ xs) (cond t 0 (suc (firstIdx k xs))) 0 ≡ k)
+        × (mem k (take (cond t 0 (suc (firstIdx k xs))) (x ∷ xs)) ≡ false)
+    go true e ih = (omega, sym ((eqb-eq-true_iff k x).0 e), refl)
+    go false e ih = let r = ih (rw e at h) in (omega, r.1, rw e r.2)
+
+pub firstIdx-key : (ix : Ix) (k : ℕ) → mem k ix.accs ≡ true
+  → (firstIdx k ix.accs < nAccs ix) × (key ix (firstIdx k ix.accs) ≡ k) × (isDup ix (firstIdx k ix.accs) ≡ false)
+unfolding key isDup
+firstIdx-key ix k h = let r = firstIdx-mem ix.accs k h in (r.0, r.1, rw r.1 r.2)
+
+-- the runtime's commit, done from the serialized input: every writable passed account is read back
+-- from its slot (and reaped at 0 lamports); everything else keeps its pre-state
+unfoldable pub commitB : Ix → Db → List ℕ → Db
+commitB ix pre m k = cond (mem k ix.writable)
+  (reap (cond (mem k ix.accs) (readAcc m (slotAddr ix pre (firstIdx k ix.accs))) (pre k))) (pre k)
+
+-- R3: committing the serialized post state is the model's commit
+pub commitB-image : (ix : Ix) (db db' : Db) → SameLens db db' → ((k : ℕ) → mem k ix.accs ≡ false → db' k ≡ db k)
+  → ((k : ℕ) → mem k ix.accs ≡ true → Fits (db' k))
+  → (k : ℕ) → commitB ix db (image ix db') k ≡ commit ix.writable db db' k
+unfolding commitB commit
+commitB-image ix db db' sl out fits k = go (mem k ix.accs) refl
+  where
+    go : (t : Bool) → mem k ix.accs ≡ t
+      → cond (mem k ix.writable) (reap (cond t (readAcc (image ix db') (slotAddr ix db (firstIdx k ix.accs))) (db k))) (db k)
+        ≡ cond (mem k ix.writable) (reap (db' k)) (db k)
+    go true e = let f = firstIdx-key ix k e in
+      rw (sym (slotAddr-cong ix db db' (firstIdx k ix.accs) sl), readAcc-image ix db' (firstIdx k ix.accs) f.0 f.2 (rw f.1 (fits k e)), f.1) refl
+    go false e = rw (out k e) refl
+
+pub mem-get : (l : List ℕ) (j : ℕ) → j < length l → mem (get_or l j 0) l ≡ true
+mem-get l j h = rw (take-length l) at (mem-take-get l (length l) j h h)
+
+-- well-formed effects touch only passed accounts
+pub apply-off : (ix : Ix) (es : List Eff) (db : Db) (k : ℕ) → wfAll ix db es ≡ true → mem k ix.accs ≡ false → apply es db k ≡ db k
+unfolding wfAll apply
+apply-off ix [] db k h n = refl
+apply-off ix (e ∷ es) db k h n =
+  let c : (firstIdx (effKey e) ix.accs < nAccs ix) × (key ix (firstIdx (effKey e) ix.accs) ≡ effKey e) = unfold wfE in grind_qf h in
+  let m0 : mem (key ix (firstIdx (effKey e) ix.accs)) ix.accs ≡ true = unfold key in mem-get ix.accs _ c.0 in
+  let m : mem (effKey e) ix.accs ≡ true = rw c.1 at m0 in
+  let ne : eqb k (effKey e) ≡ false = (eqb-eq-false_iff _ _).1 (λ x. absurd (let m2 = rw (← x) at m in cc)) in
+  apply-off ix es (apply1 e db) k (rw (wfAll-cong ix db (apply1 e db) es (λ j. apply1-length e db j)) (grind_qf h)) n
+    ∙ apply1-frame e db k ne
+
+pub guard-all : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) → allOk cs ≡ true → guard cs a ≡ ok a
+unfolding guard allOk
+guard-all [] a h = refl
+guard-all ((true, c) ∷ cs) a h = guard-all cs a h
+guard-all ((false, c) ∷ cs) a h = absurd cc
+
+-- a guarded handler executed at byte level: its requires, then its effects as byte writes on the
+-- serialized input, then the runtime's commit from the serialized post state
+unfoldable pub runB : (Ix → Db → List (Bool × ℕ)) → (Ix → Db → List Eff) → Ix → Db → Db
+runB cs es ix db = cond (allOk (cs ix db)) (commitB ix db (execB (lowerAll ix db (es ix db)) (image ix db))) db
+
+-- THE REFINEMENT, proved once for every handler built from the contract combinators: the
+-- byte-level run equals the model's committed transaction, account by account
+pub runB-refines : (cs : Ix → Db → List (Bool × ℕ)) (es : Ix → Db → List Eff) (ix : Ix) (db : Db)
+  → (allOk (cs ix db) ≡ true → wfAll ix db (es ix db) ≡ true)
+  → (allOk (cs ix db) ≡ true → (k : ℕ) → mem k ix.accs ≡ true → Fits (apply (es ix db) db k))
+  → (k : ℕ) → runB cs es ix db k ≡ runTx (λ ix' db'. step (cs ix' db') (es ix' db') db') ix db k
+unfolding runB
+runB-refines cs es ix db wf fits k = go (allOk (cs ix db)) refl
+  where
+    go : (t : Bool) → allOk (cs ix db) ≡ t
+      → cond t (commitB ix db (execB (lowerAll ix db (es ix db)) (image ix db))) db k ≡ runTx (λ ix' db'. step (cs ix' db') (es ix' db') db') ix db k
+    go true e = rw (execB-apply ix (es ix db) db (wf e),
+        commitB-image ix db (apply (es ix db) db) (λ j. apply-length (es ix db) db j) (λ j n. apply-off ix (es ix db) db j (wf e) n) (fits e) k)
+      (sym (ap (λ d. d k) (runTx-ok _ ix db (apply (es ix db) db) (unfold step in guard-all (cs ix db) _ e))))
+    go false e = let r = step-err (cs ix db) (es ix db) db e in sym (ap (λ d. d k) (runTx-err _ ix db r.0 r.1))
+
+-- effects with no lamports write keep every account's lamports
+unfoldable pub noLam : List Eff → Bool
+noLam [] = true
+noLam (wfield w k o v ∷ es) = noLam es
+noLam (wlam k v ∷ es) = false
+noLam (wzero k ∷ es) = noLam es
+
+pub apply-lamports : (es : List Eff) (db : Db) (k : ℕ) → noLam es ≡ true → (apply es db k).lamports ≡ (db k).lamports
+unfolding noLam apply apply1 put setData upd
+apply-lamports [] db k h = refl
+apply-lamports (wfield w j o v ∷ es) db k h = apply-lamports es _ k h ∙ grind_qf
+apply-lamports (wlam j v ∷ es) db k h = absurd cc
+apply-lamports (wzero j ∷ es) db k h = apply-lamports es _ k h ∙ grind_qf
+
+-- so such effects keep every account fitting its serialized widths
+pub apply-fits : (es : List Eff) (db : Db) (k : ℕ) → noLam es ≡ true → Fits (db k) → Fits (apply es db k)
+apply-fits es db k h f = (rw (apply-lamports es db k h) f.0, rw (svm.Contract.apply-owner es db k) f.1, rw (apply-length es db k) f.2)
+
+-- account 0 is always its own first slot
+pub firstIdx-head : (ix : Ix) → 0 < nAccs ix → (firstIdx (key ix 0) ix.accs ≡ 0) × (isDup ix 0 ≡ false)
+unfolding firstIdx key isDup
+firstIdx-head ix h = go ix.accs h
+  where
+    go : (l : List ℕ) → 0 < length l → (firstIdx (get_or l 0 0) l ≡ 0) × (mem (get_or l 0 0) (take 0 l) ≡ false)
+    go [] p = absurd omega
+    go (x ∷ xs) p = (rw (svm.Account.eqb-refl x) refl, refl)
