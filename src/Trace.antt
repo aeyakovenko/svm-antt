@@ -553,7 +553,12 @@ lamOk-app p (svm.Contract.wfield w k o v ∷ xs) ys db = lamOk-app p xs ys _
 lamOk-app p (svm.Contract.wlam k v ∷ xs) ys db = rw (lamOk-app p xs ys (svm.Contract.apply1 (svm.Contract.wlam k v) db)) grind_qf
 lamOk-app p (svm.Contract.wzero k ∷ xs) ys db = lamOk-app p xs ys _
 
--- closing a `p`-owned account into another account only raises the other's lamports
-pub close-lamOk : (db : Db) (p r o t : ℕ) → (eqb o r ≡ false) → (db r).owner ≡ p → lamOk db p (svm.Contract.closeEffs db r o t) ≡ true
+-- closing a `p`-owned account into another account only raises the other's lamports (the close
+-- amounts may be read in an earlier state `db0` whose balance for the receiver is no higher)
+pub close-lamOk2 : (db0 db : Db) (p r o t : ℕ) → (eqb o r ≡ false) → (db r).owner ≡ p
+  → (db o).lamports ≤ (db0 o).lamports + (db0 r).lamports → lamOk db p (svm.Contract.closeEffs db0 r o t) ≡ true
 unfolding svm.Contract.closeEffs lamOk lamHead svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
-close-lamOk db p r o t ne own = grind_qf (ne, (eqb-eq-true_iff _ _).1 own, svm.Account.eqb-refl r)
+close-lamOk2 db0 db p r o t ne own le = grind_qf (ne, (eqb-eq-true_iff _ _).1 own, svm.Account.eqb-refl r, (leb-eq-true_iff _ _).1 le)
+
+pub close-lamOk : (db : Db) (p r o t : ℕ) → (eqb o r ≡ false) → (db r).owner ≡ p → lamOk db p (svm.Contract.closeEffs db r o t) ≡ true
+close-lamOk db p r o t ne own = close-lamOk2 db db p r o t ne own omega
