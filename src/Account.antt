@@ -224,3 +224,7 @@ mem-take-get (x ∷ xs) (suc i) (suc j) a b = rw (mem-take-get xs i j omega omeg
 pub nonDup-ne : (ix : Ix) (i j : ℕ) → isDup ix i ≡ false → j < i → j < nAccs ix → key ix i ≡ key ix j → ⊥
 unfolding isDup key
 nonDup-ne ix i j h a b e = absurd (let m = mem-take-get ix.accs i j a b in cc)
+
+pub bind-ok-id : {A : Type 0} (r : Res A) → bind r (λ x. ok x) ≡ r
+bind-ok-id (ok x) = refl
+bind-ok-id (err e) = refl

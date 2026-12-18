@@ -91,3 +91,12 @@ consume-le q b = go (eqb (q.pending - b) 0) refl
       × ((cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).cap ≤ q.cap)
     go true e = (omega, omega)
     go false e = (omega, omega)
+
+-- a drained request clears its cap too
+pub consume-drained : (q : Q) (b : ℕ) → (consume q b).pending ≡ 0 → (consume q b).cap ≡ 0
+consume-drained q b h = go (eqb (q.pending - b) 0) refl h
+  where
+    go : (t : Bool) → eqb (q.pending - b) 0 ≡ t → (cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).pending ≡ 0
+      → (cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).cap ≡ 0
+    go true e h' = refl
+    go false e h' = absurd grind
