@@ -198,3 +198,7 @@ fld-put m n db k o v j p = fld-put_raw m n db k o v j p ∙ go (eqb j k) refl
       (fld m db j p)
     go true e = rw ((eqb-eq-true_iff j k).0 e, rd-wr m n (db k).bytes o v p) (unfold fld in refl)
     go false e = refl
+
+pub fld-lt : (n : ℕ) (db : Db) (k o : ℕ) → fld n db k o < 256 ^ n
+unfolding fld
+fld-lt n db k o = svm.Bytes.rd-lt n (db k).bytes o

@@ -1,0 +1,109 @@
+-- Classic SPL Token: the 165-byte account layout (lean-svm `ChainAcct.spl*` accessors) and the
+-- `Transfer` instruction (tag 3) as a guarded handler, with its conservation and frame laws.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb, ltb, eqb, eqb-eq-false_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, rd-lt
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, mem, Res, ok, err, allOk, fld-put, put-length, eqb-refl, ltb-of-lt, fld-lt
+from svm.Contract use Eff, wfield, step, step-ok, apply, apply1, apply-frame, foot, effKey, signed-by
+
+-- the SPL Token program id TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA, as the little-endian number of its 32 bytes
+abbrev pub TOKEN_PROGRAM : ℕ
+TOKEN_PROGRAM = 0xa900ff7e85f58c3a91375b5fed85b41cac79ebce46e1cbd993a165d7e1f6dd06
+
+-- 165-byte account layout
+abbrev pub ACCOUNT_LEN : ℕ
+ACCOUNT_LEN = 165
+abbrev pub T_mint : ℕ
+T_mint = 0
+abbrev pub T_owner : ℕ
+T_owner = 32
+abbrev pub T_amount : ℕ
+T_amount = 64
+abbrev pub T_delegateOpt : ℕ
+T_delegateOpt = 72
+abbrev pub T_delegate : ℕ
+T_delegate = 76
+abbrev pub T_state : ℕ
+T_state = 108
+abbrev pub T_isNativeOpt : ℕ
+T_isNativeOpt = 109
+abbrev pub T_nativeReserve : ℕ
+T_nativeReserve = 113
+abbrev pub T_delegatedAmount : ℕ
+T_delegatedAmount = 121
+abbrev pub T_closeAuthOpt : ℕ
+T_closeAuthOpt = 129
+abbrev pub T_closeAuth : ℕ
+T_closeAuth = 133
+
+-- TokenError codes (custom program errors)
+abbrev pub E_insufficientFunds : ℕ
+E_insufficientFunds = 1
+abbrev pub E_mintMismatch : ℕ
+E_mintMismatch = 3
+abbrev pub E_ownerMismatch : ℕ
+E_ownerMismatch = 4
+abbrev pub E_uninitialized : ℕ
+E_uninitialized = 9
+abbrev pub E_overflow : ℕ
+E_overflow = 14
+abbrev pub E_frozen : ℕ
+E_frozen = 17
+
+-- the token balance of account k
+abbrev pub amount : Db → ℕ → ℕ
+amount db k = fld 8 db k T_amount
+
+-- an initialized, unfrozen classic token account
+unfoldable pub live : Db → ℕ → Bool
+live db k = eqb (db k).owner TOKEN_PROGRAM && eqb (length (db k).bytes) ACCOUNT_LEN && eqb (fld 1 db k T_state) 1
+
+-- Transfer (owner authority; delegates are not modeled). Accounts: 0 source (W), 1 dest (W),
+-- 2 authority (S). Data [3, amount u64].
+unfoldable pub transferChecks : Ix → Db → List (Bool × ℕ)
+transferChecks ix db = let s = key ix 0 in let d = key ix 1 in let a = rd 8 ix.ixd 1 in
+  [ (leb 3 (nAccs ix) && leb 9 (ixLen ix), 0x300000000)
+  , (eqb (db s).owner TOKEN_PROGRAM && eqb (db d).owner TOKEN_PROGRAM, 0x700000000)
+  , (eqb (length (db s).bytes) ACCOUNT_LEN && eqb (fld 1 db s T_state) 1, E_uninitialized)
+  , (eqb (length (db d).bytes) ACCOUNT_LEN && eqb (fld 1 db d T_state) 1, E_uninitialized)
+  , (eqb (fld 32 db s T_mint) (fld 32 db d T_mint), E_mintMismatch)
+  , (eqb (fld 32 db s T_owner) (key ix 2), E_ownerMismatch)
+  , (isSigner ix 2, 0x800000000)
+  , (isWritable ix 0 && isWritable ix 1, 0x400000000)
+  , (leb a (amount db s), E_insufficientFunds)
+  , (eqb s d || ltb (amount db d + a) (2 ^ 64), E_overflow) ]
+
+unfoldable pub transferEffects : Ix → Db → List Eff
+transferEffects ix db = let s = key ix 0 in let d = key ix 1 in let a = rd 8 ix.ixd 1 in
+  cond (eqb s d) [] [ wfield 8 s T_amount (amount db s - a), wfield 8 d T_amount (amount db d + a) ]
+
+unfoldable pub transfer : Ix → Db → Res Db
+transfer ix db = step (transferChecks ix db) (transferEffects ix db) db
+
+-- CONSERVATION: a transfer moves exactly `a` from source to destination; their sum is unchanged,
+-- and every other account is untouched.
+pub transfer-conserves : (ix : Ix) (db db' : Db) → transfer ix db ≡ ok db' → (key ix 0 ≡ key ix 1 → ⊥) →
+    (amount db' (key ix 0) + rd 8 ix.ixd 1 ≡ amount db (key ix 0))
+  × (amount db' (key ix 1) ≡ amount db (key ix 1) + rd 8 ix.ixd 1)
+  × ((k : ℕ) → (k ≡ key ix 0 → ⊥) → (k ≡ key ix 1 → ⊥) → db' k ≡ db k)
+  × (mem (fld 32 db (key ix 0) T_owner) ix.signers ≡ true)
+unfolding transfer
+transfer-conserves ix db db' h ne =
+  rw (← q.1)
+    ( unfold transferEffects apply apply1 in simp (sd, fld-put, put-length, eqb-refl, ds, c.0, c.1) (grind (fld-lt 8 db (key ix 0) 64, c.2))
+    , unfold transferEffects apply apply1 in simp (sd, fld-put, put-length, eqb-refl, ds, c.0, c.1) (grind (c.3))
+    , λ k n1 n2. apply-frame _ db k (unfold transferEffects foot effKey mem in grind_qf (sd)), signed-by ix _ 2 c.4 c.5)
+  where
+    q : (allOk (transferChecks ix db) ≡ true) × (apply (transferEffects ix db) db ≡ db')
+    q = step-ok _ _ db db' h
+    sd : eqb (key ix 0) (key ix 1) ≡ false
+    sd = (eqb-eq-false_iff _ _).1 ne
+    ds : eqb (key ix 1) (key ix 0) ≡ false
+    ds = (eqb-eq-false_iff _ _).1 (λ e. ne (sym e))
+    c : (length (db (key ix 0)).bytes ≡ 165) × (length (db (key ix 1)).bytes ≡ 165) × (rd 8 ix.ixd 1 ≤ amount db (key ix 0))
+      × (amount db (key ix 1) + rd 8 ix.ixd 1 < 2 ^ 64) × (isSigner ix 2 ≡ true) × (eqb (fld 32 db (key ix 0) T_owner) (key ix 2) ≡ true)
+    c = unfold transferChecks allOk in grind_qf (q.0, sd)

@@ -1,0 +1,84 @@
+-- A generic delayed-exit queue on a receipt (request / cancel / settle after a delay), and its
+-- invariants, proved once: a settle needs a matured request, the cap snapshotted at request time
+-- bounds everything ever paid from that request, a drained or cancelled request cannot be settled
+-- again (no double claim). Both percolator queues (InsuranceModule ops 2/4/5, PercolatorVault ops
+-- 3/5/6/9) store these four fields at receipt offsets 88/96/112/120 and use these transitions.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.Nat use div-mul-le_self, mul-le-mul_right, div-lt_iff_lt-mul, div-zero
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+
+pub record Q : Type 0 where
+  pub pending : ℕ
+  pub unlock : ℕ
+  pub reqSlot : ℕ
+  pub cap : ℕ
+
+abbrev pub idle : Q
+idle = record { pending = 0; unlock = 0; reqSlot = 0; cap = 0 }
+
+-- RequestWithdraw: queue `shares` at `slot`; settles from `slot + delay`; payout capped at `capPay`
+abbrev pub request : ℕ → ℕ → ℕ → ℕ → Q
+request shares slot delay capPay = record { pending = shares; unlock = slot + delay; reqSlot = slot; cap = capPay }
+
+-- a request exists and its timer ran out
+abbrev pub matured : Q → ℕ → Bool
+matured q slot = ltb 0 q.pending && leb q.unlock slot
+
+-- the cap share of a burn of `burn` queued shares: floor(burn * cap / pending)
+abbrev pub capLimit : Q → ℕ → ℕ
+capLimit q burn = burn * q.cap / q.pending
+
+-- consume `burn` queued shares: a drained request clears; else the cap shrinks by its share
+abbrev pub consume : Q → ℕ → Q
+consume q burn = cond (eqb (q.pending - burn) 0) idle
+  (record q { pending = q.pending - burn; cap = q.cap - capLimit q burn })
+
+-- floor(a * c / d) ≤ c when a ≤ d: a pro-rata share never exceeds the whole
+pub muldiv-le : (a c d : ℕ) → a ≤ d → a * c / d ≤ c
+muldiv-le a c zero h = rw (div-zero (a * c)) omega
+muldiv-le a c (suc d) h = omega ((div-lt_iff_lt-mul {k = suc d} {x = a * c} {y = suc c} omega).1 (grind))
+
+-- the cap share of a burn never exceeds the cap
+pub capLimit-le : (q : Q) (burn : ℕ) → burn ≤ q.pending → capLimit q burn ≤ q.cap
+capLimit-le q burn h = muldiv-le burn q.cap q.pending h
+
+-- a matured request: its timer, set at request time, ran out
+pub matured-timer : (q : Q) (slot : ℕ) → matured q slot ≡ true → (0 < q.pending) × (q.unlock ≤ slot)
+matured-timer q slot h = grind
+
+-- a request settles no earlier than `delay` slots after it was made
+pub request-delay : (sh s d c slot : ℕ) → matured (request sh s d c) slot ≡ true → s + d ≤ slot
+request-delay sh s d c slot h = (matured-timer (request sh s d c) slot h).1
+
+-- NO DOUBLE CLAIM: a cancelled or drained request is no longer matured, at any slot
+pub idle-not-matured : (slot : ℕ) → matured idle slot ≡ false
+idle-not-matured slot = refl
+
+pub drain-idle : (q : Q) → consume q q.pending ≡ idle
+drain-idle q = let e : q.pending - q.pending ≡ 0 = omega in rw e refl
+
+-- a settle's cap share plus the cap left after it is at most the cap before it
+pub consume-cap : (q : Q) (b : ℕ) → b ≤ q.pending → capLimit q b + (consume q b).cap ≤ q.cap
+consume-cap q b h = go (eqb (q.pending - b) 0) refl
+  where
+    go : (t : Bool) → eqb (q.pending - b) 0 ≡ t → capLimit q b + (cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).cap ≤ q.cap
+    go true e = omega (capLimit-le q b h)
+    go false e = omega (capLimit-le q b h)
+
+-- what a sequence of gated settles pays from one request (a settle needs `burn ≤ pending`)
+pub paid : Q → List ℕ → ℕ
+paid q [] = 0
+paid q (b ∷ bs) = cond (leb b q.pending) (capLimit q b + paid (consume q b) bs) 0
+
+-- CAP: everything ever paid from one request is at most the cap snapshotted when it was made
+pub paid-le-cap : (q : Q) (bs : List ℕ) → paid q bs ≤ q.cap
+unfolding paid
+paid-le-cap q [] = omega
+paid-le-cap q (b ∷ bs) = go (leb b q.pending) refl (paid-le-cap (consume q b) bs)
+  where
+    go : (t : Bool) → leb b q.pending ≡ t → paid (consume q b) bs ≤ (consume q b).cap → cond t (capLimit q b + paid (consume q b) bs) 0 ≤ q.cap
+    go true e ih = omega (consume-cap q b (grind))
+    go false e ih = omega

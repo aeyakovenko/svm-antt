@@ -11,7 +11,7 @@ from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use byte, rd, wr, byte-wr_out, length-wr
-from svm.Account use put-same, Account, Db, upd, mem, put, setData, Ix, key, isSigner, Res, ok, err, bind, guard, allOk, guard-ok, runTx, commit, outcome
+from svm.Account use put-same, upd-same, upd-other, Account, Db, upd, mem, put, setData, Ix, key, isSigner, Res, ok, err, bind, guard, allOk, guard-ok, runTx, commit, outcome
 
 -- One effect of a handler on the account database
 pub data Eff : Type 0 where
@@ -136,3 +136,30 @@ stepContract cs es = record
 pub signed-by : (ix : Ix) (s : ℕ) (i : ℕ) → isSigner ix i ≡ true → eqb s (key ix i) ≡ true → mem s ix.signers ≡ true
 unfolding isSigner
 signed-by ix s i h e = rw ((eqb-eq-true_iff s (key ix i)).0 e) h
+
+-- ---- transactions
+
+-- no live zero-lamport accounts (Agave deletes them at commit)
+abbrev pub Clean : Db → Type 0
+Clean db = (k : ℕ) → (db k).lamports ≡ 0 → db k ≡ svm.Account.empty
+
+-- FRAME (transactions): on a clean database a committed instruction changes nothing outside its footprint
+pub runTx-frame : (c : OpContract) (ix : Ix) (db db' : Db) (k : ℕ) → Clean db → c.run ix db ≡ ok db' → mem k (c.fp ix db) ≡ false
+  → runTx c.run ix db k ≡ db k
+unfolding runTx outcome commit svm.Account.reap
+runTx-frame c ix db db' k cl h n = rw (h, c.frame ix db db' k h n) (go (eqb (db k).lamports 0) refl)
+  where
+    go : (t : Bool) → eqb (db k).lamports 0 ≡ t → cond (mem k ix.writable) (cond t svm.Account.empty (db k)) (db k) ≡ db k
+    go true e = rw (cl k ((eqb-eq-true_iff _ _).0 e)) grind_qf
+    go false e = grind_qf
+
+-- ---- closing an account: rent goes back in full
+-- zero the data, stamp a 4-byte tombstone, move all lamports of `r` to `o`
+unfoldable pub closeEffs : Db → ℕ → ℕ → ℕ → List Eff
+closeEffs db r o tomb = [ wzero r, wfield 4 r 0 tomb, wlam o ((db o).lamports + (db r).lamports), wlam r 0 ]
+
+pub close-lamports : (db : Db) (r o t : ℕ) → (r ≡ o → ⊥) →
+    ((apply (closeEffs db r o t) db o).lamports ≡ (db o).lamports + (db r).lamports)
+  × ((apply (closeEffs db r o t) db r).lamports ≡ 0)
+unfolding closeEffs apply apply1
+close-lamports db r o t ne = (rw (upd-other _ r o _ (λ e. ne (sym e)), upd-same) refl, rw upd-same refl)
