@@ -173,3 +173,14 @@ tc-moves ix db db' h ne =
 pub tokenProgram-tc : (ix : Ix) (db : Db) → rd 1 ix.ixd 0 ≡ 12 → tokenProgram ix db ≡ transferChecked ix db
 unfolding tokenProgram
 tokenProgram-tc ix db h = rw h refl
+
+-- TransferChecked's requires read only its three token accounts
+pub tcChecks-cong : (ix : Ix) (db db' : Db) → db' (key ix 0) ≡ db (key ix 0) → db' (key ix 1) ≡ db (key ix 1) → db' (key ix 2) ≡ db (key ix 2)
+  → tcChecks ix db' ≡ tcChecks ix db
+unfolding tcChecks fld
+tcChecks-cong ix db db' e0 e1 e2 = rw (e0, e1, e2) refl
+
+pub tcEffects-cong : (ix : Ix) (db db' : Db) → db' (key ix 0) ≡ db (key ix 0) → db' (key ix 2) ≡ db (key ix 2)
+  → tcEffects ix db' ≡ tcEffects ix db
+unfolding tcEffects fld
+tcEffects-cong ix db db' e0 e2 = rw (e0, e2) refl

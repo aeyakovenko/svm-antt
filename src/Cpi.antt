@@ -123,3 +123,8 @@ invoke-passed callee me cix db db' k h m =
 pub restrict-in : (ks : List ℕ) (pre post : Db) (k : ℕ) → mem k ks ≡ true → restrict ks pre post k ≡ post k
 unfolding restrict
 restrict-in ks pre post k m = rw m refl
+
+pub beqL-refl : (xs : List ℕ) → beqL xs xs ≡ true
+unfolding beqL
+beqL-refl [] = refl
+beqL-refl (x ∷ xs) = rw (svm.Account.eqb-refl x, beqL-refl xs) refl
