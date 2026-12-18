@@ -228,3 +228,12 @@ nonDup-ne ix i j h a b e = absurd (let m = mem-take-get ix.accs i j a b in cc)
 pub bind-ok-id : {A : Type 0} (r : Res A) → bind r (λ x. ok x) ≡ r
 bind-ok-id (ok x) = refl
 bind-ok-id (err e) = refl
+
+-- a committed writable account keeps its post lamports (an emptied one is deleted, reading 0)
+pub commit-lamports : (w : List ℕ) (pre post : Db) (k : ℕ) → mem k w ≡ true → (commit w pre post k).lamports ≡ (post k).lamports
+unfolding commit reap
+commit-lamports w pre post k h = rw h (go (eqb (post k).lamports 0) refl)
+  where
+    go : (t : Bool) → eqb (post k).lamports 0 ≡ t → (cond t empty (post k)).lamports ≡ (post k).lamports
+    go true e = sym ((eqb-eq-true_iff _ _).0 e)
+    go false e = refl
