@@ -251,3 +251,12 @@ guard-true ((false, c) ∷ cs) a h = absurd cc
 pub step-all : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ true → step cs es db ≡ ok (apply es db)
 unfolding step
 step-all cs es db h = guard-true cs (apply es db) h
+
+pub allOk-append : (xs ys : List (Bool × ℕ)) → allOk (std.List.◌++◌ xs ys) ≡ (allOk xs && allOk ys)
+unfolding allOk
+allOk-append [] ys = refl
+allOk-append ((b, c) ∷ xs) ys = rw (allOk-append xs ys) (go b)
+  where
+    go : (t : Bool) → (t && (allOk xs && allOk ys)) ≡ ((t && allOk xs) && allOk ys)
+    go true = refl
+    go false = refl
