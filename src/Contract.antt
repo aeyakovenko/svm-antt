@@ -122,7 +122,7 @@ pub record OpContract : Type 1 where
   pub frame : (ix : Ix) (db db' : Db) (k : ℕ) → run ix db ≡ ok db' → mem k (fp ix db) ≡ false → db' k ≡ db k
 
 -- every guarded handler meets its contract, once and for all
-pub stepContract : (Ix → Db → List (Bool × ℕ)) → (Ix → Db → List Eff) → OpContract
+abbrev pub stepContract : (Ix → Db → List (Bool × ℕ)) → (Ix → Db → List Eff) → OpContract
 stepContract cs es = record
   { run = λ ix db. step (cs ix db) (es ix db) db
   ; Enabled = λ ix db. allOk (cs ix db) ≡ true
