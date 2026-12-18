@@ -628,10 +628,10 @@ allK-mem (j ∷ js) f k h m = go (eqb k j) refl (λ m2. allK-mem js f k (grind_q
     go true e ih = rw ((eqb-eq-true_iff _ _).0 e) (grind_qf h)
     go false e ih = ih (grind_qf (m, e))
 
--- a program can sign a CPI only with signers it received or its own PDAs (Agave): no PDA of another
--- registry program
-unfoldable pub sigOk : World → ℕ → List ℕ → Bool
-sigOk w me ss = allK ss (λ s. not (regPda w s) || eqb (w.pdaOf s) me)
+-- Agave's CPI signer rule: program `me`, running an instruction signed by `outer`, can sign a CPI only
+-- with those signers or with its own PDAs
+unfoldable pub sigOk : World → ℕ → List ℕ → List ℕ → Bool
+sigOk w me outer ss = allK ss (λ s. mem s outer || (w.isPda s && eqb (w.pdaOf s) me))
 
 -- the runtime's checks of a foreign callee's result at one account it was passed: the Agave account
 -- rules for registry-owned accounts, and the SPL token rules for token accounts
@@ -646,8 +646,8 @@ fChk w cix d p k =
 
 -- ANY third-party program `fc`, called by registry program `me`: its result stands only if the
 -- runtime's checks pass (else the transaction aborts)
-unfoldable pub foreignCallee : World → ℕ → (Ix → Db → Res Db) → Ix → Db → Res Db
-foreignCallee w me fc cix d = cond (sigOk w me cix.signers)
+unfoldable pub foreignCallee : World → ℕ → List ℕ → (Ix → Db → Res Db) → Ix → Db → Res Db
+foreignCallee w me outer fc cix d = cond (sigOk w me outer cix.signers)
   (svm.Account.bind (fc cix d) (λ p. cond (allK cix.accs (fChk w cix d p)) (ok p) (err svm.Cpi.CPI_VIOLATION)))
   (err svm.Cpi.CPI_VIOLATION)
 
@@ -663,10 +663,10 @@ tokSafe-refl d k o si =
   eqb-refl (length (d k).bytes), eqb-refl (fld 4 d k T_closeAuthOpt), (leb-eq-true_iff _ _).1 l1, (leb-eq-true_iff _ _).1 l2, (eqb-eq-false_iff _ _).1 si,
   eqb-refl (fld 32 d k T_mint))
 
-pub fc-ok : (w : World) (me : ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d p : Db) → foreignCallee w me fc cix d ≡ ok p
-  → (sigOk w me cix.signers ≡ true) × (allK cix.accs (fChk w cix d p) ≡ true)
+pub fc-ok : (w : World) (me : ℕ) (outer : List ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d p : Db) → foreignCallee w me outer fc cix d ≡ ok p
+  → (sigOk w me outer cix.signers ≡ true) × (allK cix.accs (fChk w cix d p) ≡ true)
 unfolding foreignCallee
-fc-ok w me fc cix d p h = go (sigOk w me cix.signers) (fc cix d) h
+fc-ok w me outer fc cix d p h = go (sigOk w me outer cix.signers) (fc cix d) h
   where
     go : (b : Bool) (r : Res Db) → cond b (svm.Account.bind r (λ p2. cond (allK cix.accs (fChk w cix d p2)) (ok p2) (err svm.Cpi.CPI_VIOLATION))) (err svm.Cpi.CPI_VIOLATION) ≡ ok p
       → (b ≡ true) × (allK cix.accs (fChk w cix d p) ≡ true)
@@ -679,12 +679,12 @@ unfolding tokSafe fld
 tokSafe-at d d' p k e = rw e refl
 
 -- A THIRD-PARTY CALLEE OBEYS EXACTLY WHAT A TOP-LEVEL FOREIGN INSTRUCTION OBEYS, with the CPI's signers
-pub foreign-callee-ok : (w : World) (me : ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d d' : Db)
-  → svm.Cpi.invoke (foreignCallee w me fc) me cix d ≡ ok d'
-  → ForeignOk w d d' × SplSpec w cix d d' × (sigOk w me cix.signers ≡ true)
-foreign-callee-ok w me fc cix d d' h =
+pub foreign-callee-ok : (w : World) (me : ℕ) (outer : List ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d d' : Db)
+  → svm.Cpi.invoke (foreignCallee w me outer fc) me cix d ≡ ok d'
+  → ForeignOk w d d' × SplSpec w cix d d' × (sigOk w me outer cix.signers ≡ true)
+foreign-callee-ok w me outer fc cix d d' h =
   let q = svm.Cpi.invoke-ok _ me cix d d' h in
-  let f = fc-ok w me fc cix d q.0 q.1 in
+  let f = fc-ok w me outer fc cix d q.0 q.1 in
   let pt : (k : ℕ) → d' k ≡ cond (mem k cix.accs) (q.0 k) (d k) = λ k. sym (ap (λ x. x k) q.3) ∙ (unfold svm.Cpi.restrict in refl) in
   ( record
     { others = λ k mo. oth k mo (mem k cix.accs) refl q.0 (pt k) (f.1)
@@ -737,14 +737,19 @@ foreign-callee-ok w me fc cix d d' h =
     grd k o ln si ts false e p dk a = absurd (let x : tokSafe d d k ≡ false = rw (tokSafe-at d d' d k dk) at ts in
       let y : true ≡ false = rw (tokSafe-refl d k o si) at x in cc)
 
--- a CPI's signers hold no PDA of another registry program
-pub sigOk-not : (w : World) (me t : ℕ) (ss : List ℕ) → sigOk w me ss ≡ true → regPda w t ≡ true → (w.pdaOf t ≡ me → ⊥) → mem t ss ≡ false
-sigOk-not w me t ss h r n = go (mem t ss) refl
+-- a CPI's signers hold no key that did not sign the caller's instruction and is not the caller's PDA
+pub sigOk-not : (w : World) (me : ℕ) (outer : List ℕ) (t : ℕ) (ss : List ℕ) → sigOk w me outer ss ≡ true → mem t outer ≡ false → (w.pdaOf t ≡ me → ⊥) → mem t ss ≡ false
+sigOk-not w me outer t ss h mo n = go (mem t ss) refl
   where
     go : (b : Bool) → mem t ss ≡ b → b ≡ false
     go false e = refl
-    go true e = absurd (let c : (not (regPda w t) || eqb (w.pdaOf t) me) ≡ true = allK-mem ss (λ s. not (regPda w s) || eqb (w.pdaOf s) me) t (unfold sigOk in h) e in
-      n ((eqb-eq-true_iff _ _).0 (grind_qf (c, r))))
+    go true e = absurd (let c : (mem t outer || (w.isPda t && eqb (w.pdaOf t) me)) ≡ true = allK-mem ss (λ s. mem s outer || (w.isPda s && eqb (w.pdaOf s) me)) t (unfold sigOk in h) e in
+      n ((eqb-eq-true_iff _ _).0 (grind_qf (c, mo))))
+
+-- in particular no PDA of another registry program, when the caller's own signers are no registry PDA
+pub sigOk-not-reg : (w : World) (me : ℕ) (outer : List ℕ) (t : ℕ) (ss : List ℕ) → sigOk w me outer ss ≡ true → signersOk w outer ≡ true
+  → regPda w t ≡ true → (w.pdaOf t ≡ me → ⊥) → mem t ss ≡ false
+sigOk-not-reg w me outer t ss h so r n = sigOk-not w me outer t ss h (signersOk-pda w outer t so r) n
 
 pub bind-cond : {A B : Type 0} (t : Bool) (x y : Res A) (k : A → Res B) → svm.Account.bind (cond t x y) k ≡ cond t (svm.Account.bind x k) (svm.Account.bind y k)
 bind-cond true x y k = refl
@@ -765,6 +770,11 @@ invoke-err me c cix d d' h = absurd cc
 pub regPda-eq : (w w' : World) (t : ℕ) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf → regPda w t ≡ regPda w' t
 unfolding regPda
 regPda-eq w w' t er ei ep = rw (er, ei, ep) refl
+
+pub signersOk-eq : (w w' : World) (ss : List ℕ) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf → signersOk w ss ≡ signersOk w' ss
+unfolding signersOk
+signersOk-eq w w' [] er ei ep = refl
+signersOk-eq w w' (s ∷ ss) er ei ep = rw (regPda-eq w w' s er ei ep, signersOk-eq w w' ss er ei ep) refl
 
 pub authBy-eq : (w w' : World) (ix : Ix) (d : Db) (a : ℕ) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf
   → authBy w ix d a ≡ authBy w' ix d a
