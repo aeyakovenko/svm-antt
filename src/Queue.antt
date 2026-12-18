@@ -82,3 +82,12 @@ paid-le-cap q (b ∷ bs) = go (leb b q.pending) refl (paid-le-cap (consume q b) 
     go : (t : Bool) → leb b q.pending ≡ t → paid (consume q b) bs ≤ (consume q b).cap → cond t (capLimit q b + paid (consume q b) bs) 0 ≤ q.cap
     go true e ih = omega (consume-cap q b (grind))
     go false e ih = omega
+
+-- consuming never grows the queue
+pub consume-le : (q : Q) (b : ℕ) → ((consume q b).pending ≤ q.pending) × ((consume q b).cap ≤ q.cap)
+consume-le q b = go (eqb (q.pending - b) 0) refl
+  where
+    go : (t : Bool) → eqb (q.pending - b) 0 ≡ t → ((cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).pending ≤ q.pending)
+      × ((cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).cap ≤ q.cap)
+    go true e = (omega, omega)
+    go false e = (omega, omega)

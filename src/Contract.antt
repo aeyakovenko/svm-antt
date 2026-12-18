@@ -190,3 +190,22 @@ pub fld-apply-miss : (es : List Eff) (db : Db) (k o w : ℕ) → missesAll es k 
 unfolding apply missesAll
 fld-apply-miss [] db k o w h = refl
 fld-apply-miss (e ∷ es) db k o w h = fld-apply-miss es (apply1 e db) k o w grind_qf ∙ fld-apply1-miss e db k o w grind_qf
+
+-- effects keep every account's data length
+pub apply-length : (es : List Eff) (db : Db) (k : ℕ) → length (apply es db k).bytes ≡ length (db k).bytes
+unfolding apply
+apply-length [] db k = refl
+apply-length (e ∷ es) db k = apply-length es (apply1 e db) k ∙ go e
+  where
+    go : (e : Eff) → length (apply1 e db k).bytes ≡ length (db k).bytes
+    go (wfield w k' o v) = unfold apply1 in svm.Account.put-length w db k' o v k
+    go (wlam k' v) = unfold apply1 upd in grind_qf
+    go (wzero k') = unfold apply1 setData upd in grind_qf (native.List.length-replicate {A = ℕ} (length (db k').bytes) zero)
+
+pub apply-cond : (c : Bool) (xs ys : List Eff) (db : Db) → apply (cond c xs ys) db ≡ cond c (apply xs db) (apply ys db)
+apply-cond true xs ys db = refl
+apply-cond false xs ys db = refl
+
+pub fld-cond : (c : Bool) (w : ℕ) (d1 d2 : Db) (k o : ℕ) → fld w (cond c d1 d2) k o ≡ cond c (fld w d1 k o) (fld w d2 k o)
+fld-cond true w d1 d2 k o = refl
+fld-cond false w d1 d2 k o = refl
