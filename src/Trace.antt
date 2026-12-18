@@ -794,13 +794,13 @@ splSpec-to w w' ix d d' er ei ep sp = record { guard = λ k o ln si ts. go k (sp
 
 -- ---- transition properties: what happens to ONE account across a transaction
 
--- some instruction of the transaction satisfies `A`
-unfoldable pub txHas : {w : World} {slot : ℕ} {db post : Db} {ws : List ℕ} → Tx w slot db post ws → (Ix → Type 0) → Type 0
+-- some instruction of the transaction satisfies `A` (of the instruction, the state it ran on, and its result)
+unfoldable pub txHas : {w : World} {slot : ℕ} {db post : Db} {ws : List ℕ} → Tx w slot db post ws → (Ix → Db → Db → Type 0) → Type 0
 txHas (tnil) A = ⊥
-txHas (tours ix p e m s h fr t) A = A ix ⊎ txHas t A
-txHas (tforeign ix p e m s f sp fr t) A = A ix ⊎ txHas t A
+txHas (tours {db = d0} ix p e m s h fr t) A = A ix d0 p ⊎ txHas t A
+txHas (tforeign {db = d0} ix p e m s f sp fr t) A = A ix d0 p ⊎ txHas t A
 
-unfoldable pub stepHas : {w : World} {s s' : St} → Step w s s' → (Ix → Type 0) → Type 0
+unfoldable pub stepHas : {w : World} {s s' : St} → Step w s s' → (Ix → Db → Db → Type 0) → Type 0
 stepHas (step le t) A = txHas t A
 
 pub kept-trans : (a b c : Account) → Kept a b → Kept b c → Kept a c
@@ -817,37 +817,37 @@ pub kept-pre : Pre Kept
 kept-pre = record { rf = λ a. (refl, refl, omega) ; tr = kept-trans ; lam = λ a b k. k.2 }
 
 -- what every instruction must do to account `r` (still `R`-related to `a0`): move it along `R`, or satisfy `A`
-pub record WatchR (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Type 0) : Type 0 where
+pub record WatchR (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Db → Db → Type 0) : Type 0 where
   pub ours : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post
-    → R a0 (db r) → R (db r) (post r) ⊎ A ix
+    → R a0 (db r) → R (db r) (post r) ⊎ A ix db post
   pub foreign : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ false → signersOk w ix.signers ≡ true → ForeignOk w db post
-    → SplSpec w ix db post → R a0 (db r) → R (db r) (post r) ⊎ A ix
+    → SplSpec w ix db post → R a0 (db r) → R (db r) (post r) ⊎ A ix db post
 
-abbrev pub Watch : World → ℕ → Account → (Ix → Type 0) → Type 0
+abbrev pub Watch : World → ℕ → Account → (Ix → Db → Db → Type 0) → Type 0
 Watch w r a0 A = WatchR w r a0 Kept A
 
 pub orR : {X Y Z : Type 0} → X ⊎ Y → X ⊎ (Z ⊎ Y)
 orR (inl x) = inl x
 orR (inr y) = inr (inr y)
 
-pub watch-tx : (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Type 0) → Pre R → WatchR w r a0 R A
+pub watch-tx : (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Db → Db → Type 0) → Pre R → WatchR w r a0 R A
   → (slot : ℕ) (db post : Db) (ws : List ℕ) → (t : Tx w slot db post ws) → R a0 (db r) → R a0 (post r) ⊎ txHas t A
 unfolding txHas
 watch-tx w r a0 R A Q W slot db post ws (tnil) k = inl k
 watch-tx w r a0 R A Q W slot db post ws (tours ix p e m s h fr t) k =
   go (W.ours ix db p m s h k) (λ k2. watch-tx w r a0 R A Q W slot p post _ t (Q.tr a0 (db r) (p r) k k2))
   where
-    go : R (db r) (p r) ⊎ A ix → (R (db r) (p r) → R a0 (post r) ⊎ txHas t A) → R a0 (post r) ⊎ (A ix ⊎ txHas t A)
+    go : R (db r) (p r) ⊎ A ix db p → (R (db r) (p r) → R a0 (post r) ⊎ txHas t A) → R a0 (post r) ⊎ (A ix db p ⊎ txHas t A)
     go (inl k2) ih = orR (ih k2)
     go (inr a) ih = inr (inl a)
 watch-tx w r a0 R A Q W slot db post ws (tforeign ix p e m s f sp fr t) k =
   go (W.foreign ix db p m s f sp k) (λ k2. watch-tx w r a0 R A Q W slot p post _ t (Q.tr a0 (db r) (p r) k k2))
   where
-    go : R (db r) (p r) ⊎ A ix → (R (db r) (p r) → R a0 (post r) ⊎ txHas t A) → R a0 (post r) ⊎ (A ix ⊎ txHas t A)
+    go : R (db r) (p r) ⊎ A ix db p → (R (db r) (p r) → R a0 (post r) ⊎ txHas t A) → R a0 (post r) ⊎ (A ix db p ⊎ txHas t A)
     go (inl k2) ih = orR (ih k2)
     go (inr a) ih = inr (inl a)
 
-pub watch-commit : (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Type 0) → Pre R
+pub watch-commit : (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Db → Db → Type 0) → Pre R
   → (slot : ℕ) (db post : Db) (ws : List ℕ) (t : Tx w slot db post ws)
   → 0 < a0.lamports → R a0 (post r) ⊎ txHas t A → R a0 (commit ws db post r) ⊎ txHas t A
 watch-commit w r a0 R A Q slot db post ws t lp (inl k) =
@@ -855,25 +855,25 @@ watch-commit w r a0 R A Q slot db post ws t lp (inl k) =
 watch-commit w r a0 R A Q slot db post ws t lp (inr x) = inr x
 
 -- ONE STEP: an account `R`-related to `a0` stays so, or the step had an `A` instruction
-pub watchR-step : (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Type 0) → Pre R → WatchR w r a0 R A
+pub watchR-step : (w : World) (r : ℕ) (a0 : Account) (R : Account → Account → Type 0) (A : Ix → Db → Db → Type 0) → Pre R → WatchR w r a0 R A
   → 0 < a0.lamports → (s s' : St) → R a0 (s.db r) → (st : Step w s s') → R a0 (s'.db r) ⊎ stepHas st A
 unfolding stepHas
 watchR-step w r a0 R A Q W lp s s' k (step le t) = watch-commit w r a0 R A Q _ s.db _ _ t lp (watch-tx w r a0 R A Q W _ s.db _ _ t k)
 
 -- A FUNDED ACCOUNT THAT EVERY INSTRUCTION KEEPS UNLESS IT SATISFIES `A` IS, AFTER ANY TRANSACTION, KEPT
 -- (same data, same owner, no fewer lamports — so not reaped) — OR THE TRANSACTION HAD SUCH AN INSTRUCTION
-pub watch-step : (w : World) (r : ℕ) (A : Ix → Type 0) (s s' : St) → Watch w r (s.db r) A → 0 < (s.db r).lamports
+pub watch-step : (w : World) (r : ℕ) (A : Ix → Db → Db → Type 0) (s s' : St) → Watch w r (s.db r) A → 0 < (s.db r).lamports
   → (st : Step w s s') → Kept (s.db r) (s'.db r) ⊎ stepHas st A
 watch-step w r A s s' W lp st = watchR-step w r (s.db r) Kept A kept-pre W lp s s' (refl, refl, omega) st
 
 -- some step of the trace had an `A` instruction
-unfoldable pub reachHas : {w : World} {g d : St} → Reach w g d → (Ix → Type 0) → Type 0
+unfoldable pub reachHas : {w : World} {g d : St} → Reach w g d → (Ix → Db → Db → Type 0) → Type 0
 reachHas (here) A = ⊥
 reachHas (next rc st) A = reachHas rc A ⊎ stepHas st A
 
 -- THE TRACE VERSION: ALONG ANY TRACE FROM `g`, account `r` only moves along `R` from its state at `g` —
 -- or some instruction of the trace satisfied `A`
-pub watch-reach : (w : World) (r : ℕ) (R : Account → Account → Type 0) (A : Ix → Type 0) → Pre R
+pub watch-reach : (w : World) (r : ℕ) (R : Account → Account → Type 0) (A : Ix → Db → Db → Type 0) → Pre R
   → (g d : St) → WatchR w r (g.db r) R A → 0 < (g.db r).lamports → (rc : Reach w g d) → R (g.db r) (d.db r) ⊎ reachHas rc A
 unfolding reachHas
 watch-reach w r R A Q g d W lp (here) = inl (Q.rf (g.db r))
