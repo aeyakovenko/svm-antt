@@ -69,11 +69,12 @@ unfoldable pub authBy : World → Ix → Db → ℕ → Bool
 authBy w ix db a = fAuth w ix a || isMultisig db a
 
 -- the SPL Token program's specification (named trust assumption), for any foreign instruction (which
--- may reach the token program by CPI): a token account loses tokens or lamports, changes its owner,
--- delegate or close authority, is resized or leaves the token program only with the authority of its
--- owner, its delegate, or its close authority (each a signer, a foreign program's PDA, or a multisig)
+-- may reach the token program by CPI): a TOKEN ACCOUNT (165 bytes; mints and multisigs are other sizes)
+-- loses tokens or lamports, changes its owner, delegate or close authority, is resized or leaves the
+-- token program only with the authority of its owner, its delegate, or its close authority (each a
+-- signer, a foreign program's PDA, or a multisig)
 pub record SplSpec (w : World) (ix : Ix) (db db' : Db) : Type 0 where
-  pub guard : (k : ℕ) → (db k).owner ≡ TOKEN_PROGRAM → tokSafe db db' k ≡ false →
+  pub guard : (k : ℕ) → (db k).owner ≡ TOKEN_PROGRAM → length (db k).bytes ≡ ACCOUNT_LEN → tokSafe db db' k ≡ false →
     (authBy w ix db (fld 32 db k T_owner) ≡ true)
       ⊎ (((fld 4 db k T_delegateOpt ≡ 1) × (authBy w ix db (fld 32 db k T_delegate) ≡ true))
       ⊎ ((fld 4 db k T_closeAuthOpt ≡ 1) × (authBy w ix db (fld 32 db k T_closeAuth) ≡ true)))
@@ -517,7 +518,7 @@ pda-token-safe w ix db post t so sp o ow dg ca ln r = go (tokSafe db post t) ref
   where
     go : (b : Bool) → tokSafe db post t ≡ b → b ≡ true
     go true e = refl
-    go false e = absurd (no (sp.guard t o e))
+    go false e = absurd (no (sp.guard t o ln e))
       where
         no : (authBy w ix db (fld 32 db t T_owner) ≡ true)
           ⊎ (((fld 4 db t T_delegateOpt ≡ 1) × (authBy w ix db (fld 32 db t T_delegate) ≡ true))
@@ -632,7 +633,7 @@ fChk w cix d p k =
   cond (mem (d k).owner w.regIds)
     (svm.Cpi.beqL (p k).bytes (d k).bytes && eqb (p k).owner (d k).owner && leb (d k).lamports (p k).lamports)
     (not (mem (p k).owner w.regIds) || zeros (p k).bytes)
-  && (not (eqb (d k).owner TOKEN_PROGRAM) || tokSafe d p k || authBy w cix d (fld 32 d k T_owner)
+  && (not (eqb (d k).owner TOKEN_PROGRAM && eqb (length (d k).bytes) ACCOUNT_LEN) || tokSafe d p k || authBy w cix d (fld 32 d k T_owner)
       || (eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate))
       || (eqb (fld 4 d k T_closeAuthOpt) 1 && authBy w cix d (fld 32 d k T_closeAuth)))
 
@@ -680,7 +681,7 @@ foreign-callee-ok w me fc cix d d' h =
   ( record
     { others = λ k mo. oth k mo (mem k cix.accs) refl q.0 (pt k) (f.1)
     ; assign = λ k mf mt. asg k mf mt (mem k cix.accs) refl q.0 (pt k) (f.1) }
-  , record { guard = λ k o ts. grd k o ts (mem k cix.accs) refl q.0 (pt k) (f.1) }
+  , record { guard = λ k o ln ts. grd k o ln ts (mem k cix.accs) refl q.0 (pt k) (f.1) }
   , f.0 )
   where
     oth : (k : ℕ) → mem (d k).owner w.regIds ≡ true → (b : Bool) → mem k cix.accs ≡ b → (p : Db) → d' k ≡ cond b (p k) (d k)
@@ -698,17 +699,17 @@ foreign-callee-ok w me fc cix d d' h =
       let mt2 : mem (p k).owner w.regIds ≡ true = rw dk at mt in
       rw dk (unfold fChk in grind_qf (c, mf, mt2))
     asg k mf mt false e p dk a = let mt2 : mem (d k).owner w.regIds ≡ true = rw dk at mt in absurd (let x : true ≡ false = rw mt2 at mf in cc)
-    grd : (k : ℕ) → (d k).owner ≡ TOKEN_PROGRAM → tokSafe d d' k ≡ false → (b : Bool) → mem k cix.accs ≡ b → (p : Db)
+    grd : (k : ℕ) → (d k).owner ≡ TOKEN_PROGRAM → length (d k).bytes ≡ ACCOUNT_LEN → tokSafe d d' k ≡ false → (b : Bool) → mem k cix.accs ≡ b → (p : Db)
       → d' k ≡ cond b (p k) (d k) → allK cix.accs (fChk w cix d p) ≡ true
       → (authBy w cix d (fld 32 d k T_owner) ≡ true)
         ⊎ (((fld 4 d k T_delegateOpt ≡ 1) × (authBy w cix d (fld 32 d k T_delegate) ≡ true))
         ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w cix d (fld 32 d k T_closeAuth) ≡ true)))
-    grd k o ts true e p dk a =
+    grd k o ln ts true e p dk a =
       let c : fChk w cix d p k ≡ true = allK-mem cix.accs _ k a e in
       let ts2 : tokSafe d p k ≡ false = sym (tokSafe-at d d' p k dk) ∙ ts in
       let z : (authBy w cix d (fld 32 d k T_owner) || ((eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate))
           || (eqb (fld 4 d k T_closeAuthOpt) 1 && authBy w cix d (fld 32 d k T_closeAuth)))) ≡ true
-        = unfold fChk in grind_qf (c, (eqb-eq-true_iff _ _).1 o, ts2) in
+        = unfold fChk in grind_qf (c, (eqb-eq-true_iff _ _).1 o, (eqb-eq-true_iff _ _).1 ln, ts2) in
       sp (orT _ _ z)
       where
         sp : (authBy w cix d (fld 32 d k T_owner) ≡ true) ⊎ (((eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate))
@@ -725,7 +726,7 @@ foreign-callee-ok w me fc cix d d' h =
                 ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w cix d (fld 32 d k T_closeAuth) ≡ true))
             sp2 (inl x) = inl ((eqb-eq-true_iff _ _).0 (grind_qf x), grind_qf x)
             sp2 (inr x) = inr ((eqb-eq-true_iff _ _).0 (grind_qf x), grind_qf x)
-    grd k o ts false e p dk a = absurd (let x : tokSafe d d k ≡ false = rw (tokSafe-at d d' d k dk) at ts in
+    grd k o ln ts false e p dk a = absurd (let x : tokSafe d d k ≡ false = rw (tokSafe-at d d' d k dk) at ts in
       let y : true ≡ false = rw (tokSafe-refl d k o) at x in cc)
 
 -- a CPI's signers hold no PDA of another registry program
@@ -769,7 +770,7 @@ foreignOk-to w w' d d' er f = record
 
 pub splSpec-to : (w w' : World) (ix : Ix) (d d' : Db) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf
   → SplSpec w ix d d' → SplSpec w' ix d d'
-splSpec-to w w' ix d d' er ei ep sp = record { guard = λ k o ts. go k (sp.guard k o ts) }
+splSpec-to w w' ix d d' er ei ep sp = record { guard = λ k o ln ts. go k (sp.guard k o ln ts) }
   where
     ab : (a : ℕ) → authBy w ix d a ≡ authBy w' ix d a
     ab a = authBy-eq w w' ix d a er ei ep
