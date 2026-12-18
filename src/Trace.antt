@@ -69,3 +69,69 @@ pub data Reach (w : World) (g : Db) : Db → Type 0 where
 pub inv-trace : (w : World) (I : Db → Type 0) → ((d d' : Db) → I d → Step w d d' → I d') → (g d : Db) → I g → Reach w g d → I d
 inv-trace w I pres g d ig (here) = ig
 inv-trace w I pres g d ig (next r s) = pres _ d (inv-trace w I pres g _ ig r) s
+
+-- ---- per-account invariants owned by a registry program
+
+-- `P` is a property of one account that only constrains accounts owned by program `q`, holds of
+-- every account whose data is all zero, and depends only on an account's owner and data
+pub record Guarded (q : ℕ) (P : Account → Type 0) : Type 0 where
+  pub other : (a : Account) → (a.owner ≡ q → ⊥) → P a
+  pub zero : (a : Account) → zeros a.bytes ≡ true → P a
+  pub same : (a b : Account) → b.bytes ≡ a.bytes → b.owner ≡ a.owner → P a → P b
+
+pub P-empty : (q : ℕ) (P : Account → Type 0) → Guarded q P → P svm.Account.empty
+P-empty q P g = g.zero svm.Account.empty (unfold zeros in refl)
+
+pub P-reap : (q : ℕ) (P : Account → Type 0) → Guarded q P → (a : Account) → P a → P (svm.Account.reap a)
+unfolding svm.Account.reap
+P-reap q P g a pa = go (eqb a.lamports 0)
+  where
+    go : (t : Bool) → P (cond t svm.Account.empty a)
+    go true = P-empty q P g
+    go false = pa
+
+-- the runtime commit keeps a pointwise invariant that holds of pre and post
+pub P-commit : (q : ℕ) (P : Account → Type 0) → Guarded q P → (ws : List ℕ) (db post : Db)
+  → ((k : ℕ) → P (db k)) → ((k : ℕ) → P (post k)) → (k : ℕ) → P (commit ws db post k)
+unfolding commit
+P-commit q P g ws db post a b k = go (mem k ws)
+  where
+    go : (t : Bool) → P (cond t (svm.Account.reap (post k)) (db k))
+    go true = P-reap q P g (post k) (b k)
+    go false = a k
+
+-- A FOREIGN STEP (any program outside the registry) KEEPS EVERY INVARIANT GUARDED BY A REGISTRY PROGRAM
+pub foreign-keeps : (q p : ℕ) (P : Account → Type 0) → Guarded q P → (q ≡ p → ⊥) → (db post : Db) → ForeignOk p db post
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
+foreign-keeps q p P g ne db post f a k = go (eqb (db k).owner p) refl
+  where
+    go : (t : Bool) → eqb (db k).owner p ≡ t → P (post k)
+    go true e = let o : (db k).owner ≡ p = (native.Bool.eqb-eq-true_iff _ _).0 e in
+      go2 (eqb (post k).owner p) refl o
+      where
+        go2 : (u : Bool) → eqb (post k).owner p ≡ u → (db k).owner ≡ p → P (post k)
+        go2 true e2 o' = g.other _ (λ x. ne (sym x ∙ (native.Bool.eqb-eq-true_iff _ _).0 e2))
+        go2 false e2 o' = g.zero _ (f.assign k o' ((native.Bool.eqb-eq-false_iff _ _).0 e2))
+    go false e = let r = f.others k ((native.Bool.eqb-eq-false_iff _ _).0 e) in g.same (db k) (post k) r.0 r.1 (a k)
+
+-- effects that write only accounts not owned by `q` keep a `q`-guarded invariant
+pub apply-keeps : (q : ℕ) (P : Account → Type 0) → Guarded q P → (es : List svm.Contract.Eff) (db : Db)
+  → ((k : ℕ) → mem k (svm.Contract.foot es) ≡ true → (db k).owner ≡ q → ⊥)
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (svm.Contract.apply es db k)
+apply-keeps q P g es db h a k = go (mem k (svm.Contract.foot es)) refl
+  where
+    go : (t : Bool) → mem k (svm.Contract.foot es) ≡ t → P (svm.Contract.apply es db k)
+    go true e = g.other _ (λ o. h k e (sym (svm.Contract.apply-owner es db k) ∙ o))
+    go false e = rw (svm.Contract.apply-frame es db k e) (a k)
+
+-- a CPI keeps a pointwise invariant that holds before it and of the callee's result
+pub invoke-keeps : (P : Account → Type 0) (callee : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (db db' : Db)
+  → svm.Cpi.invoke callee me cix db ≡ ok db' → ((k : ℕ) → P (db k))
+  → ((post : Db) → callee cix db ≡ ok post → (k : ℕ) → P (post k)) → (k : ℕ) → P (db' k)
+invoke-keeps P callee me cix db db' h a b k =
+  let q = svm.Cpi.invoke-ok callee me cix db db' h in
+  rw (sym (ap (λ d. d k) q.3)) (unfold svm.Cpi.restrict in go q.0 (mem k cix.accs) (b q.0 q.1 k))
+  where
+    go : (pd : Db) (t : Bool) → P (pd k) → P (cond t (pd k) (db k))
+    go pd true x = x
+    go pd false x = a k
