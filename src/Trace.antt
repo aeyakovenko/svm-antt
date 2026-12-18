@@ -908,3 +908,15 @@ noLam-lamUp r (svm.Contract.wzero k ∷ es) db h = noLam-lamUp r es _ h
 pub close-lamUp : (db : Db) (r c o t : ℕ) → eqb r c ≡ false → eqb o c ≡ false → lamUp db r (svm.Contract.closeEffs db c o t) ≡ true
 unfolding svm.Contract.closeEffs lamUp svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
 close-lamUp db r c o t n1 n2 = grind_qf (n1, n2, svm.Account.eqb-refl r)
+
+pub foot-app : (xs ys : List svm.Contract.Eff) → svm.Contract.foot (std.List.◌++◌ xs ys) ≡ std.List.◌++◌ (svm.Contract.foot xs) (svm.Contract.foot ys)
+unfolding svm.Contract.foot
+foot-app [] ys = refl
+foot-app (e ∷ xs) ys = ap (λ l. svm.Contract.effKey e ∷ l) (foot-app xs ys)
+
+pub foot-cond : (b : Bool) (xs ys : List svm.Contract.Eff) → svm.Contract.foot (cond b xs ys) ≡ cond b (svm.Contract.foot xs) (svm.Contract.foot ys)
+foot-cond true xs ys = refl
+foot-cond false xs ys = refl
+
+-- footprint rewriting: `simp ft` turns `mem k (foot es)` into a Boolean over the touched keys
+pub ruleset ft = (foot-app, foot-cond, mem-app, mem-cond)
