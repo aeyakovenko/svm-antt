@@ -239,4 +239,4 @@ pub apply1-length : (e : Eff) (db : Db) (k : ℕ) → length (apply1 e db k).byt
 unfolding apply1 apply
 apply1-length e db k = apply-length [ e ] db k
 
-pub ruleset fx = (apply-nil, apply-cons, fld-apply1-wfield, fld-apply1-wlam, fld-apply1-wzero, fld-put, put-length, apply1-length, apply-length, svm.Account.eqb-refl)
+pub ruleset fx = (apply-nil, apply-cons, fld-apply1-wfield, fld-apply1-wlam, fld-apply1-wzero, fld-put, svm.Account.put-length, apply1-length, apply-length, svm.Account.eqb-refl)
