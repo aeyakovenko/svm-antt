@@ -111,3 +111,61 @@ transfer-conserves ix db db' h ne =
 -- the Token-2022 program id TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
 abbrev pub TOKEN_2022_PROGRAM : ℕ
 TOKEN_2022_PROGRAM = 0xfc8ba1d828f9bdfe270db9834dfc1ab6dacd6ce4bc5d4218de8f75eee1f6dd06
+
+-- ---- TransferChecked (tag 12), the transfer Percolator's Core signs for its vault PDA.
+-- Accounts: 0 source (W), 1 mint, 2 dest (W), 3 authority (S). Data [12, amount u64, decimals u8].
+-- The program is identified by `ix.prog` (the classic program when ix.prog = TOKEN_PROGRAM); the
+-- SPL error codes of this model follow TokenError but their order is not checked against SPL.
+
+-- 82-byte mint layout: decimals and is_initialized
+abbrev pub MINT_LEN : ℕ
+MINT_LEN = 82
+abbrev pub M_decimals : ℕ
+M_decimals = 44
+abbrev pub M_isInitialized : ℕ
+M_isInitialized = 45
+abbrev pub E_decimals : ℕ
+E_decimals = 18
+
+unfoldable pub tcChecks : Ix → Db → List (Bool × ℕ)
+tcChecks ix db = let s = key ix 0 in let m = key ix 1 in let d = key ix 2 in let a = rd 8 ix.ixd 1 in
+  [ (leb 4 (nAccs ix) && leb 10 (ixLen ix), 0x300000000)
+  , (eqb (db s).owner ix.prog && eqb (db d).owner ix.prog && eqb (db m).owner ix.prog, 0x700000000)
+  , (eqb (length (db s).bytes) ACCOUNT_LEN && eqb (fld 1 db s T_state) 1, E_uninitialized)
+  , (eqb (length (db d).bytes) ACCOUNT_LEN && eqb (fld 1 db d T_state) 1, E_uninitialized)
+  , (leb a (amount db s), E_insufficientFunds)
+  , (eqb (fld 32 db s T_mint) (fld 32 db d T_mint) && eqb m (fld 32 db s T_mint), E_mintMismatch)
+  , (eqb (length (db m).bytes) MINT_LEN && eqb (fld 1 db m M_isInitialized) 1, E_uninitialized)
+  , (eqb (fld 1 db m M_decimals) (rd 1 ix.ixd 9), E_decimals)
+  , (eqb (fld 32 db s T_owner) (key ix 3), E_ownerMismatch)
+  , (isSigner ix 3, 0x800000000)
+  , (isWritable ix 0 && isWritable ix 2, 0x400000000)
+  , (eqb s d || ltb (amount db d + a) (2 ^ 64), E_overflow) ]
+
+unfoldable pub tcEffects : Ix → Db → List Eff
+tcEffects ix db = let s = key ix 0 in let d = key ix 2 in let a = rd 8 ix.ixd 1 in
+  cond (eqb s d) [] [ wfield 8 s T_amount (amount db s - a), wfield 8 d T_amount (amount db d + a) ]
+
+unfoldable pub transferChecked : Ix → Db → Res Db
+transferChecked ix db = step (tcChecks ix db) (tcEffects ix db) db
+
+-- the token program as a callee: TransferChecked only (other instructions are not modeled)
+unfoldable pub tokenProgram : Ix → Db → Res Db
+tokenProgram ix db = cond (eqb (rd 1 ix.ixd 0) 12) (transferChecked ix db) (err 0x300000000)
+
+-- exact effect: source loses `a`, destination gains `a`, nothing else changes
+pub tc-moves : (ix : Ix) (db db' : Db) → transferChecked ix db ≡ ok db' → (key ix 0 ≡ key ix 2 → ⊥) →
+    (amount db' (key ix 0) + rd 8 ix.ixd 1 ≡ amount db (key ix 0))
+  × (amount db' (key ix 2) ≡ amount db (key ix 2) + rd 8 ix.ixd 1)
+  × ((k : ℕ) → (k ≡ key ix 0 → ⊥) → (k ≡ key ix 2 → ⊥) → db' k ≡ db k)
+unfolding transferChecked
+tc-moves ix db db' h ne =
+  let q = step-ok _ _ db db' h in
+  let sd : eqb (key ix 0) (key ix 2) ≡ false = (eqb-eq-false_iff _ _).1 ne in
+  let ds : eqb (key ix 2) (key ix 0) ≡ false = (eqb-eq-false_iff _ _).1 (λ e. ne (sym e)) in
+  let c : (length (db (key ix 0)).bytes ≡ 165) × (length (db (key ix 2)).bytes ≡ 165) × (rd 8 ix.ixd 1 ≤ amount db (key ix 0))
+        × (amount db (key ix 2) + rd 8 ix.ixd 1 < 2 ^ 64) = unfold tcChecks allOk in grind_qf (q.0, sd) in
+  rw (← q.1)
+    ( unfold tcEffects apply apply1 in simp (sd, fld-put, put-length, eqb-refl, ds, c.0, c.1) (grind (fld-lt 8 db (key ix 0) 64, c.2))
+    , unfold tcEffects apply apply1 in simp (sd, fld-put, put-length, eqb-refl, ds, c.0, c.1) (grind (c.3))
+    , λ k n1 n2. apply-frame _ db k (unfold tcEffects foot effKey mem in grind_qf (sd)) )

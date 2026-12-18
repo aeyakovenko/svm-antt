@@ -240,3 +240,14 @@ unfolding apply1 apply
 apply1-length e db k = apply-length [ e ] db k
 
 pub ruleset fx = (apply-nil, apply-cons, fld-apply1-wfield, fld-apply1-wlam, fld-apply1-wzero, fld-put, svm.Account.put-length, apply1-length, apply-length, svm.Account.eqb-refl)
+
+pub guard-true : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) → allOk cs ≡ true → svm.Account.guard cs a ≡ ok a
+unfolding svm.Account.guard allOk
+guard-true [] a h = refl
+guard-true ((true, c) ∷ cs) a h = guard-true cs a h
+guard-true ((false, c) ∷ cs) a h = absurd cc
+
+-- FORWARD: when every require holds, the guarded handler succeeds with its effects
+pub step-all : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ true → step cs es db ≡ ok (apply es db)
+unfolding step
+step-all cs es db h = guard-true cs (apply es db) h
