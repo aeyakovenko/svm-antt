@@ -1,0 +1,97 @@
+-- Little-endian byte codecs over `List ℕ`, with ONE generic lemma set
+-- (round trip, frame, length) used for u8/u16/u32/u64/pubkey at any offset.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use length, get_or, set, replicate, length-set, get_or-set_same, get_or-set-ne, get_or-replicate, get_or-eq_default, length-replicate
+from native.Nat use mod-add-div, mod-lt, mod-mod, div-lt_iff_lt-mul
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from native.Bool use leb, ltb, eqb
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- byte `i` of `d` (0 outside; every list of numbers is a byte string, mod 256)
+unfoldable pub byte : List ℕ → ℕ → ℕ
+byte d i = get_or d i 0 % 256
+
+-- read `n` bytes little-endian at offset `o`
+unfoldable pub rd : ℕ → List ℕ → ℕ → ℕ
+rd zero d o = 0
+rd (suc n) d o = byte d o + 256 * rd n d (suc o)
+
+-- write `v` as `n` bytes little-endian at offset `o`
+unfoldable pub wr : ℕ → List ℕ → ℕ → ℕ → List ℕ
+wr zero d o v = d
+wr (suc n) d o v = wr n (set d o (v % 256)) (suc o) (v / 256)
+
+pub length-wr : (n : ℕ) (d : List ℕ) (o v : ℕ) → length (wr n d o v) ≡ length d
+unfolding wr
+length-wr zero d o v = refl
+length-wr (suc n) d o v = length-wr n (set d o (v % 256)) (suc o) (v / 256) ∙ length-set d o (v % 256)
+
+-- frame: a write leaves every byte outside [o, o+n) alone
+pub byte-wr_out : (n : ℕ) (d : List ℕ) (o v i : ℕ) → (i < o) ⊎ (o + n ≤ i) → byte (wr n d o v) i ≡ byte d i
+unfolding wr byte
+byte-wr_out zero d o v i h = refl
+byte-wr_out (suc n) d o v i h =
+  byte-wr_out n (set d o (v % 256)) (suc o) (v / 256) i omega ∙ ap (λ x. x % 256) (get_or-set-ne d o i (v % 256) 0 omega)
+
+-- a read sees only the bytes in [p, p+m)
+pub rd-ext : (m : ℕ) (d e : List ℕ) (p : ℕ) → ((i : ℕ) → p ≤ i → i < p + m → byte d i ≡ byte e i) → rd m d p ≡ rd m e p
+unfolding rd
+rd-ext zero d e p h = refl
+rd-ext (suc m) d e p h = rw (h p omega omega, rd-ext m d e (suc p) (λ i a b. h i omega omega)) refl
+
+-- reads disjoint from a write are unchanged
+pub rd-wr_other : (m n : ℕ) (d : List ℕ) (o v p : ℕ) → (p + m ≤ o) ⊎ (o + n ≤ p) → rd m (wr n d o v) p ≡ rd m d p
+rd-wr_other m n d o v p h = rd-ext m (wr n d o v) d p (λ i a b. byte-wr_out n d o v i omega)
+
+-- round trip
+pub rd-wr_same : (n : ℕ) (d : List ℕ) (o v : ℕ) → o + n ≤ length d → v < 256 ^ n → rd n (wr n d o v) o ≡ v
+unfolding rd wr
+rd-wr_same zero d o v h1 h2 = omega
+rd-wr_same (suc n) d o v h1 h2 =
+  rw (byte-wr_out n (set d o (v % 256)) (suc o) (v / 256) o (inl omega),
+      rd-wr_same n (set d o (v % 256)) (suc o) (v / 256) (rw (length-set d o (v % 256)) omega) ((div-lt_iff_lt-mul {k = 256} omega).1 omega))
+    (unfold byte in rw (get_or-set_same d o (v % 256) 0 omega, mod-mod v 256) (mod-add-div v 256))
+
+-- every read is a u(8n): bounded
+pub rd-lt : (n : ℕ) (d : List ℕ) (o : ℕ) → rd n d o < 256 ^ n
+unfolding rd byte
+rd-lt zero d o = omega
+rd-lt (suc n) d o = omega (rd-lt n d (suc o), mod-lt (get_or d o 0) {m = 256} omega)
+
+get_or-zeros : (L o : ℕ) → get_or (replicate L zero) o zero ≡ zero
+unfolding replicate
+get_or-zeros zero o = refl
+get_or-zeros (suc L) zero = refl
+get_or-zeros (suc L) (suc o) = get_or-zeros L o
+
+-- a zero-filled buffer reads 0 everywhere
+pub rd-zeros : (n L o : ℕ) → rd n (replicate L 0) o ≡ 0
+unfolding rd byte
+rd-zeros zero L o = refl
+rd-zeros (suc n) L o = rw (get_or-zeros L o, rd-zeros n L (suc o)) refl
+
+-- a read of a partially overlapping write (never met with disjoint field layouts)
+pub rdx : ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ
+rdx m n d o v p = rd m (wr n d o v) p
+
+-- ONE unconditional rewrite rule for any read after any write: `simp rd-wr` peels a chain of field writes,
+-- and closed offsets decide the tests by computation.
+pub rd-wr : (m n : ℕ) (d : List ℕ) (o v p : ℕ)
+  → rd m (wr n d o v) p ≡ cond (leb (p + m) o || leb (o + n) p) (rd m d p)
+                            (cond (eqb p o && eqb m n && leb (o + n) (length d) && ltb v (256 ^ n)) v (rdx m n d o v p))
+unfolding rdx
+rd-wr m n d o v p = go (leb (p + m) o || leb (o + n) p) refl
+  where
+    go2 : (c : Bool) → (eqb p o && eqb m n && leb (o + n) (length d) && ltb v (256 ^ n)) ≡ c
+      → rd m (wr n d o v) p ≡ cond c v (rd m (wr n d o v) p)
+    go2 true e = let q : (p ≡ o) × (m ≡ n) × (o + n ≤ length d) × (v < 256 ^ n) = grind in rw (q.0, q.1) (rd-wr_same n d o v q.2 q.3)
+    go2 false e = refl
+    go : (b : Bool) → (leb (p + m) o || leb (o + n) p) ≡ b
+      → rd m (wr n d o v) p ≡ cond b (rd m d p) (cond (eqb p o && eqb m n && leb (o + n) (length d) && ltb v (256 ^ n)) v (rd m (wr n d o v) p))
+    go true e = rd-wr_other m n d o v p grind
+    go false e = go2 _ refl

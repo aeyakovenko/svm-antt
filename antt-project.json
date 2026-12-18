@@ -1,0 +1,1 @@
+{"name": "svm", "mounts": {"std": "../rattle-src/rattle/antt/lib", "native": "../rattle-src/rattle/antt/lib/native"}, "native-extensions": ["nat"]}

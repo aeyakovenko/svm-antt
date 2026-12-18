@@ -1,0 +1,200 @@
+-- Accounts, the account database, instructions, results, and Agave transaction commit
+-- (after lean-svm `LeanSVM/Verify/World.lean`: `ChainAcct`, `Chain`, `commitTx`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, ltb-eq-true_iff
+from native.List use length, get_or, take
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr, rdx, length-wr, rd-wr
+
+-- A Pubkey is the little-endian number of its 32 bytes (`rd 32`), so key equality is number equality.
+pub record Account : Type 0 where
+  pub lamports : ℕ
+  pub owner : ℕ
+  pub executable : Bool
+  pub bytes : List ℕ
+
+-- the System program id is all zero bytes; an absent account reads as this one (Agave `acctOrEmpty`)
+abbrev pub empty : Account
+empty = record { lamports = 0; owner = 0; executable = false; bytes = [] }
+
+-- the account database: total, absent = `empty`
+abbrev pub Db : Type 0
+Db = ℕ → Account
+
+unfoldable pub upd : Db → ℕ → Account → Db
+upd db k a j = cond (eqb j k) a (db j)
+
+pub upd-same : (db : Db) (k : ℕ) (a : Account) → upd db k a k ≡ a
+unfolding upd
+upd-same db k a = grind_qf
+
+pub upd-other : (db : Db) (k j : ℕ) (a : Account) → (j ≡ k → ⊥) → upd db k a j ≡ db j
+unfolding upd
+upd-other db k a j h = grind_qf
+
+-- set the data of account `k`
+unfoldable pub setData : Db → ℕ → List ℕ → Db
+unfolding upd
+setData db k d = upd db k (record (db k) { bytes = d })
+
+-- the field of width `w` at offset `o` of account `k`
+unfoldable pub fld : ℕ → Db → ℕ → ℕ → ℕ
+fld w db k o = rd w (db k).bytes o
+
+-- write a field of width `w` at offset `o` of account `k`
+unfoldable pub put : ℕ → Db → ℕ → ℕ → ℕ → Db
+put w db k o v = setData db k (wr w (db k).bytes o v)
+
+-- membership by number equality
+unfoldable pub mem : ℕ → List ℕ → Bool
+mem k [] = false
+mem k (x ∷ xs) = eqb k x || mem k xs
+
+-- One instruction of a transaction: program id, account keys in order, signer and writable
+-- sets (Agave merges privileges of duplicate metas), instruction data, and the Clock slot.
+pub record Ix : Type 0 where
+  pub prog : ℕ
+  pub accs : List ℕ
+  pub signers : List ℕ
+  pub writable : List ℕ
+  pub ixd : List ℕ
+  pub slot : ℕ
+  -- the Clock sysvar slot is a u64
+  pub slot_ok : slot < 2 ^ 64
+
+-- key of the i-th instruction account (0 if absent)
+unfoldable pub key : Ix → ℕ → ℕ
+key ix i = get_or ix.accs i 0
+
+unfoldable pub isSigner : Ix → ℕ → Bool
+isSigner ix i = mem (key ix i) ix.signers
+
+unfoldable pub isWritable : Ix → ℕ → Bool
+isWritable ix i = mem (key ix i) ix.writable
+
+-- the serialized-input duplicate marker: the key already stood at an earlier index
+unfoldable pub isDup : Ix → ℕ → Bool
+isDup ix i = mem (key ix i) (take i ix.accs)
+
+-- number of instruction accounts and instruction-data length
+abbrev pub nAccs : Ix → ℕ
+nAccs ix = length ix.accs
+
+abbrev pub ixLen : Ix → ℕ
+ixLen ix = length ix.ixd
+
+-- Program result: the post state, or a ProgramError code
+pub data Res (A : Type 0) : Type 0 where
+  ok : A → Res A
+  err : ℕ → Res A
+
+abbrev pub bind : {A B : Type 0} → Res A → (A → Res B) → Res B
+bind (ok a) f = f a
+bind (err e) f = err e
+
+-- `require`s in source order: the first failing test gives its error code
+unfoldable pub guard : {A : Type 0} → List (Bool × ℕ) → A → Res A
+guard [] a = ok a
+guard ((b, e) ∷ cs) a = cond b (guard cs a) (err e)
+
+unfoldable pub allOk : List (Bool × ℕ) → Bool
+allOk [] = true
+allOk ((b, e) ∷ cs) = b && allOk cs
+
+-- a passed guard: every test held and the result is the guarded value
+pub guard-ok : {A : Type 0} (cs : List (Bool × ℕ)) (a x : A) → guard cs a ≡ ok x → (allOk cs ≡ true) × (a ≡ x)
+unfolding guard allOk
+guard-ok [] a x h = (refl, cc)
+guard-ok ((true, e) ∷ cs) a x h = guard-ok cs a x h
+guard-ok ((false, e) ∷ cs) a x h = absurd cc
+
+pub eqb-refl : (n : ℕ) → eqb n n ≡ true
+eqb-refl n = (eqb-eq-true_iff n n).1 refl
+
+pub ltb-of-lt : {a b : ℕ} → a < b → ltb a b ≡ true
+ltb-of-lt {a} {b} h = (ltb-eq-true_iff a b).1 h
+
+-- ---- field access: reads after writes (with `Bytes.rd-wr`, `simp (fld-put, rd-wr)` peels any chain)
+pub fld-put_raw : (m n : ℕ) (db : Db) (k o v j p : ℕ)
+  → fld m (put n db k o v) j p ≡ cond (eqb j k) (rd m (wr n (db k).bytes o v) p) (fld m db j p)
+unfolding fld put setData upd
+fld-put_raw m n db k o v j p = grind_qf
+
+pub put-other : (n : ℕ) (db : Db) (k o v j : ℕ) → (j ≡ k → ⊥) → put n db k o v j ≡ db j
+unfolding put setData
+put-other n db k o v j h = upd-other db k j _ h
+
+pub put-lamports : (n : ℕ) (db : Db) (k o v j : ℕ) → (put n db k o v j).lamports ≡ (db j).lamports
+unfolding put setData upd
+put-lamports n db k o v j = grind_qf
+
+pub put-owner : (n : ℕ) (db : Db) (k o v j : ℕ) → (put n db k o v j).owner ≡ (db j).owner
+unfolding put setData upd
+put-owner n db k o v j = grind_qf
+
+pub put-length : (n : ℕ) (db : Db) (k o v j : ℕ) → length (put n db k o v j).bytes ≡ length (db j).bytes
+unfolding put setData upd
+put-length n db k o v j = grind_qf (length-wr n (db k).bytes o v)
+
+-- ---- Agave commit of one transaction (lean-svm `commitTx`): writable accounts are written back,
+-- a writable account left with 0 lamports is deleted (reads as `empty` again), the rest is untouched.
+unfoldable pub reap : Account → Account
+reap a = cond (eqb a.lamports 0) empty a
+
+unfoldable pub commit : List ℕ → Db → Db → Db
+commit w pre post k = cond (mem k w) (reap (post k)) (pre k)
+
+unfoldable pub outcome : Db → List ℕ → Res Db → Db
+outcome pre w (ok post) = commit w pre post
+outcome pre w (err e) = pre
+
+-- execute one instruction as a transaction: atomic on error
+unfoldable pub runTx : (Ix → Db → Res Db) → Ix → Db → Db
+runTx h ix db = outcome db ix.writable (h ix db)
+
+pub runTx-err : (h : Ix → Db → Res Db) (ix : Ix) (db : Db) (e : ℕ) → h ix db ≡ err e → runTx h ix db ≡ db
+unfolding runTx outcome
+runTx-err h ix db e p = rw p refl
+
+pub runTx-ok : (h : Ix → Db → Res Db) (ix : Ix) (db post : Db) → h ix db ≡ ok post → runTx h ix db ≡ commit ix.writable db post
+unfolding runTx outcome
+runTx-ok h ix db post p = rw p refl
+
+pub commit-readonly : (w : List ℕ) (pre post : Db) (k : ℕ) → mem k w ≡ false → commit w pre post k ≡ pre k
+unfolding commit
+commit-readonly w pre post k h = rw h refl
+
+pub commit-reaped : (w : List ℕ) (pre post : Db) (k : ℕ) → mem k w ≡ true → (post k).lamports ≡ 0 → commit w pre post k ≡ empty
+unfolding commit reap
+commit-reaped w pre post k h z = rw (h, z) refl
+
+pub commit-live : (w : List ℕ) (pre post : Db) (k : ℕ) → mem k w ≡ true → ((post k).lamports ≡ 0 → ⊥) → commit w pre post k ≡ post k
+unfolding commit reap
+commit-live w pre post k h z = grind_qf
+
+-- ---- rent: the rent-exempt minimum of an account of `len` data bytes (default Rent sysvar:
+-- 3480 lamports per byte-year, 2-year exemption, 128 bytes of account overhead)
+abbrev pub rentExempt : ℕ → ℕ
+rentExempt len = (128 + len) * 6960
+
+pub put-same : (n : ℕ) (db : Db) (k o v : ℕ) → (put n db k o v k).bytes ≡ wr n (db k).bytes o v
+unfolding put setData
+put-same n db k o v = ap (λ a. a.bytes) (upd-same db k _)
+
+-- ONE rewrite rule for a field read after a field write, any account, any offsets:
+-- `simp (fld-put, put-length, eqb-refl, h)` peels a chain of writes; closed offsets compute.
+pub fld-put : (m n : ℕ) (db : Db) (k o v j p : ℕ)
+  → fld m (put n db k o v) j p ≡ cond (eqb j k)
+      (cond (leb (p + m) o || leb (o + n) p) (fld m db j p)
+        (cond (eqb p o && eqb m n && leb (o + n) (length (db k).bytes) && ltb v (256 ^ n)) v (rdx m n (db k).bytes o v p)))
+      (fld m db j p)
+fld-put m n db k o v j p = fld-put_raw m n db k o v j p ∙ go (eqb j k) refl
+  where
+    go : (b : Bool) → eqb j k ≡ b → cond b (rd m (wr n (db k).bytes o v) p) (fld m db j p) ≡ cond b
+      (cond (leb (p + m) o || leb (o + n) p) (fld m db j p)
+        (cond (eqb p o && eqb m n && leb (o + n) (length (db k).bytes) && ltb v (256 ^ n)) v (rdx m n (db k).bytes o v p)))
+      (fld m db j p)
+    go true e = rw ((eqb-eq-true_iff j k).0 e, rd-wr m n (db k).bytes o v p) (unfold fld in refl)
+    go false e = refl

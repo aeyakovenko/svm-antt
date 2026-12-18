@@ -1,0 +1,138 @@
+-- The handler-contract interface (percolator-lean issue #206 "OpContract"), proved ONCE here:
+-- a handler is a list of `require`s (source order, first failure = error code) guarding a list of
+-- effects on named accounts. Frame ("accounts and bytes outside the footprint are unchanged"),
+-- enabledness ("success implies every require held") and the signer pattern hold for every such
+-- handler by the lemmas below, so a program's proofs never re-prove them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff
+from native.List use length, replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use byte, rd, wr, byte-wr_out, length-wr
+from svm.Account use put-same, Account, Db, upd, mem, put, setData, Ix, key, isSigner, Res, ok, err, bind, guard, allOk, guard-ok, runTx, commit, outcome
+
+-- One effect of a handler on the account database
+pub data Eff : Type 0 where
+  -- write a little-endian field of width w at offset o of account k
+  wfield : ℕ → ℕ → ℕ → ℕ → Eff
+  -- set the lamports of account k
+  wlam : ℕ → ℕ → Eff
+  -- zero all data bytes of account k (length kept)
+  wzero : ℕ → Eff
+
+unfoldable pub apply1 : Eff → Db → Db
+apply1 (wfield w k o v) db = put w db k o v
+apply1 (wlam k v) db = upd db k (record (db k) { lamports = v })
+apply1 (wzero k) db = setData db k (replicate (length (db k).bytes) 0)
+
+-- effects apply left to right
+unfoldable pub apply : List Eff → Db → Db
+apply [] db = db
+apply (e ∷ es) db = apply es (apply1 e db)
+
+unfoldable pub effKey : Eff → ℕ
+effKey (wfield w k o v) = k
+effKey (wlam k v) = k
+effKey (wzero k) = k
+
+-- the footprint: keys an effect list may change
+unfoldable pub foot : List Eff → List ℕ
+foot [] = []
+foot (e ∷ es) = effKey e ∷ foot es
+
+pub apply1-frame : (e : Eff) (db : Db) (j : ℕ) → eqb j (effKey e) ≡ false → apply1 e db j ≡ db j
+unfolding apply1 effKey put setData upd
+apply1-frame (wfield w k o v) db j h = grind_qf
+apply1-frame (wlam k v) db j h = grind_qf
+apply1-frame (wzero k) db j h = grind_qf
+
+-- FRAME (keys): an account outside the footprint is unchanged
+pub apply-frame : (es : List Eff) (db : Db) (j : ℕ) → mem j (foot es) ≡ false → apply es db j ≡ db j
+unfolding apply foot
+apply-frame [] db j h = refl
+apply-frame (e ∷ es) db j h =
+  apply-frame es (apply1 e db) j (unfold mem in grind_qf) ∙ apply1-frame e db j (unfold mem in grind_qf)
+
+-- does effect `e` touch byte `i` of account `k`?
+unfoldable pub touches : Eff → ℕ → ℕ → Bool
+touches (wfield w k' o v) k i = eqb k k' && leb o i && ltb i (o + w)
+touches (wlam k' v) k i = false
+touches (wzero k') k i = eqb k k'
+
+unfoldable pub touchesAny : List Eff → ℕ → ℕ → Bool
+touchesAny [] k i = false
+touchesAny (e ∷ es) k i = touches e k i || touchesAny es k i
+
+pub apply1-byte : (e : Eff) (db : Db) (k i : ℕ) → touches e k i ≡ false → byte (apply1 e db k).bytes i ≡ byte (db k).bytes i
+unfolding apply1 touches put setData upd
+apply1-byte (wfield w k' o v) db k i h = go (eqb k k') refl
+  where
+    go : (b : Bool) → eqb k k' ≡ b → byte (put w db k' o v k).bytes i ≡ byte (db k).bytes i
+    go true e = let q : (k ≡ k') × ((i < o) ⊎ (o + w ≤ i)) = grind in
+      rw (q.0, put-same w db k' o v, byte-wr_out w (db k').bytes o v i q.1) refl
+    go false e = unfold upd in grind_qf
+apply1-byte (wlam k' v) db k i h = grind_qf
+apply1-byte (wzero k') db k i h = grind_qf
+
+-- FRAME (bytes): a byte that no effect touches is unchanged
+pub apply-byte : (es : List Eff) (db : Db) (k i : ℕ) → touchesAny es k i ≡ false → byte (apply es db k).bytes i ≡ byte (db k).bytes i
+unfolding apply touchesAny
+apply-byte [] db k i h = refl
+apply-byte (e ∷ es) db k i h = apply-byte es (apply1 e db) k i grind_qf ∙ apply1-byte e db k i grind_qf
+
+-- effects never reassign an account's owner
+pub apply-owner : (es : List Eff) (db : Db) (k : ℕ) → (apply es db k).owner ≡ (db k).owner
+unfolding apply
+apply-owner [] db k = refl
+apply-owner (e ∷ es) db k = apply-owner es (apply1 e db) k ∙ apply1-owner e db k
+  where
+    apply1-owner : (e : Eff) (db : Db) (k : ℕ) → (apply1 e db k).owner ≡ (db k).owner
+    apply1-owner (wfield w k' o v) db k = unfold apply1 put setData upd in grind_qf
+    apply1-owner (wlam k' v) db k = unfold apply1 upd in grind_qf
+    apply1-owner (wzero k') db k = unfold apply1 setData upd in grind_qf
+
+-- ---- guarded handlers
+
+-- a local handler: `require`s in source order guarding a list of effects
+unfoldable pub step : List (Bool × ℕ) → List Eff → Db → Res Db
+step cs es db = guard cs (apply es db)
+
+-- ENABLED: success means every require held, and the post state is the effects applied
+pub step-ok : (cs : List (Bool × ℕ)) (es : List Eff) (db db' : Db) → step cs es db ≡ ok db' → (allOk cs ≡ true) × (apply es db ≡ db')
+unfolding step
+step-ok cs es db db' h = guard-ok cs (apply es db) db' h
+
+-- a failed require: the handler fails with that require's code and no effect
+pub step-err : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ false → (e : ℕ) × (step cs es db ≡ err e)
+unfolding step guard allOk
+step-err [] es db h = absurd cc
+step-err ((true, c) ∷ cs) es db h = step-err cs es db h
+step-err ((false, c) ∷ cs) es db h = (c, refl)
+
+-- The contract of one instruction handler: what success implies of the pre state (Enabled), how
+-- post relates to pre (Spec), and the footprint outside of which nothing changes (frame).
+pub record OpContract : Type 1 where
+  pub run : Ix → Db → Res Db
+  pub Enabled : Ix → Db → Type 0
+  pub Spec : Ix → Db → Db → Type 0
+  pub fp : Ix → Db → List ℕ
+  pub sound : (ix : Ix) (db db' : Db) → run ix db ≡ ok db' → Enabled ix db × Spec ix db db'
+  pub frame : (ix : Ix) (db db' : Db) (k : ℕ) → run ix db ≡ ok db' → mem k (fp ix db) ≡ false → db' k ≡ db k
+
+-- every guarded handler meets its contract, once and for all
+pub stepContract : (Ix → Db → List (Bool × ℕ)) → (Ix → Db → List Eff) → OpContract
+stepContract cs es = record
+  { run = λ ix db. step (cs ix db) (es ix db) db
+  ; Enabled = λ ix db. allOk (cs ix db) ≡ true
+  ; Spec = λ ix db db'. apply (es ix db) db ≡ db'
+  ; fp = λ ix db. foot (es ix db)
+  ; sound = λ ix db db' h. step-ok (cs ix db) (es ix db) db db' h
+  ; frame = λ ix db db' k h n. sym (ap (λ d. d k) (step-ok (cs ix db) (es ix db) db db' h).1) ∙ apply-frame (es ix db) db k n }
+
+-- ---- the signer pattern: the key stored at offset `off` of account `r` signed the instruction,
+-- given the two requires "account i signed" and "stored owner == key of account i"
+pub signed-by : (ix : Ix) (s : ℕ) (i : ℕ) → isSigner ix i ≡ true → eqb s (key ix i) ≡ true → mem s ix.signers ≡ true
+unfolding isSigner
+signed-by ix s i h e = rw ((eqb-eq-true_iff s (key ix i)).0 e) h
