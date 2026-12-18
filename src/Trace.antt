@@ -10,15 +10,15 @@
 --     program inside its own handler (named trust assumption: PDAs are off-curve).
 -- A foreign program CPIing into a registry program is covered: the CPI is a registry step whose
 -- signers may include the foreign program's PDAs, and its own effects are foreign steps around it.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
 from native.List use length, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr
-from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit, key, allOk, fld
-from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit, key, allOk, fld, eqb-refl
+from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN, T_amount
 
 pub record World : Type 0 where
   -- ids of the deployed (registry) programs and their entrypoints
@@ -375,3 +375,38 @@ rel-trace w I r = inv-trace w (λ s. I s.db) pres
   where
     pres : (d d' : St) → I d.db → Step w d d' → I d'.db
     pres d d' a (step le t) = r.ext _ _ (commit-reapWs w _ d.db _ _ t) (r.reaps _ _ (tx-rel w I r _ d.db _ _ t a))
+
+-- ---- the shape of a modeled token transfer at every account
+
+abbrev pub TcShape : Ix → Db → Db → ℕ → Type 0
+TcShape ix db p j =
+    ((p j).owner ≡ (db j).owner) × ((p j).lamports ≡ (db j).lamports) × (fld 32 p j T_owner ≡ fld 32 db j T_owner)
+  × (fld 4 p j T_delegateOpt ≡ fld 4 db j T_delegateOpt) × (amount db j ≤ amount p j + cond (eqb j (key ix 0)) (svm.Bytes.rd 8 ix.ixd 1) 0)
+
+pub tc-shape : (ix : Ix) (db p : Db) → svm.Spl.transferChecked ix db ≡ ok p → (j : ℕ) → TcShape ix db p j
+unfolding svm.Spl.transferChecked fld
+tc-shape ix db p h j = go (eqb (key ix 0) (key ix 2)) refl
+  where
+    am : (amount p (key ix 0) + svm.Bytes.rd 8 ix.ixd 1 ≡ amount db (key ix 0)) × (amount p (key ix 2) ≡ amount db (key ix 2) + svm.Bytes.rd 8 ix.ixd 1)
+        × ((k : ℕ) → (k ≡ key ix 0 → ⊥) → (k ≡ key ix 2 → ⊥) → p k ≡ db k)
+      → (b : Bool) → eqb j (key ix 0) ≡ b → (c : Bool) → eqb j (key ix 2) ≡ c → amount db j ≤ amount p j + cond b (svm.Bytes.rd 8 ix.ixd 1) 0
+    am mv true e0 c e2 = rw ((eqb-eq-true_iff _ _).0 e0) (omega mv.0)
+    am mv false e0 true e2 = rw ((eqb-eq-true_iff _ _).0 e2) (omega mv.1)
+    am mv false e0 false e2 = rw (mv.2 j ((eqb-eq-false_iff _ _).0 e0) ((eqb-eq-false_iff _ _).0 e2)) omega
+    go : (b : Bool) → eqb (key ix 0) (key ix 2) ≡ b → TcShape ix db p j
+    go true e =
+      let q = svm.Contract.step-ok _ _ db p h in
+      let ee : svm.Spl.tcEffects ix db ≡ [] = unfold svm.Spl.tcEffects in rw e refl in
+      let pd : p ≡ db = sym q.1 ∙ rw ee (unfold svm.Contract.apply in refl) in
+      rw pd (refl, refl, refl, refl, omega)
+    go false e =
+      let q = svm.Contract.step-ok _ _ db p h in
+      let es = svm.Spl.tcEffects ix db in
+      let ee : es ≡ [ svm.Contract.wfield 8 (key ix 0) T_amount (amount db (key ix 0) - svm.Bytes.rd 8 ix.ixd 1), svm.Contract.wfield 8 (key ix 2) T_amount (amount db (key ix 2) + svm.Bytes.rd 8 ix.ixd 1) ]
+        = unfold svm.Spl.tcEffects in rw e refl in
+      let mv = svm.Spl.tc-moves ix db p (unfold svm.Spl.transferChecked in h) (λ x. let e2 : eqb (key ix 2) (key ix 2) ≡ false = rw x at e in let e3 : true ≡ false = rw (eqb-refl (key ix 2)) at e2 in absurd cc) in
+      rw (← q.1) ( svm.Contract.apply-owner es db j
+        , svm.Serial.apply-lamports es db j (rw ee (unfold svm.Serial.noLam in refl))
+        , svm.Contract.fld-apply-miss es db j 32 32 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf))
+        , svm.Contract.fld-apply-miss es db j 72 4 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf))
+        , rw q.1 (am mv (eqb j (key ix 0)) refl (eqb j (key ix 2)) refl) )
