@@ -522,3 +522,38 @@ invoke-tc-shape me T db post h op j =
     go : (p : Db) → TcShape T db p j → (b : Bool) → mem j T.accs ≡ b → TcShape T db (svm.Cpi.restrict T.accs db p) j
     go p s true e = rw e s
     go p s false e = rw e (refl, refl, refl, refl, omega)
+
+-- ---- lamOk for the effect shapes the handlers use
+
+pub noLam-lamOk : (p : ℕ) (es : List svm.Contract.Eff) (db : Db) → svm.Serial.noLam es ≡ true → lamOk db p es ≡ true
+unfolding svm.Serial.noLam lamOk
+noLam-lamOk p [] db h = refl
+noLam-lamOk p (svm.Contract.wfield w k o v ∷ es) db h = noLam-lamOk p es _ h
+noLam-lamOk p (svm.Contract.wlam k v ∷ es) db h = absurd cc
+noLam-lamOk p (svm.Contract.wzero k ∷ es) db h = noLam-lamOk p es _ h
+
+pub noLam-app : (xs ys : List svm.Contract.Eff) → svm.Serial.noLam (std.List.◌++◌ xs ys) ≡ (svm.Serial.noLam xs && svm.Serial.noLam ys)
+unfolding svm.Serial.noLam
+noLam-app [] ys = refl
+noLam-app (svm.Contract.wfield w k o v ∷ xs) ys = noLam-app xs ys
+noLam-app (svm.Contract.wlam k v ∷ xs) ys = refl
+noLam-app (svm.Contract.wzero k ∷ xs) ys = noLam-app xs ys
+
+pub noLam-cond : (b : Bool) (xs ys : List svm.Contract.Eff) → svm.Serial.noLam (cond b xs ys) ≡ cond b (svm.Serial.noLam xs) (svm.Serial.noLam ys)
+noLam-cond true xs ys = refl
+noLam-cond false xs ys = refl
+
+pub ruleset nolam = (noLam-app, noLam-cond)
+
+pub lamOk-app : (p : ℕ) (xs ys : List svm.Contract.Eff) (db : Db)
+  → lamOk db p (std.List.◌++◌ xs ys) ≡ (lamOk db p xs && lamOk (svm.Contract.apply xs db) p ys)
+unfolding lamOk svm.Contract.apply
+lamOk-app p [] ys db = refl
+lamOk-app p (svm.Contract.wfield w k o v ∷ xs) ys db = lamOk-app p xs ys _
+lamOk-app p (svm.Contract.wlam k v ∷ xs) ys db = rw (lamOk-app p xs ys (svm.Contract.apply1 (svm.Contract.wlam k v) db)) grind_qf
+lamOk-app p (svm.Contract.wzero k ∷ xs) ys db = lamOk-app p xs ys _
+
+-- closing a `p`-owned account into another account only raises the other's lamports
+pub close-lamOk : (db : Db) (p r o t : ℕ) → (eqb o r ≡ false) → (db r).owner ≡ p → lamOk db p (svm.Contract.closeEffs db r o t) ≡ true
+unfolding svm.Contract.closeEffs lamOk lamHead svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
+close-lamOk db p r o t ne own = grind_qf (ne, (eqb-eq-true_iff _ _).1 own, svm.Account.eqb-refl r)
