@@ -209,3 +209,34 @@ apply-cond false xs ys db = refl
 pub fld-cond : (c : Bool) (w : ℕ) (d1 d2 : Db) (k o : ℕ) → fld w (cond c d1 d2) k o ≡ cond c (fld w d1 k o) (fld w d2 k o)
 fld-cond true w d1 d2 k o = refl
 fld-cond false w d1 d2 k o = refl
+
+-- ---- one rewrite set for reading fields after any effect list: `simp (fx, …)`
+pub apply-nil : (db : Db) → apply [] db ≡ db
+unfolding apply
+apply-nil db = refl
+
+pub apply-cons : (e : Eff) (es : List Eff) (db : Db) → apply (e ∷ es) db ≡ apply es (apply1 e db)
+unfolding apply
+apply-cons e es db = refl
+
+pub fld-apply1-wfield : (w n k o' v j o : ℕ) (db : Db) → fld w (apply1 (wfield n k o' v) db) j o ≡ fld w (put n db k o' v) j o
+unfolding apply1
+fld-apply1-wfield w n k o' v j o db = refl
+
+pub fld-apply1-wlam : (w k v j o : ℕ) (db : Db) → fld w (apply1 (wlam k v) db) j o ≡ fld w db j o
+unfolding misses
+fld-apply1-wlam w k v j o db = fld-apply1-miss (wlam k v) db j o w refl
+
+pub fld-apply1-wzero : (w k j o : ℕ) (db : Db) → fld w (apply1 (wzero k) db) j o ≡ cond (eqb j k) 0 (fld w db j o)
+unfolding apply1 setData upd fld
+fld-apply1-wzero w k j o db = go (eqb j k) refl
+  where
+    go : (t : Bool) → eqb j k ≡ t → rd w (cond t (record (db k) { bytes = replicate (length (db k).bytes) 0 }) (db j)).bytes o ≡ cond t 0 (rd w (db j).bytes o)
+    go true e = svm.Bytes.rd-zeros w (length (db k).bytes) o
+    go false e = refl
+
+pub apply1-length : (e : Eff) (db : Db) (k : ℕ) → length (apply1 e db k).bytes ≡ length (db k).bytes
+unfolding apply1 apply
+apply1-length e db k = apply-length [ e ] db k
+
+pub ruleset fx = (apply-nil, apply-cons, fld-apply1-wfield, fld-apply1-wlam, fld-apply1-wzero, fld-put, put-length, apply1-length, apply-length, svm.Account.eqb-refl)
