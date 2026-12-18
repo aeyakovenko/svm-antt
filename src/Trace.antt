@@ -18,7 +18,7 @@ from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr
 from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit, key, allOk, fld, eqb-refl
-from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN, T_amount, T_closeAuthOpt, T_closeAuth, T_state
+from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN, T_amount, T_closeAuthOpt, T_closeAuth, T_state, T_mint
 
 pub record World : Type 0 where
   -- ids of the deployed (registry) programs and their entrypoints
@@ -54,13 +54,14 @@ pub record ForeignOk (w : World) (db db' : Db) : Type 0 where
   pub assign : (k : ℕ) → mem (db k).owner w.regIds ≡ false → mem (db' k).owner w.regIds ≡ true → zeros (db' k).bytes ≡ true
 
 -- a token account is untouched in the ways that need an authority: still an initialized token account
--- of the same size, no fewer lamports or tokens, same owner, delegate and close authority (a freeze —
--- state 1 to 2, by the mint's freeze authority — is not among them)
+-- of the same size and mint, no fewer lamports or tokens, same owner, delegate and close authority (a
+-- freeze — state 1 to 2, by the mint's freeze authority — is not among them; no SPL instruction changes
+-- an initialized account's mint)
 unfoldable pub tokSafe : Db → Db → ℕ → Bool
 tokSafe db db' k = eqb (db' k).owner TOKEN_PROGRAM && leb (db k).lamports (db' k).lamports && leb (amount db k) (amount db' k)
   && eqb (fld 32 db' k T_owner) (fld 32 db k T_owner) && eqb (fld 4 db' k T_delegateOpt) (fld 4 db k T_delegateOpt)
   && eqb (length (db' k).bytes) (length (db k).bytes) && eqb (fld 4 db' k T_closeAuthOpt) (fld 4 db k T_closeAuthOpt)
-  && not (eqb (fld 1 db' k T_state) 0)
+  && not (eqb (fld 1 db' k T_state) 0) && eqb (fld 32 db' k T_mint) (fld 32 db k T_mint)
 
 -- a multisig account of the token program (its signer set is arbitrary)
 unfoldable pub isMultisig : Db → ℕ → Bool
@@ -397,7 +398,7 @@ TcShape ix db p j =
     ((p j).owner ≡ (db j).owner) × ((p j).lamports ≡ (db j).lamports) × (fld 32 p j T_owner ≡ fld 32 db j T_owner)
   × (fld 4 p j T_delegateOpt ≡ fld 4 db j T_delegateOpt) × (amount db j ≤ amount p j + cond (eqb j (key ix 0)) (svm.Bytes.rd 8 ix.ixd 1) 0)
   × (fld 4 p j T_closeAuthOpt ≡ fld 4 db j T_closeAuthOpt) × (length (p j).bytes ≡ length (db j).bytes)
-  × (fld 1 p j T_state ≡ fld 1 db j T_state)
+  × (fld 1 p j T_state ≡ fld 1 db j T_state) × (fld 32 p j T_mint ≡ fld 32 db j T_mint)
 
 pub tc-shape : (ix : Ix) (db p : Db) → svm.Spl.transferChecked ix db ≡ ok p → (j : ℕ) → TcShape ix db p j
 unfolding svm.Spl.transferChecked fld
@@ -414,7 +415,7 @@ tc-shape ix db p h j = go (eqb (key ix 0) (key ix 2)) refl
       let q = svm.Contract.step-ok _ _ db p h in
       let ee : svm.Spl.tcEffects ix db ≡ [] = unfold svm.Spl.tcEffects in rw e refl in
       let pd : p ≡ db = sym q.1 ∙ rw ee (unfold svm.Contract.apply in refl) in
-      rw pd (refl, refl, refl, refl, omega, refl, refl, refl)
+      rw pd (refl, refl, refl, refl, omega, refl, refl, refl, refl)
     go false e =
       let q = svm.Contract.step-ok _ _ db p h in
       let es = svm.Spl.tcEffects ix db in
@@ -428,7 +429,8 @@ tc-shape ix db p h j = go (eqb (key ix 0) (key ix 2)) refl
         , rw q.1 (am mv (eqb j (key ix 0)) refl (eqb j (key ix 2)) refl)
         , svm.Contract.fld-apply-miss es db j 129 4 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf))
         , svm.Contract.apply-length es db j
-        , svm.Contract.fld-apply-miss es db j 108 1 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf)) )
+        , svm.Contract.fld-apply-miss es db j 108 1 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf))
+        , svm.Contract.fld-apply-miss es db j 0 32 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf)) )
 
 -- ---- a handler step seen from accounts it does not own
 
@@ -544,7 +546,7 @@ invoke-tc-shape me T db post h op j =
   where
     go : (p : Db) → TcShape T db p j → (b : Bool) → mem j T.accs ≡ b → TcShape T db (svm.Cpi.restrict T.accs db p) j
     go p s true e = rw e s
-    go p s false e = rw e (refl, refl, refl, refl, omega, refl, refl, refl)
+    go p s false e = rw e (refl, refl, refl, refl, omega, refl, refl, refl, refl)
 
 -- ---- lamOk for the effect shapes the handlers use
 
@@ -658,7 +660,8 @@ unfolding tokSafe
 tokSafe-refl d k o si =
   let l1 : (d k).lamports ≤ (d k).lamports = omega in let l2 : amount d k ≤ amount d k = omega in
   grind_qf ((eqb-eq-true_iff _ _).1 o, eqb-refl (fld 32 d k T_owner), eqb-refl (fld 4 d k T_delegateOpt),
-  eqb-refl (length (d k).bytes), eqb-refl (fld 4 d k T_closeAuthOpt), (leb-eq-true_iff _ _).1 l1, (leb-eq-true_iff _ _).1 l2, (eqb-eq-false_iff _ _).1 si)
+  eqb-refl (length (d k).bytes), eqb-refl (fld 4 d k T_closeAuthOpt), (leb-eq-true_iff _ _).1 l1, (leb-eq-true_iff _ _).1 l2, (eqb-eq-false_iff _ _).1 si,
+  eqb-refl (fld 32 d k T_mint))
 
 pub fc-ok : (w : World) (me : ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d p : Db) → foreignCallee w me fc cix d ≡ ok p
   → (sigOk w me cix.signers ≡ true) × (allK cix.accs (fChk w cix d p) ≡ true)
