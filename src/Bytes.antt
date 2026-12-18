@@ -161,3 +161,11 @@ wr-zero-prefix zero xs h = refl
 wr-zero-prefix (suc n) [] h = absurd omega
 wr-zero-prefix (suc n) (x ∷ xs) h =
   rw (wr-app-r n [ 0 ] xs 0 0) (ap (λ r. 0 ∷ r) (wr-zero-prefix n xs omega))
+
+pub drop-app : (s t : List ℕ) (p : ℕ) → native.List.drop (length s + p) (s ++ t) ≡ native.List.drop p t
+drop-app [] t p = ap (λ q. native.List.drop q t) (zero-add p)
+drop-app (x ∷ xs) t p = ap (λ q. native.List.drop q (x ∷ (xs ++ t))) (suc-add (length xs) p) ∙ drop-app xs t p
+
+pub rd-le : (n v : ℕ) → v < 256 ^ n → rd n (le n v) 0 ≡ v
+unfolding le
+rd-le n v h = rd-wr_same n (replicate n 0) 0 v (rw (length-replicate {A = ℕ} n zero) omega) h

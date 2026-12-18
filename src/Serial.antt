@@ -8,12 +8,12 @@
 -- Proved once here: reading a field at its serialized address gives the account model's field.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
 from native.Bool use leb, ltb, eqb
-from native.List use length, replicate, length-append, length-replicate, drop, drop-length
+from native.List use length, replicate, length-append, length-replicate, drop, drop-length, get_or, take
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from native.Nat use zero-add, add-zero, suc-add
-from svm.Bytes use rd, wr, le, length-le, length-wr, wr-wr, wr-zero-prefix, rd-app-r, rd-app-l, wr-app-r, wr-app-l
+from svm.Bytes use rd, wr, le, rd-le, length-le, length-wr, wr-wr, wr-zero-prefix, rd-app-r, rd-app-l, wr-app-r, wr-app-l
 from svm.Contract use Eff, wfield, wlam, wzero, effKey, apply, apply1, apply1-length
 from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne
 
@@ -327,3 +327,53 @@ execB-apply ix (e ∷ es) db h =
   let sl : SameLens db (apply1 e db) = λ k. apply1-length e db k in
   rw (wr-lower ix db e (grind_qf h), sym (lowerAll-cong ix db (apply1 e db) es sl))
     (execB-apply ix es (apply1 e db) (rw (wfAll-cong ix db (apply1 e db) es sl) (grind_qf h)))
+
+-- ---- R1 (reads) for the slot header: flags, owner, lamports, data length
+
+pub rd-hdr : (ix : Ix) (db : Db) (i w p : ℕ) → i < nAccs ix → isDup ix i ≡ false → p + w ≤ 88
+  → rd w (image ix db) (slotAddr ix db i + p) ≡ rd w (slotHdr (isSigner ix i) (isWritable ix i) (key ix i) (db (key ix i))) p
+unfolding fullSlot
+rd-hdr ix db i w p h d b =
+  let a = db (key ix i) in let hd = slotHdr (isSigner ix i) (isWritable ix i) (key ix i) a in
+  rw (rd-slot ix db i w p h (rw (slotAt-full ix db i d) (omega (length-fullSlot (isSigner ix i) (isWritable ix i) (key ix i) a))),
+      slotAt-full ix db i d, rd-app-l w hd (a.bytes ++ slotTail (length a.bytes)) p (rw (length-slotHdr _ _ _ a) b)) refl
+
+pub rd-lamports : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false → (db (key ix i)).lamports < 2 ^ 64
+  → rd 8 (image ix db) (slotAddr ix db i + accLamportsOffset) ≡ (db (key ix i)).lamports
+unfolding slotHdr
+rd-lamports ix db i h d b =
+  let a = db (key ix i) in let k = key ix i in
+  let F8 = [ 255, bit (isSigner ix i), bit (isWritable ix i), bit a.executable, 0, 0, 0, 0 ] in
+  let e : 72 ≡ length F8 + (length (le 32 k) + (length (le 32 a.owner) + 0)) = rw (length-le 32 k, length-le 32 a.owner) refl in
+  rw (rd-hdr ix db i 8 72 h d omega, e, rd-app-r 8 F8 _ _, rd-app-r 8 (le 32 k) _ _, rd-app-r 8 (le 32 a.owner) _ 0,
+      rd-app-l 8 (le 8 a.lamports) (le 8 (length a.bytes)) 0 (rw (length-le 8 a.lamports) omega), rd-le 8 a.lamports b) refl
+
+pub rd-owner : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false → (db (key ix i)).owner < 2 ^ 256
+  → rd 32 (image ix db) (slotAddr ix db i + accOwnerOffset) ≡ (db (key ix i)).owner
+unfolding slotHdr
+rd-owner ix db i h d b =
+  let a = db (key ix i) in let k = key ix i in
+  let F8 = [ 255, bit (isSigner ix i), bit (isWritable ix i), bit a.executable, 0, 0, 0, 0 ] in
+  let e : 40 ≡ length F8 + (length (le 32 k) + 0) = rw (length-le 32 k) refl in
+  rw (rd-hdr ix db i 32 40 h d omega, e, rd-app-r 32 F8 _ _, rd-app-r 32 (le 32 k) _ 0,
+      rd-app-l 32 (le 32 a.owner) _ 0 (rw (length-le 32 a.owner) omega), rd-le 32 a.owner b) refl
+
+pub rd-datalen : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false → length (db (key ix i)).bytes < 2 ^ 64
+  → rd 8 (image ix db) (slotAddr ix db i + accDataLenOffset) ≡ length (db (key ix i)).bytes
+unfolding slotHdr
+rd-datalen ix db i h d b =
+  let a = db (key ix i) in let k = key ix i in
+  let F8 = [ 255, bit (isSigner ix i), bit (isWritable ix i), bit a.executable, 0, 0, 0, 0 ] in
+  let e : 80 ≡ length F8 + (length (le 32 k) + (length (le 32 a.owner) + (length (le 8 a.lamports) + 0))) = rw (length-le 32 k, length-le 32 a.owner, length-le 8 a.lamports) refl in
+  rw (rd-hdr ix db i 8 80 h d omega, e, rd-app-r 8 F8 _ _, rd-app-r 8 (le 32 k) _ _, rd-app-r 8 (le 32 a.owner) _ _,
+      rd-app-r 8 (le 8 a.lamports) _ 0, rd-le 8 (length a.bytes) b) refl
+
+pub rd-flag : (a b c x : ℕ) (t : Bool) (rest : List ℕ) → rd 1 ([ a, bit t, b, c, x, x, x, x ] ++ rest) 1 ≡ bit t
+unfolding rd svm.Bytes.byte
+rd-flag a b c x true rest = refl
+rd-flag a b c x false rest = refl
+
+pub rd-signer : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → rd 1 (image ix db) (slotAddr ix db i + accIsSignerOffset) ≡ bit (isSigner ix i)
+unfolding slotHdr
+rd-signer ix db i h d = rw (rd-hdr ix db i 1 1 h d omega) (rd-flag 255 _ _ 0 (isSigner ix i) _)
