@@ -17,7 +17,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr
-from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit, key, allOk
 from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN
 
 pub record World : Type 0 where
@@ -147,3 +147,22 @@ pub rd-zeros-of : (n : ℕ) (xs : List ℕ) (o : ℕ) → zeros xs ≡ true → 
 rd-zeros-of n xs o h =
   svm.Bytes.rd-ext n xs (replicate (length xs) 0) o (λ i a b. unfold svm.Bytes.byte in
     rw (get_or-zeros-of xs i h, svm.Bytes.get_or-zeros (length xs) i) refl) ∙ svm.Bytes.rd-zeros n (length xs) o
+
+-- the modeled token program keeps every invariant guarded by another program
+pub tokenProgram-keeps : (q : ℕ) (P : Account → Type 0) → Guarded q P → (ix : Ix) (db post : Db) → (ix.prog ≡ q → ⊥)
+  → svm.Spl.tokenProgram ix db ≡ ok post → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
+unfolding svm.Spl.tokenProgram svm.Spl.transferChecked
+tokenProgram-keeps q P g ix db post ne h a k = go (eqb (rd1 ix) 12) refl h
+  where
+    rd1 : Ix → ℕ
+    rd1 i = svm.Bytes.rd 1 i.ixd 0
+    fin : (j : ℕ) → (eqb j (key ix 0) ≡ true) ⊎ (eqb j (key ix 2) ≡ true) → (db j).owner ≡ q
+      → (eqb (db (key ix 0)).owner ix.prog ≡ true) × (eqb (db (key ix 2)).owner ix.prog ≡ true) → ⊥
+    fin j (inl e) oj o = ne (sym ((eqb-eq-true_iff _ _).0 o.0) ∙ rw ((eqb-eq-true_iff _ _).0 e) at oj)
+    fin j (inr e) oj o = ne (sym ((eqb-eq-true_iff _ _).0 o.1) ∙ rw ((eqb-eq-true_iff _ _).0 e) at oj)
+    go : (t : Bool) → eqb (rd1 ix) 12 ≡ t → cond t (svm.Contract.step (svm.Spl.tcChecks ix db) (svm.Spl.tcEffects ix db) db) (err 0x300000000) ≡ ok post → P (post k)
+    go true e h2 =
+      let s = svm.Contract.step-ok _ _ db post h2 in
+      let o : (eqb (db (key ix 0)).owner ix.prog ≡ true) × (eqb (db (key ix 2)).owner ix.prog ≡ true) = unfold svm.Spl.tcChecks allOk in grind_qf s.0 in
+      rw (← s.1) (apply-keeps q P g (svm.Spl.tcEffects ix db) db (λ j m oj. fin j (unfold svm.Spl.tcEffects svm.Contract.foot svm.Contract.effKey mem in grind_qf m) oj o) a k)
+    go false e h2 = absurd cc
