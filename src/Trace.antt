@@ -566,3 +566,22 @@ close-lamOk db p r o t ne own = close-lamOk2 db db p r o t ne own omega
 pub lamOk-app-true : (p : ℕ) (xs ys : List svm.Contract.Eff) (d : Db) → lamOk d p xs ≡ true → lamOk (svm.Contract.apply xs d) p ys ≡ true
   → lamOk d p (std.List.◌++◌ xs ys) ≡ true
 lamOk-app-true p xs ys d a b = rw (lamOk-app p xs ys d) (grind_qf (a, b))
+
+-- reaping leaves an account as it was or empties it; a funded account stays
+pub reapWs-cases : (ws : List ℕ) (db : Db) (k : ℕ) → (reapWs ws db k ≡ db k) ⊎ (reapWs ws db k ≡ svm.Account.empty)
+unfolding reapWs svm.Account.reap
+reapWs-cases ws db k = go (mem k ws) (eqb (db k).lamports 0)
+  where
+    go : (a b : Bool) → (cond a (cond b svm.Account.empty (db k)) (db k) ≡ db k) ⊎ (cond a (cond b svm.Account.empty (db k)) (db k) ≡ svm.Account.empty)
+    go true true = inr refl
+    go true false = inl refl
+    go false b = inl refl
+
+pub reapWs-live : (ws : List ℕ) (db : Db) (k : ℕ) → 0 < (db k).lamports → reapWs ws db k ≡ db k
+unfolding reapWs svm.Account.reap
+reapWs-live ws db k h = go (mem k ws) (eqb (db k).lamports 0) refl
+  where
+    go : (a b : Bool) → eqb (db k).lamports 0 ≡ b → cond a (cond b svm.Account.empty (db k)) (db k) ≡ db k
+    go true true e = absurd (let z : (db k).lamports ≡ 0 = (eqb-eq-true_iff _ _).0 e in omega)
+    go true false e = refl
+    go false b e = refl
