@@ -11,13 +11,13 @@
 -- A foreign program CPIing into a registry program is covered: the CPI is a registry step whose
 -- signers may include the foreign program's PDAs, and its own effects are foreign steps around it.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb, eqb-eq-true_iff
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
 from native.List use length, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr
-from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit, key, allOk
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit, key, allOk, fld
 from svm.Spl use TOKEN_PROGRAM, amount, T_owner, T_delegateOpt, T_delegate, ACCOUNT_LEN
 
 pub record World : Type 0 where
@@ -28,45 +28,74 @@ pub record World : Type 0 where
   pub isPda : ℕ → Bool
   pub pdaOf : ℕ → ℕ
 
--- top-level signers: no PDA of a registry program
+-- `a` is a PDA of a registry program
+unfoldable pub regPda : World → ℕ → Bool
+regPda w a = w.isPda a && mem (w.pdaOf a) w.regIds
+
+-- top-level signers: anyone except a PDA of a registry program
 unfoldable pub signersOk : World → List ℕ → Bool
 signersOk w [] = true
-signersOk w (s ∷ ss) = (not (w.isPda s) || not (mem (w.pdaOf s) w.regIds)) && signersOk w ss
+signersOk w (s ∷ ss) = not (regPda w s) && signersOk w ss
+
+-- who may authorize inside a foreign instruction: its signers, and the PDAs of foreign programs
+-- (a foreign program may sign for its own PDAs when it CPIs)
+unfoldable pub fAuth : World → Ix → ℕ → Bool
+fAuth w ix a = mem a ix.signers || (w.isPda a && not (regPda w a))
 
 unfoldable pub zeros : List ℕ → Bool
 zeros [] = true
 zeros (x ∷ xs) = eqb x 0 && zeros xs
 
--- what the runtime lets program `p` do to the database
-pub record ForeignOk (p : ℕ) (db db' : Db) : Type 0 where
-  -- an account `p` does not own keeps its data and owner and loses no lamports
-  pub others : (k : ℕ) → ((db k).owner ≡ p → ⊥) → ((db' k).bytes ≡ (db k).bytes) × ((db' k).owner ≡ (db k).owner) × ((db k).lamports ≤ (db' k).lamports)
-  -- an account `p` hands to another owner leaves with zeroed data
-  pub assign : (k : ℕ) → (db k).owner ≡ p → ((db' k).owner ≡ p → ⊥) → zeros (db' k).bytes ≡ true
+-- what the runtime (Agave) lets ANY non-registry program — or chain of programs CPIing each other —
+-- do to the database: an account owned by a registry program keeps its data and owner and loses no
+-- lamports, and an account that becomes owned by a registry program arrives with zeroed data
+pub record ForeignOk (w : World) (db db' : Db) : Type 0 where
+  pub others : (k : ℕ) → mem (db k).owner w.regIds ≡ true → ((db' k).bytes ≡ (db k).bytes) × ((db' k).owner ≡ (db k).owner) × ((db k).lamports ≤ (db' k).lamports)
+  pub assign : (k : ℕ) → mem (db k).owner w.regIds ≡ false → mem (db' k).owner w.regIds ≡ true → zeros (db' k).bytes ≡ true
 
--- the SPL Token program's specification (named trust assumption): a token account's balance falls,
--- or its owner or delegate field changes, only when its owner — or, for a balance, its delegate — signed
-pub record SplSpec (ix : Ix) (db db' : Db) : Type 0 where
-  pub guard : (k : ℕ) → (db k).owner ≡ TOKEN_PROGRAM →
-    ((amount db' k < amount db k) ⊎ ((svm.Account.fld 32 db' k T_owner ≡ svm.Account.fld 32 db k T_owner) → ⊥)
-       ⊎ ((svm.Account.fld 4 db' k T_delegateOpt ≡ svm.Account.fld 4 db k T_delegateOpt) → ⊥))
-    → (mem (svm.Account.fld 32 db k T_owner) ix.signers ≡ true)
-      ⊎ ((amount db' k < amount db k) × (svm.Account.fld 4 db k T_delegateOpt ≡ 1) × (mem (svm.Account.fld 32 db k T_delegate) ix.signers ≡ true))
+-- a token account is untouched in the ways that need its authority
+unfoldable pub tokSafe : Db → Db → ℕ → Bool
+tokSafe db db' k = eqb (db' k).owner TOKEN_PROGRAM && leb (db k).lamports (db' k).lamports && leb (amount db k) (amount db' k)
+  && eqb (fld 32 db' k T_owner) (fld 32 db k T_owner) && eqb (fld 4 db' k T_delegateOpt) (fld 4 db k T_delegateOpt)
+  && eqb (length (db' k).bytes) (length (db k).bytes)
 
--- one transaction (one top-level instruction)
-pub data Step (w : World) : Db → Db → Type 0 where
-  ours : {db : Db} (ix : Ix) (post : Db) → mem ix.prog w.regIds ≡ true → signersOk w ix.signers ≡ true
-    → w.run ix.prog ix db ≡ ok post → Step w db (commit ix.writable db post)
-  foreign : {db : Db} (ix : Ix) (post : Db) → mem ix.prog w.regIds ≡ false → signersOk w ix.signers ≡ true
-    → ForeignOk ix.prog db post → (ix.prog ≡ TOKEN_PROGRAM → SplSpec ix db post) → Step w db (commit ix.writable db post)
+-- the SPL Token program's specification (named trust assumption), for any foreign instruction (which
+-- may reach the token program by CPI): a token account loses tokens or lamports, changes its owner or
+-- delegate, or leaves the token program only with its owner's authority, or — for a pure balance
+-- debit — its delegate's
+pub record SplSpec (w : World) (ix : Ix) (db db' : Db) : Type 0 where
+  pub guard : (k : ℕ) → (db k).owner ≡ TOKEN_PROGRAM → tokSafe db db' k ≡ false →
+    (fAuth w ix (fld 32 db k T_owner) ≡ true)
+      ⊎ ((fld 4 db k T_delegateOpt ≡ 1) × (fAuth w ix (fld 32 db k T_delegate) ≡ true))
+
+-- the instructions of one transaction, run in order on uncommitted state; `ws` collects the
+-- writable keys; every instruction carries the transaction's slot
+pub data Tx (w : World) (slot : ℕ) : Db → Db → List ℕ → Type 0 where
+  tnil : {db : Db} → Tx w slot db db []
+  tours : {db db2 : Db} {ws : List ℕ} (ix : Ix) (post : Db) → ix.slot ≡ slot → mem ix.prog w.regIds ≡ true
+    → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post → Tx w slot post db2 ws → Tx w slot db db2 (std.List.◌++◌ ix.writable ws)
+  tforeign : {db db2 : Db} {ws : List ℕ} (ix : Ix) (post : Db) → ix.slot ≡ slot → mem ix.prog w.regIds ≡ false
+    → signersOk w ix.signers ≡ true → ForeignOk w db post → SplSpec w ix db post → Tx w slot post db2 ws
+    → Tx w slot db db2 (std.List.◌++◌ ix.writable ws)
+
+-- the chain state: the account database and the current slot
+pub record St : Type 0 where
+  pub db : Db
+  pub slot : ℕ
+
+-- one transaction: at a slot not before the current one; committed once (Agave: zero-lamport
+-- writable accounts are reaped at the end of the transaction)
+pub data Step (w : World) : St → St → Type 0 where
+  step : {s : St} {slot : ℕ} {post : Db} {ws : List ℕ} → s.slot ≤ slot → Tx w slot s.db post ws
+    → Step w s (record { db = commit ws s.db post; slot = slot })
 
 -- any finite sequence of transactions
-pub data Reach (w : World) (g : Db) : Db → Type 0 where
+pub data Reach (w : World) (g : St) : St → Type 0 where
   here : Reach w g g
-  next : {d d' : Db} → Reach w g d → Step w d d' → Reach w g d'
+  next : {d d' : St} → Reach w g d → Step w d d' → Reach w g d'
 
 -- AN INDUCTIVE INVARIANT HOLDS ALONG EVERY TRACE (proved once)
-pub inv-trace : (w : World) (I : Db → Type 0) → ((d d' : Db) → I d → Step w d d' → I d') → (g d : Db) → I g → Reach w g d → I d
+pub inv-trace : (w : World) (I : St → Type 0) → ((d d' : St) → I d → Step w d d' → I d') → (g d : St) → I g → Reach w g d → I d
 inv-trace w I pres g d ig (here) = ig
 inv-trace w I pres g d ig (next r s) = pres _ d (inv-trace w I pres g _ ig r) s
 
@@ -100,19 +129,18 @@ P-commit q P g ws db post a b k = go (mem k ws)
     go true = P-reap q P g (post k) (b k)
     go false = a k
 
--- A FOREIGN STEP (any program outside the registry) KEEPS EVERY INVARIANT GUARDED BY A REGISTRY PROGRAM
-pub foreign-keeps : (q p : ℕ) (P : Account → Type 0) → Guarded q P → (q ≡ p → ⊥) → (db post : Db) → ForeignOk p db post
+-- A FOREIGN INSTRUCTION KEEPS EVERY INVARIANT GUARDED BY A REGISTRY PROGRAM
+pub foreign-keeps : (w : World) (q : ℕ) (P : Account → Type 0) → Guarded q P → mem q w.regIds ≡ true → (db post : Db) → ForeignOk w db post
   → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
-foreign-keeps q p P g ne db post f a k = go (eqb (db k).owner p) refl
+foreign-keeps w q P g qr db post f a k = go (mem (db k).owner w.regIds) refl
   where
-    go : (t : Bool) → eqb (db k).owner p ≡ t → P (post k)
-    go true e = let o : (db k).owner ≡ p = (native.Bool.eqb-eq-true_iff _ _).0 e in
-      go2 (eqb (post k).owner p) refl o
+    go : (t : Bool) → mem (db k).owner w.regIds ≡ t → P (post k)
+    go true e = let r = f.others k e in g.same (db k) (post k) r.0 r.1 (a k)
+    go false e = go2 (eqb (post k).owner q) refl
       where
-        go2 : (u : Bool) → eqb (post k).owner p ≡ u → (db k).owner ≡ p → P (post k)
-        go2 true e2 o' = g.other _ (λ x. ne (sym x ∙ (native.Bool.eqb-eq-true_iff _ _).0 e2))
-        go2 false e2 o' = g.zero _ (f.assign k o' ((native.Bool.eqb-eq-false_iff _ _).0 e2))
-    go false e = let r = f.others k ((native.Bool.eqb-eq-false_iff _ _).0 e) in g.same (db k) (post k) r.0 r.1 (a k)
+        go2 : (u : Bool) → eqb (post k).owner q ≡ u → P (post k)
+        go2 true e2 = g.zero _ (f.assign k e (rw ((eqb-eq-true_iff _ _).0 e2) qr))
+        go2 false e2 = g.other _ ((eqb-eq-false_iff _ _).0 e2)
 
 -- effects that write only accounts not owned by `q` keep a `q`-guarded invariant
 pub apply-keeps : (q : ℕ) (P : Account → Type 0) → Guarded q P → (es : List svm.Contract.Eff) (db : Db)
@@ -166,3 +194,22 @@ tokenProgram-keeps q P g ix db post ne h a k = go (eqb (rd1 ix) 12) refl h
       let o : (eqb (db (key ix 0)).owner ix.prog ≡ true) × (eqb (db (key ix 2)).owner ix.prog ≡ true) = unfold svm.Spl.tcChecks allOk in grind_qf s.0 in
       rw (← s.1) (apply-keeps q P g (svm.Spl.tcEffects ix db) db (λ j m oj. fin j (unfold svm.Spl.tcEffects svm.Contract.foot svm.Contract.effKey mem in grind_qf m) oj o) a k)
     go false e h2 = absurd cc
+
+-- every registry program keeps a pointwise invariant
+abbrev pub RunKeeps : World → (Account → Type 0) → Type 0
+RunKeeps w P = (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → w.run ix.prog ix db ≡ ok post
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
+
+pub tx-keeps : (w : World) (q : ℕ) (P : Account → Type 0) → Guarded q P → mem q w.regIds ≡ true → RunKeeps w P
+  → (slot : ℕ) (db post : Db) (ws : List ℕ) → Tx w slot db post ws → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
+tx-keeps w q P g qr rk slot db post ws (tnil) a = a
+tx-keeps w q P g qr rk slot db post ws (tours ix p1 e r s h t) a = tx-keeps w q P g qr rk slot p1 post _ t (rk ix db p1 r h a)
+tx-keeps w q P g qr rk slot db post ws (tforeign ix p1 e r s f sp t) a = tx-keeps w q P g qr rk slot p1 post _ t (foreign-keeps w q P g qr db p1 f a)
+
+-- A POINTWISE INVARIANT GUARDED BY A REGISTRY PROGRAM THAT EVERY REGISTRY PROGRAM KEEPS HOLDS ALONG EVERY TRACE
+pub guarded-trace : (w : World) (q : ℕ) (P : Account → Type 0) → Guarded q P → mem q w.regIds ≡ true → RunKeeps w P
+  → (g d : St) → ((k : ℕ) → P (g.db k)) → Reach w g d → (k : ℕ) → P (d.db k)
+guarded-trace w q P g qr rk = inv-trace w (λ s. (k : ℕ) → P (s.db k)) pres
+  where
+    pres : (d d' : St) → ((k : ℕ) → P (d.db k)) → Step w d d' → (k : ℕ) → P (d'.db k)
+    pres d d' a (step le t) = P-commit q P g _ d.db _ a (tx-keeps w q P g qr rk _ d.db _ _ t a)
