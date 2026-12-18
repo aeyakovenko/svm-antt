@@ -11,7 +11,7 @@
 -- A foreign program CPIing into a registry program is covered: the CPI is a registry step whose
 -- signers may include the foreign program's PDAs, and its own effects are foreign steps around it.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
 from native.List use length, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
@@ -224,7 +224,7 @@ unfoldable pub dataFoot : List svm.Contract.Eff → List ℕ
 dataFoot [] = []
 dataFoot (svm.Contract.wfield w k o v ∷ es) = k ∷ dataFoot es
 dataFoot (svm.Contract.wlam k v ∷ es) = dataFoot es
-dataFoot (svm.Contract.wzero k ∷ es) = dataFoot es
+dataFoot (svm.Contract.wzero k ∷ es) = k ∷ dataFoot es
 
 pub zeros-replicate : (n : ℕ) → zeros (replicate n 0) ≡ true
 unfolding zeros replicate
@@ -281,7 +281,7 @@ unfolding dataFoot
 dataFoot-app [] ys = refl
 dataFoot-app (svm.Contract.wfield w j o v ∷ xs) ys = ap (λ l. j ∷ l) (dataFoot-app xs ys)
 dataFoot-app (svm.Contract.wlam j v ∷ xs) ys = dataFoot-app xs ys
-dataFoot-app (svm.Contract.wzero j ∷ xs) ys = dataFoot-app xs ys
+dataFoot-app (svm.Contract.wzero j ∷ xs) ys = ap (λ l. j ∷ l) (dataFoot-app xs ys)
 
 pub dataFoot-cond : (b : Bool) (xs ys : List svm.Contract.Eff) → dataFoot (cond b xs ys) ≡ cond b (dataFoot xs) (dataFoot ys)
 dataFoot-cond true xs ys = refl
@@ -410,3 +410,77 @@ tc-shape ix db p h j = go (eqb (key ix 0) (key ix 2)) refl
         , svm.Contract.fld-apply-miss es db j 32 32 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf))
         , svm.Contract.fld-apply-miss es db j 72 4 (rw ee (unfold svm.Contract.missesAll svm.Contract.misses in grind_qf))
         , rw q.1 (am mv (eqb j (key ix 0)) refl (eqb j (key ix 2)) refl) )
+
+-- ---- a handler step seen from accounts it does not own
+
+-- every lamport write lands in a `p`-owned account or raises the balance
+unfoldable pub lamOk : Db → ℕ → List svm.Contract.Eff → Bool
+lamOk db p [] = true
+lamOk db p (svm.Contract.wfield w k o v ∷ es) = lamOk (svm.Contract.apply1 (svm.Contract.wfield w k o v) db) p es
+lamOk db p (svm.Contract.wlam k v ∷ es) = (eqb (db k).owner p || leb (db k).lamports v) && lamOk (svm.Contract.apply1 (svm.Contract.wlam k v) db) p es
+lamOk db p (svm.Contract.wzero k ∷ es) = lamOk (svm.Contract.apply1 (svm.Contract.wzero k) db) p es
+
+abbrev pub Kept : Account → Account → Type 0
+Kept a b = (b.bytes ≡ a.bytes) × (b.owner ≡ a.owner) × (a.lamports ≤ b.lamports)
+
+unfoldable pub lamHead : Db → ℕ → svm.Contract.Eff → Bool
+lamHead db p (svm.Contract.wfield w k o v) = true
+lamHead db p (svm.Contract.wlam k v) = eqb (db k).owner p || leb (db k).lamports v
+lamHead db p (svm.Contract.wzero k) = true
+
+pub lamOk-cons : (db : Db) (p : ℕ) (e : svm.Contract.Eff) (es : List svm.Contract.Eff)
+  → lamOk db p (e ∷ es) ≡ (lamHead db p e && lamOk (svm.Contract.apply1 e db) p es)
+unfolding lamOk lamHead
+lamOk-cons db p (svm.Contract.wfield w k o v) es = refl
+lamOk-cons db p (svm.Contract.wlam k v) es = refl
+lamOk-cons db p (svm.Contract.wzero k) es = refl
+
+pub dataFoot-cons2 : (e : svm.Contract.Eff) (es : List svm.Contract.Eff) → dataFoot (e ∷ es) ≡ std.List.◌++◌ (dataFoot [ e ]) (dataFoot es)
+unfolding dataFoot
+dataFoot-cons2 (svm.Contract.wfield w k o v) es = refl
+dataFoot-cons2 (svm.Contract.wlam k v) es = refl
+dataFoot-cons2 (svm.Contract.wzero k) es = refl
+
+pub ownedBy-congr : (db db' : Db) (p : ℕ) (ks : List ℕ) → ((j : ℕ) → (db' j).owner ≡ (db j).owner) → ownedBy db' p ks ≡ ownedBy db p ks
+unfolding ownedBy
+ownedBy-congr db db' p [] h = refl
+ownedBy-congr db db' p (j ∷ js) h = rw (h j, ownedBy-congr db db' p js h) refl
+
+pub apply1-others : (p : ℕ) (e : svm.Contract.Eff) (db : Db) → ownedBy db p (dataFoot [ e ]) ≡ true → lamHead db p e ≡ true
+  → (k : ℕ) → ((db k).owner ≡ p → ⊥) → Kept (db k) (svm.Contract.apply1 e db k)
+apply1-others p (svm.Contract.wfield w j o v) db ow l k n = go (eqb k j) refl
+  where
+    go : (t : Bool) → eqb k j ≡ t → Kept (db k) (svm.Contract.apply1 (svm.Contract.wfield w j o v) db k)
+    go true e = absurd (n (rw ((eqb-eq-true_iff _ _).0 e) ((eqb-eq-true_iff _ _).0 (unfold dataFoot ownedBy in grind_qf ow))))
+    go false e = rw (svm.Contract.apply1-frame _ db k (unfold svm.Contract.effKey in e)) (refl, refl, omega)
+apply1-others p (svm.Contract.wlam j v) db ow l k n = go (eqb k j) refl
+  where
+    go : (t : Bool) → eqb k j ≡ t → Kept (db k) (svm.Contract.apply1 (svm.Contract.wlam j v) db k)
+    go true e = let kj : k ≡ j = (eqb-eq-true_iff _ _).0 e in
+      let lv : (db j).lamports ≤ v = (leb-eq-true_iff _ _).0 (unfold lamHead in grind_qf (l, (eqb-eq-false_iff _ _).1 (rw kj at n))) in
+      rw kj (unfold svm.Contract.apply1 in rw (svm.Account.upd-same db j _) (refl, refl, lv))
+    go false e = rw (svm.Contract.apply1-frame _ db k (unfold svm.Contract.effKey in e)) (refl, refl, omega)
+apply1-others p (svm.Contract.wzero j) db ow l k n = go (eqb k j) refl
+  where
+    go : (t : Bool) → eqb k j ≡ t → Kept (db k) (svm.Contract.apply1 (svm.Contract.wzero j) db k)
+    go true e = absurd (n (rw ((eqb-eq-true_iff _ _).0 e) ((eqb-eq-true_iff _ _).0 (unfold dataFoot ownedBy in grind_qf ow))))
+    go false e = rw (svm.Contract.apply1-frame _ db k (unfold svm.Contract.effKey in e)) (refl, refl, omega)
+
+-- EFFECTS WRITING ONLY `p`-OWNED DATA, LOWERING ONLY `p`-OWNED LAMPORTS, KEEP EVERY OTHER ACCOUNT'S DATA AND OWNER AND DO NOT LOWER ITS LAMPORTS
+pub apply-others : (p : ℕ) (es : List svm.Contract.Eff) (db : Db) → ownedBy db p (dataFoot es) ≡ true → lamOk db p es ≡ true
+  → (k : ℕ) → ((db k).owner ≡ p → ⊥) → Kept (db k) (svm.Contract.apply es db k)
+unfolding svm.Contract.apply
+apply-others p [] db o l k n = (refl, refl, omega)
+apply-others p (e ∷ es) db o l k n =
+  let o2 : (ownedBy db p (dataFoot [ e ]) && ownedBy db p (dataFoot es)) ≡ true = rw (← ownedBy-app db p _ _, ← dataFoot-cons2 e es) o in
+  let l2 : (lamHead db p e && lamOk (svm.Contract.apply1 e db) p es) ≡ true = rw (← lamOk-cons db p e es) l in
+  let os : (j : ℕ) → (svm.Contract.apply1 e db j).owner ≡ (db j).owner = λ j. unfold svm.Contract.apply in svm.Contract.apply-owner [ e ] db j in
+  let h1 = apply1-others p e db (grind_qf o2) (grind_qf l2) k n in
+  let h2 = apply-others p es (svm.Contract.apply1 e db) (rw (ownedBy-congr db (svm.Contract.apply1 e db) p (dataFoot es) os) (grind_qf o2)) (grind_qf l2) k (λ x. n (sym (os k) ∙ x)) in
+  (h2.0 ∙ h1.0, h2.1 ∙ h1.1, omega (h1.2, h2.2))
+
+pub step-others : (p : ℕ) (cs : List (Bool × ℕ)) (es : List svm.Contract.Eff) (db post : Db) → svm.Contract.step cs es db ≡ ok post
+  → (allOk cs ≡ true → (ownedBy db p (dataFoot es) ≡ true) × (lamOk db p es ≡ true))
+  → (k : ℕ) → ((db k).owner ≡ p → ⊥) → Kept (db k) (post k)
+step-others p cs es db post h w k n =
+  let s = svm.Contract.step-ok cs es db post h in let c = w s.0 in rw (← s.1) (apply-others p es db c.0 c.1 k n)
