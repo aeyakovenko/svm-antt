@@ -920,3 +920,21 @@ foot-cond false xs ys = refl
 
 -- footprint rewriting: `simp ft` turns `mem k (foot es)` into a Boolean over the touched keys
 pub ruleset ft = (foot-app, foot-cond, mem-app, mem-cond)
+
+pub lamUp-app : (r : ℕ) (xs ys : List svm.Contract.Eff) (db : Db)
+  → lamUp db r (std.List.◌++◌ xs ys) ≡ (lamUp db r xs && lamUp (svm.Contract.apply xs db) r ys)
+unfolding lamUp svm.Contract.apply
+lamUp-app r [] ys db = refl
+lamUp-app r (svm.Contract.wfield w k o v ∷ xs) ys db = lamUp-app r xs ys _
+lamUp-app r (svm.Contract.wlam k v ∷ xs) ys db = rw (lamUp-app r xs ys (svm.Contract.apply1 (svm.Contract.wlam k v) db)) grind_qf
+lamUp-app r (svm.Contract.wzero k ∷ xs) ys db = lamUp-app r xs ys _
+
+pub lamUp-app-true : (r : ℕ) (xs ys : List svm.Contract.Eff) (db : Db) → lamUp db r xs ≡ true → lamUp (svm.Contract.apply xs db) r ys ≡ true
+  → lamUp db r (std.List.◌++◌ xs ys) ≡ true
+lamUp-app-true r xs ys db a b = rw (lamUp-app r xs ys db) (grind_qf (a, b))
+
+-- closing `c` into `o` (amounts read in an earlier state `db0`) only raises the lamports of any account other than `c`
+pub close-lamUp2 : (db0 db : Db) (r c o t : ℕ) → eqb r c ≡ false → eqb o c ≡ false
+  → (db o).lamports ≤ (db0 o).lamports + (db0 c).lamports → lamUp db r (svm.Contract.closeEffs db0 c o t) ≡ true
+unfolding svm.Contract.closeEffs lamUp svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
+close-lamUp2 db0 db r c o t n1 n2 le = grind_qf (n1, n2, svm.Account.eqb-refl r, (leb-eq-true_iff _ _).1 le)
