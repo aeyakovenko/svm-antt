@@ -562,3 +562,7 @@ close-lamOk2 db0 db p r o t ne own le = grind_qf (ne, (eqb-eq-true_iff _ _).1 ow
 
 pub close-lamOk : (db : Db) (p r o t : ℕ) → (eqb o r ≡ false) → (db r).owner ≡ p → lamOk db p (svm.Contract.closeEffs db r o t) ≡ true
 close-lamOk db p r o t ne own = close-lamOk2 db db p r o t ne own omega
+
+pub lamOk-app-true : (p : ℕ) (xs ys : List svm.Contract.Eff) (d : Db) → lamOk d p xs ≡ true → lamOk (svm.Contract.apply xs d) p ys ≡ true
+  → lamOk d p (std.List.◌++◌ xs ys) ≡ true
+lamOk-app-true p xs ys d a b = rw (lamOk-app p xs ys d) (grind_qf (a, b))
