@@ -736,3 +736,13 @@ sigOk-not w me t ss h r n = go (mem t ss) refl
     go false e = refl
     go true e = absurd (let c : (not (regPda w t) || eqb (w.pdaOf t) me) ≡ true = allK-mem ss (λ s. not (regPda w s) || eqb (w.pdaOf s) me) t (unfold sigOk in h) e in
       n ((eqb-eq-true_iff _ _).0 (grind_qf (c, r))))
+
+pub bind-cond : {A B : Type 0} (t : Bool) (x y : Res A) (k : A → Res B) → svm.Account.bind (cond t x y) k ≡ cond t (svm.Account.bind x k) (svm.Account.bind y k)
+bind-cond true x y k = refl
+bind-cond false x y k = refl
+
+-- a CPI to a callee that dispatches on the called program is the CPI to the chosen branch
+pub invoke-cond : (b : ℕ → Bool) (f g : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (d : Db)
+  → svm.Cpi.invoke (λ c x. cond (b c.prog) (f c x) (g c x)) me cix d ≡ cond (b cix.prog) (svm.Cpi.invoke f me cix d) (svm.Cpi.invoke g me cix d)
+unfolding svm.Cpi.invoke
+invoke-cond b f g me cix d = bind-cond (b cix.prog) (f cix d) (g cix d) _
