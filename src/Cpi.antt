@@ -128,3 +128,18 @@ pub beqL-refl : (xs : List ℕ) → beqL xs xs ≡ true
 unfolding beqL
 beqL-refl [] = refl
 beqL-refl (x ∷ xs) = rw (svm.Account.eqb-refl x, beqL-refl xs) refl
+
+-- an account the callee left alone is an allowed change
+pub okChange-same : (cid me : ℕ) (w : Bool) (a : Account) → okChange cid me w a a ≡ true
+unfolding okChange
+okChange-same cid me w a = grind_qf (svm.Account.eqb-refl a.lamports, svm.Account.eqb-refl a.owner, beqL-refl a.bytes)
+
+-- the CPI account check passes when every passed account's change is allowed
+pub okAll-intro : (cid me : ℕ) (ks w : List ℕ) (pre post : Db)
+  → ((k : ℕ) → mem k ks ≡ true → okChange cid me (mem k w) (pre k) (post k) ≡ true) → okAll cid me ks w pre post ≡ true
+unfolding okAll
+okAll-intro cid me [] w pre post f = refl
+okAll-intro cid me (j ∷ ks) w pre post f =
+  let a : okChange cid me (mem j w) (pre j) (post j) ≡ true = f j (unfold mem in grind_qf (svm.Account.eqb-refl j)) in
+  let b : okAll cid me ks w pre post ≡ true = okAll-intro cid me ks w pre post (λ k m. f k (unfold mem in grind_qf m)) in
+  grind_qf (a, b)
