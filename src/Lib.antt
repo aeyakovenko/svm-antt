@@ -1,5 +1,6 @@
 pub mod Bytes
 pub mod Account
 pub mod Contract
+pub mod Cpi
 pub mod Spl
 pub mod Queue

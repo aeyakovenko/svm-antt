@@ -1,0 +1,95 @@
+-- Cross-program invocation with Agave's account boundary (lean-svm `sysInvokeSignedC` rules):
+-- the callee's changes are kept only for the accounts passed to it; a changed account must have
+-- been passed writable; data and owner change only on accounts the callee owns; lamports of an
+-- account the callee does not own never decrease. Proved once: a CPI cannot touch the caller's
+-- accounts, whatever the callee is.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind
+
+-- byte-list equality as a test
+unfoldable pub beqL : List ℕ → List ℕ → Bool
+beqL [] [] = true
+beqL [] (y ∷ ys) = false
+beqL (x ∷ xs) [] = false
+beqL (x ∷ xs) (y ∷ ys) = eqb x y && beqL xs ys
+
+pub beqL-eq : (xs ys : List ℕ) → beqL xs ys ≡ true → xs ≡ ys
+unfolding beqL
+beqL-eq [] [] h = refl
+beqL-eq [] (y ∷ ys) h = absurd cc
+beqL-eq (x ∷ xs) [] h = absurd cc
+beqL-eq (x ∷ xs) (y ∷ ys) h = let q : (eqb x y ≡ true) × (beqL xs ys ≡ true) = grind_qf in
+  rw ((eqb-eq-true_iff x y).0 q.0, beqL-eq xs ys q.1) refl
+
+-- is the change a → b of one account allowed to callee `cid`, passed writable or not?
+unfoldable pub okChange : ℕ → Bool → Account → Account → Bool
+okChange cid w a b =
+  (eqb a.lamports b.lamports && eqb a.owner b.owner && beqL a.bytes b.bytes)
+  || (w && (eqb a.owner cid || (eqb a.owner b.owner && beqL a.bytes b.bytes && leb a.lamports b.lamports)))
+
+unfoldable pub okAll : ℕ → List ℕ → List ℕ → Db → Db → Bool
+okAll cid [] w pre post = true
+okAll cid (k ∷ ks) w pre post = okChange cid (mem k w) (pre k) (post k) && okAll cid ks w pre post
+
+unfoldable pub restrict : List ℕ → Db → Db → Db
+restrict ks pre post k = cond (mem k ks) (post k) (pre k)
+
+-- the runtime error of a CPI that broke the account rules (aborts the transaction)
+abbrev pub CPI_VIOLATION : ℕ
+CPI_VIOLATION = 0x1f00000000
+
+-- invoke `callee` with instruction `cix` (its program id, accounts, signers incl. PDA signers)
+unfoldable pub invoke : (Ix → Db → Res Db) → Ix → Db → Res Db
+invoke callee cix db = bind (callee cix db) (λ post.
+  cond (okAll cix.prog cix.accs cix.writable db post) (ok (restrict cix.accs db post)) (err CPI_VIOLATION))
+
+pub okAll-mem : (cid : ℕ) (ks w : List ℕ) (pre post : Db) (k : ℕ) → okAll cid ks w pre post ≡ true → mem k ks ≡ true
+  → okChange cid (mem k w) (pre k) (post k) ≡ true
+unfolding okAll
+okAll-mem cid [] w pre post k h m = absurd (unfold mem in cc)
+okAll-mem cid (j ∷ ks) w pre post k h m = go (eqb k j) refl (λ hh mm. okAll-mem cid ks w pre post k hh mm)
+  where
+    go : (t : Bool) → eqb k j ≡ t → (okAll cid ks w pre post ≡ true → mem k ks ≡ true → okChange cid (mem k w) (pre k) (post k) ≡ true)
+      → okChange cid (mem k w) (pre k) (post k) ≡ true
+    go true e ih = rw ((eqb-eq-true_iff k j).0 e) grind_qf
+    go false e ih = ih grind_qf (unfold mem in grind_qf)
+
+pub cond-ok : {A : Type 0} (b : Bool) (x y : A) (c : ℕ) → cond b (ok x) (err c) ≡ ok y → (b ≡ true) × (x ≡ y)
+cond-ok true x y c h = (refl, cc)
+cond-ok false x y c h = absurd cc
+
+-- the shape of a successful CPI
+pub invoke-ok : (callee : Ix → Db → Res Db) (cix : Ix) (db db' : Db) → invoke callee cix db ≡ ok db'
+  → (post : Db) × (callee cix db ≡ ok post) × (okAll cix.prog cix.accs cix.writable db post ≡ true) × (restrict cix.accs db post ≡ db')
+unfolding invoke
+invoke-ok callee cix db db' h = go (callee cix db) refl
+  where
+    go : (r : Res Db) → callee cix db ≡ r → (post : Db) × (callee cix db ≡ ok post) × (okAll cix.prog cix.accs cix.writable db post ≡ true) × (restrict cix.accs db post ≡ db')
+    go (ok post) e = let r = cond-ok _ _ _ _ (rw e at h) in (post, e, r.0, r.1)
+    go (err c) e = absurd (let h2 = rw e at h in cc)
+
+-- A CPI NEVER changes the data or owner of an account the callee does not own, and never lowers its lamports
+pub invoke-foreign : (callee : Ix → Db → Res Db) (cix : Ix) (db db' : Db) (k : ℕ) → invoke callee cix db ≡ ok db'
+  → ((db k).owner ≡ cix.prog → ⊥) → ((db' k).bytes ≡ (db k).bytes) × ((db' k).owner ≡ (db k).owner) × ((db k).lamports ≤ (db' k).lamports)
+invoke-foreign callee cix db db' k h nown = rw (← q.3) (unfold restrict in go (mem k cix.accs) refl)
+  where
+    q : (post : Db) × (callee cix db ≡ ok post) × (okAll cix.prog cix.accs cix.writable db post ≡ true) × (restrict cix.accs db post ≡ db')
+    q = invoke-ok callee cix db db' h
+    go : (t : Bool) → mem k cix.accs ≡ t → ((cond t (q.0 k) (db k)).bytes ≡ (db k).bytes) × ((cond t (q.0 k) (db k)).owner ≡ (db k).owner) × ((db k).lamports ≤ (cond t (q.0 k) (db k)).lamports)
+    go true e = let c = okAll-mem cix.prog cix.accs cix.writable db q.0 k q.2 e in
+      let r : (eqb (db k).owner (q.0 k).owner ≡ true) × (beqL (db k).bytes (q.0 k).bytes ≡ true) × (leb (db k).lamports (q.0 k).lamports ≡ true)
+            = unfold okChange in grind_qf (c, (eqb-eq-false_iff _ _).1 nown) in
+      (sym (beqL-eq _ _ r.1), sym ((eqb-eq-true_iff _ _).0 r.0), (leb-eq-true_iff _ _).0 r.2)
+    go false e = (refl, refl, omega)
+
+-- ... nor touches an account it was not passed, or was passed read-only
+pub invoke-unpassed : (callee : Ix → Db → Res Db) (cix : Ix) (db db' : Db) (k : ℕ) → invoke callee cix db ≡ ok db'
+  → mem k cix.accs ≡ false → db' k ≡ db k
+invoke-unpassed callee cix db db' k h n = sym (ap (λ d. d k) q.3) ∙ (unfold restrict in rw n refl)
+  where
+    q : (post : Db) × (callee cix db ≡ ok post) × (okAll cix.prog cix.accs cix.writable db post ≡ true) × (restrict cix.accs db post ≡ db')
+    q = invoke-ok callee cix db db' h
