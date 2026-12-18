@@ -535,3 +535,16 @@ firstIdx-head ix h = go ix.accs h
     go : (l : List ℕ) → 0 < length l → (firstIdx (get_or l 0 0) l ≡ 0) × (mem (get_or l 0 0) (take 0 l) ≡ false)
     go [] p = absurd omega
     go (x ∷ xs) p = (rw (svm.Account.eqb-refl x) refl, refl)
+
+pub firstIdx-get : (l : List ℕ) (j : ℕ) → mem (get_or l j 0) (take j l) ≡ false → j < length l → firstIdx (get_or l j 0) l ≡ j
+unfolding firstIdx mem
+firstIdx-get [] j m p = absurd omega
+firstIdx-get (x ∷ xs) zero m p = rw (svm.Account.eqb-refl x) refl
+firstIdx-get (x ∷ xs) (suc j) m p =
+  let c : (eqb (get_or xs j 0) x ≡ false) × (mem (get_or xs j 0) (take j xs) ≡ false) = grind_qf m in
+  rw (c.0, firstIdx-get xs j c.1 omega) refl
+
+-- a non-duplicate account is its key's first slot
+pub firstIdx-nodup : (ix : Ix) (i : ℕ) → isDup ix i ≡ false → i < nAccs ix → firstIdx (key ix i) ix.accs ≡ i
+unfolding key isDup
+firstIdx-nodup ix i d h = firstIdx-get ix.accs i d h
