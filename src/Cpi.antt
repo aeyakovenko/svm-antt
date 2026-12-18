@@ -93,3 +93,20 @@ invoke-unpassed callee cix db db' k h n = sym (ap (λ d. d k) q.3) ∙ (unfold r
   where
     q : (post : Db) × (callee cix db ≡ ok post) × (okAll cix.prog cix.accs cix.writable db post ≡ true) × (restrict cix.accs db post ≡ db')
     q = invoke-ok callee cix db db' h
+
+-- a CPI leaves every field of an account the callee does not own as it was
+pub invoke-keeps-fld : (callee : Ix → Db → Res Db) (cix : Ix) (db db' : Db) (k w o : ℕ) → invoke callee cix db ≡ ok db'
+  → ((db k).owner ≡ cix.prog → ⊥) → svm.Account.fld w db' k o ≡ svm.Account.fld w db k o
+invoke-keeps-fld callee cix db db' k w o h n = svm.Account.fld-bytes w db db' k o (invoke-foreign callee cix db db' k h n).0
+
+-- the "maybe pay, then CPI" tail of a handler: whatever the callee does, the fields of an account
+-- it does not own read as after the local step
+pub tail-fld : (c : Bool) (callee : Ix → Db → Res Db) (cix : Ix) (cs : List (Bool × ℕ)) (db1 db' : Db)
+  → cond c (bind (svm.Contract.step cs [] db1) (λ db2. invoke callee cix db2)) (ok db1) ≡ ok db'
+  → (j w o : ℕ) → ((db1 j).owner ≡ cix.prog → ⊥) → svm.Account.fld w db' j o ≡ svm.Account.fld w db1 j o
+unfolding svm.Contract.apply
+tail-fld true callee cix cs db1 db' h j w o n =
+  let b = svm.Account.bind-ok _ _ db' h in
+  let e : db1 ≡ b.0 = (svm.Contract.step-ok cs [] db1 b.0 b.1).1 in
+  rw e (invoke-keeps-fld callee cix b.0 db' j w o b.2 (rw (← e) n))
+tail-fld false callee cix cs db1 db' h j w o n = rw (let e : db1 ≡ db' = cc in e) refl

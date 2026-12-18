@@ -11,7 +11,7 @@ from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use byte, rd, wr, byte-wr_out, length-wr
-from svm.Account use put-same, upd-same, upd-other, Account, Db, upd, mem, put, setData, Ix, key, isSigner, Res, ok, err, bind, guard, allOk, guard-ok, runTx, commit, outcome
+from svm.Account use fld, fld-put, fld-bytes, put-same, upd-same, upd-other, Account, Db, upd, mem, put, setData, Ix, key, isSigner, Res, ok, err, bind, guard, allOk, guard-ok, runTx, commit, outcome
 
 -- One effect of a handler on the account database
 pub data Eff : Type 0 where
@@ -163,3 +163,30 @@ pub close-lamports : (db : Db) (r o t : ℕ) → (r ≡ o → ⊥) →
   × ((apply (closeEffs db r o t) db r).lamports ≡ 0)
 unfolding closeEffs apply apply1
 close-lamports db r o t ne = (rw (upd-other _ r o _ (λ e. ne (sym e)), upd-same) refl, rw upd-same refl)
+
+pub apply-append : (xs ys : List Eff) (db : Db) → apply (std.List.◌++◌ xs ys) db ≡ apply ys (apply xs db)
+unfolding apply
+apply-append [] ys db = refl
+apply-append (e ∷ xs) ys db = apply-append xs ys (apply1 e db)
+
+-- does effect `e` miss the field of width `w` at offset `o` of account `k`?
+unfoldable pub misses : Eff → ℕ → ℕ → ℕ → Bool
+misses (wfield w' k' o' v) k o w = not (eqb k k') || leb (o + w) o' || leb (o' + w') o
+misses (wlam k' v) k o w = true
+misses (wzero k') k o w = not (eqb k k')
+
+unfoldable pub missesAll : List Eff → ℕ → ℕ → ℕ → Bool
+missesAll [] k o w = true
+missesAll (e ∷ es) k o w = misses e k o w && missesAll es k o w
+
+pub fld-apply1-miss : (e : Eff) (db : Db) (k o w : ℕ) → misses e k o w ≡ true → fld w (apply1 e db) k o ≡ fld w db k o
+unfolding apply1 misses
+fld-apply1-miss (wfield w' k' o' v) db k o w h = rw (fld-put w w' db k' o' v k o) grind_qf
+fld-apply1-miss (wlam k' v) db k o w h = fld-bytes w db _ k o (unfold upd in grind_qf)
+fld-apply1-miss (wzero k') db k o w h = fld-bytes w db _ k o (unfold setData upd in grind_qf)
+
+-- a field that no effect writes reads as before
+pub fld-apply-miss : (es : List Eff) (db : Db) (k o w : ℕ) → missesAll es k o w ≡ true → fld w (apply es db) k o ≡ fld w db k o
+unfolding apply missesAll
+fld-apply-miss [] db k o w h = refl
+fld-apply-miss (e ∷ es) db k o w h = fld-apply-miss es (apply1 e db) k o w grind_qf ∙ fld-apply1-miss e db k o w grind_qf

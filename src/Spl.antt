@@ -107,3 +107,7 @@ transfer-conserves ix db db' h ne =
     c : (length (db (key ix 0)).bytes ≡ 165) × (length (db (key ix 1)).bytes ≡ 165) × (rd 8 ix.ixd 1 ≤ amount db (key ix 0))
       × (amount db (key ix 1) + rd 8 ix.ixd 1 < 2 ^ 64) × (isSigner ix 2 ≡ true) × (eqb (fld 32 db (key ix 0) T_owner) (key ix 2) ≡ true)
     c = unfold transferChecks allOk in grind_qf (q.0, sd)
+
+-- the Token-2022 program id TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb
+abbrev pub TOKEN_2022_PROGRAM : ℕ
+TOKEN_2022_PROGRAM = 0xfc8ba1d828f9bdfe270db9834dfc1ab6dacd6ce4bc5d4218de8f75eee1f6dd06
