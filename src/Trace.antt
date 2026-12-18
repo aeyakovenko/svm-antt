@@ -293,3 +293,23 @@ mem-cond k false xs ys = refl
 
 -- footprint rewriting: `simp df` turns `mem k (dataFoot es)` into a Boolean over the written keys
 pub ruleset df = (dataFoot-app, dataFoot-cond, mem-app, mem-cond)
+
+-- every key of `ks` is owned by `p`
+unfoldable pub ownedBy : Db → ℕ → List ℕ → Bool
+ownedBy db p [] = true
+ownedBy db p (j ∷ js) = eqb (db j).owner p && ownedBy db p js
+
+pub mem-owned : (db : Db) (p : ℕ) (ks : List ℕ) (k : ℕ) → mem k ks ≡ true → ownedBy db p ks ≡ true → (db k).owner ≡ p
+unfolding mem ownedBy
+mem-owned db p [] k m o = absurd cc
+mem-owned db p (j ∷ js) k m o = go (eqb k j) refl (λ m2. mem-owned db p js k m2 (grind_qf o))
+  where
+    go : (t : Bool) → eqb k j ≡ t → (mem k js ≡ true → (db k).owner ≡ p) → (db k).owner ≡ p
+    go true e ih = rw ((eqb-eq-true_iff _ _).0 e) ((eqb-eq-true_iff _ _).0 (grind_qf o))
+    go false e ih = ih (grind_qf (m, e))
+
+-- A HANDLER STEP OF PROGRAM `p` WHOSE DATA WRITES LAND IN `p`-OWNED ACCOUNTS KEEPS EVERY INVARIANT GUARDED BY ANOTHER PROGRAM
+pub step-keeps-own : (q p : ℕ) (P : Account → Type 0) → Guarded q P → (p ≡ q → ⊥) → (cs : List (Bool × ℕ)) (es : List svm.Contract.Eff) (db post : Db)
+  → svm.Contract.step cs es db ≡ ok post → (allOk cs ≡ true → ownedBy db p (dataFoot es) ≡ true)
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
+step-keeps-own q p P g ne cs es db post h w = step-keeps q P g cs es db post h (λ c k m o. ne (sym (mem-owned db p _ k m (w c)) ∙ o))
