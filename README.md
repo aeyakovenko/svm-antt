@@ -31,6 +31,11 @@ Anthropic's Rattle (research preview). It ports the essentials of
   checks are not modeled (lean-svm's `commitTx` omits the rent check too); SPL delegates are not
   modeled; a CPI violation is reported as one runtime error code.
 
+## Versions
+
+Checked with the AnTT checker of rattle `3237c14` (research preview); ported from lean-svm `ce3aca1`.
+No i64 codec yet (unsigned little-endian only).
+
 ## Check
 
 The project mounts the AnTT standard library by relative path; lay the trees out as siblings:
