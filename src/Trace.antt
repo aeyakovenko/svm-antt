@@ -746,3 +746,35 @@ pub invoke-cond : (b : ℕ → Bool) (f g : Ix → Db → Res Db) (me : ℕ) (ci
   → svm.Cpi.invoke (λ c x. cond (b c.prog) (f c x) (g c x)) me cix d ≡ cond (b cix.prog) (svm.Cpi.invoke f me cix d) (svm.Cpi.invoke g me cix d)
 unfolding svm.Cpi.invoke
 invoke-cond b f g me cix d = bind-cond (b cix.prog) (f cix d) (g cix d) _
+
+-- ---- facts about a world depend only on its registry and PDA classification
+
+pub regPda-eq : (w w' : World) (t : ℕ) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf → regPda w t ≡ regPda w' t
+unfolding regPda
+regPda-eq w w' t er ei ep = rw (er, ei, ep) refl
+
+pub authBy-eq : (w w' : World) (ix : Ix) (d : Db) (a : ℕ) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf
+  → authBy w ix d a ≡ authBy w' ix d a
+unfolding authBy fAuth
+authBy-eq w w' ix d a er ei ep = rw (regPda-eq w w' a er ei ep, ei) refl
+
+pub foreignOk-to : (w w' : World) (d d' : Db) → w.regIds ≡ w'.regIds → ForeignOk w d d' → ForeignOk w' d d'
+foreignOk-to w w' d d' er f = record
+  { others = λ k m. f.others k (rw er m)
+  ; assign = λ k m1 m2. f.assign k (rw er m1) (rw er m2) }
+
+pub splSpec-to : (w w' : World) (ix : Ix) (d d' : Db) → w.regIds ≡ w'.regIds → w.isPda ≡ w'.isPda → w.pdaOf ≡ w'.pdaOf
+  → SplSpec w ix d d' → SplSpec w' ix d d'
+splSpec-to w w' ix d d' er ei ep sp = record { guard = λ k o ts. go k (sp.guard k o ts) }
+  where
+    ab : (a : ℕ) → authBy w ix d a ≡ authBy w' ix d a
+    ab a = authBy-eq w w' ix d a er ei ep
+    go : (k : ℕ) → (authBy w ix d (fld 32 d k T_owner) ≡ true)
+        ⊎ (((fld 4 d k T_delegateOpt ≡ 1) × (authBy w ix d (fld 32 d k T_delegate) ≡ true))
+        ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w ix d (fld 32 d k T_closeAuth) ≡ true)))
+      → (authBy w' ix d (fld 32 d k T_owner) ≡ true)
+        ⊎ (((fld 4 d k T_delegateOpt ≡ 1) × (authBy w' ix d (fld 32 d k T_delegate) ≡ true))
+        ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w' ix d (fld 32 d k T_closeAuth) ≡ true)))
+    go k (inl x) = inl (sym (ab _) ∙ x)
+    go k (inr (inl x)) = inr (inl (x.0, sym (ab _) ∙ x.1))
+    go k (inr (inr x)) = inr (inr (x.0, sym (ab _) ∙ x.1))
