@@ -16,15 +16,20 @@ Anthropic's Rattle (research preview). It ports the essentials of
 | `Contract` | handlers as *requires + effect list* (`step`), effects `wfield`/`wlam`/`wzero`, the `OpContract` record (Enabled / Spec / footprint / sound / frame) | `step-ok` (success ⇒ every require held), `stepContract` (every guarded handler meets its contract), frames `apply-frame` (keys), `apply-byte` (bytes), `fld-apply-miss`, `apply-owner` (effects never reassign owners), `runTx-frame`, the signer pattern `signed-by`, `close-lamports` (rent goes back in full), the `fx` simp set |
 | `Cpi` | `invoke`: Agave's CPI boundary (only passed accounts change, only if passed writable; no reentrancy, so accounts the caller owns keep data/owner and lose no lamports; nested CPIs of the callee may change other accounts) | `invoke-caller-owned`, `invoke-unpassed`, `invoke-passed`, `invoke-keeps-fld`, `tail-fld` — **a CPI into another program cannot touch the caller's accounts, whatever that program does** |
 | `Spl` | classic SPL Token 165-byte account layout, program ids (Token, Token-2022), `Transfer` (owner authority) as a guarded handler | `transfer-conserves`: source loses exactly `a`, destination gains exactly `a`, every other account untouched, the source's owner signed |
+| `Serial` | **the byte-level input**: the Agave sBPF v1 serialized parameter buffer (lean-svm `serializeMem`/`slotByte`, `ABI` offsets): u64 account count; per account a full slot `[0xFF, signer, writable, executable, 0×4, key, owner, lamports, data_len, data, 10240 realloc bytes + alignment, rent_epoch]` or an 8-byte duplicate stub; u64 data length, data, program id. Effects lowered to byte writes at their serialized addresses (`lower`, `execB`); the runtime's commit read back from the serialized post state (`readAcc`, `commitB`) | **R1** `rd-data`, `rd-lamports`, `rd-owner`, `rd-datalen`, `rd-signer`, `rd-exec`: every field read at its serialized address is the model's field; **R2** `execB-apply`: executing a handler's effects as byte writes on the serialized input = serializing the model's post state; **R3** `readAcc-image`, `commitB-image`: committing from the serialized post state = the model's commit; and **`runB-refines`: for every handler built from the contract combinators, the byte-level run equals the model's committed transaction, account by account** — proved once (Serial 550 lines + 69 lines of Bytes lemmas) |
 | `Queue` | a delayed-exit queue `Q {pending, unlock, reqSlot, cap}`: request / cancel (idle) / settle (`consume`) | `capLimit-le`, `consume-cap`, `paid-le-cap` (**everything ever paid from one request ≤ its request-time cap**), `matured-timer`, `request-delay`, `idle-not-matured` / `drain-idle` (**no double claim**), `consume-le`, `consume-drained` |
 
 ## Trusted base and what is not modeled
 
 * Trusted: the AnTT checker and its native-ℕ extension (`"native-extensions": ["nat"]`); the
   standard library mounted from the Rattle tree. **No axioms** (none listed in `antt-project.json`).
-* Not modeled: SBF bytecode semantics and the Lean→SBF compiler with its certificates. Porting
-  those would need either a verified SBF backend for Rattle or an SBF ISA model in AnTT plus a
-  refinement proof from these functional models to it; slice 1 is model-level only.
+* Byte level: `Serial` closes the gap from the account model to the serialized input bytes the
+  program reads and writes (slice 2). What remains is the gap from those byte reads/writes to SBF
+  machine code: the SBF instruction semantics and the compiler with its certificates (lean-svm has
+  both for Lean; Rattle/AnTT has no SBF backend). The refinement also takes the handler's requires as
+  model Booleans: R1 proves each primitive read they use equals the byte read at its address, but the
+  requires are not re-expressed as a byte-level program, and the addresses are computed by `dataAddr`
+  (the theorem says which bytes change, not that machine code computes those addresses).
 * Modeling simplifications: one instruction per transaction; PDA derivation (SHA-256) is not
   modeled — a program "signs" for a PDA by listing it among the CPI's signers; the runtime's
   post-transaction rent-state check, lamport-sum check, compute budget and executable/program-id
