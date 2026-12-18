@@ -13,8 +13,8 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from native.Nat use zero-add, add-zero, suc-add
-from svm.Bytes use rd, wr, le, length-le, rd-app-r, rd-app-l, wr-app-r, wr-app-l
-from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld
+from svm.Bytes use rd, wr, le, length-le, length-wr, rd-app-r, rd-app-l, wr-app-r, wr-app-l
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd-same, put-other, nonDup-ne
 
 -- ABI offsets inside a full slot (lean-svm `ABI`)
 abbrev pub accIsSignerOffset : ℕ
@@ -118,3 +118,54 @@ rd-data ix db i w o h d b =
       rd-slot ix db i w (88 + o) h (rw (slotAt-full ix db i d) (omega (length-fullSlot (isSigner ix i) (isWritable ix i) (key ix i) a))),
       slotAt-full ix db i d, let e2 : 88 + o ≡ length hd + o = rw (length-slotHdr _ _ _ _) refl in e2,
       rd-app-r w hd _ o, rd-app-l w a.bytes _ o b) refl
+
+-- ---- R2 (writes): a field write at the serialized address is the serialization of the model's write
+
+pub slotAt-cong : (ix : Ix) (db db' : Db) (j : ℕ) → (isDup ix j ≡ false → db (key ix j) ≡ db' (key ix j)) → slotAt ix db j ≡ slotAt ix db' j
+unfolding slotAt
+slotAt-cong ix db db' j h = go (isDup ix j) refl
+  where
+    go : (t : Bool) → isDup ix j ≡ t → cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)))
+      ≡ cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db' (key ix j)))
+    go true e = refl
+    go false e = rw (h e) refl
+
+pub slots-cong : (ix : Ix) (db db' : Db) (a m : ℕ) → ((j : ℕ) → a ≤ j → j < a + m → slotAt ix db j ≡ slotAt ix db' j)
+  → slots ix db a m ≡ slots ix db' a m
+unfolding slots
+slots-cong ix db db' a zero h = refl
+slots-cong ix db db' a (suc m) h = rw (h a omega omega, slots-cong ix db db' (suc a) m (λ j p q. h j omega omega)) refl
+
+-- the account after a field write
+pub put-acc : (n : ℕ) (db : Db) (k o v : ℕ) → put n db k o v k ≡ record (db k) { bytes = wr n (db k).bytes o v }
+unfolding put setData
+put-acc n db k o v = upd-same db k _
+
+pub fullSlot-bytes : (s w : Bool) (k : ℕ) (a : Account) (b : List ℕ) → length b ≡ length a.bytes
+  → fullSlot s w k (record a { bytes = b }) ≡ slotHdr s w k a ++ (b ++ slotTail (length a.bytes))
+unfolding fullSlot slotHdr
+fullSlot-bytes s w k a b h = rw h refl
+
+pub wr-data : (ix : Ix) (db : Db) (i w o v : ℕ) → i < nAccs ix → isDup ix i ≡ false → o + w ≤ length (db (key ix i)).bytes
+  → wr w (image ix db) (dataAddr ix db i + o) v ≡ image ix (put w db (key ix i) o v)
+unfolding image dataAddr slotAddr fullSlot
+wr-data ix db i w o v h d b =
+  let k = key ix i in let db' = put w db k o v in let a = db k in
+  let hd = slotHdr (isSigner ix i) (isWritable ix i) k a in let tl = slotTail (length a.bytes) in
+  let S0 = slots ix db 0 i in let R = slots ix db (suc i) (nAccs ix - suc i) in
+  let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in
+  let L8 = le 8 (nAccs ix) in
+  let e : 8 + length S0 + accDataOffset + o ≡ length L8 + (length S0 + (length hd + o)) = rw (length-le 8 (nAccs ix), length-slotHdr _ _ _ _) omega in
+  let s0 : slots ix db' 0 i ≡ S0 = sym (slots-cong ix db db' 0 i (λ j p q. slotAt-cong ix db db' j (λ dj. sym (put-other w db k o v (key ix j) (λ x. nonDup-ne ix i j d (omega q) omega (sym x)))))) in
+  let r0 : slots ix db' (suc i) (nAccs ix - suc i) ≡ R = sym (slots-cong ix db db' (suc i) (nAccs ix - suc i)
+             (λ j p q. slotAt-cong ix db db' j (λ dj. sym (put-other w db k o v (key ix j) (λ x. nonDup-ne ix j i dj omega omega x))))) in
+  let sl : slotAt ix db' i ≡ hd ++ (wr w a.bytes o v ++ tl) =
+        slotAt-full ix db' i d ∙ rw (put-acc w db k o v) (fullSlot-bytes _ _ _ a _ (length-wr w a.bytes o v)) in
+  rw (slots-at ix db i (nAccs ix) h, slotAt-full ix db i d, e,
+      wr-app-r w L8 ((S0 ++ ((hd ++ (a.bytes ++ tl)) ++ R)) ++ T) _ v,
+      wr-app-l w (S0 ++ ((hd ++ (a.bytes ++ tl)) ++ R)) T (length S0 + (length hd + o)) v
+        (rw (length-append S0 _, length-append (hd ++ (a.bytes ++ tl)) R, length-append hd _, length-append a.bytes tl) omega),
+      wr-app-r w S0 ((hd ++ (a.bytes ++ tl)) ++ R) (length hd + o) v,
+      wr-app-l w (hd ++ (a.bytes ++ tl)) R (length hd + o) v (rw (length-append hd _, length-append a.bytes tl) omega),
+      wr-app-r w hd (a.bytes ++ tl) o v, wr-app-l w a.bytes tl o v b)
+    (sym (rw (slots-at ix db' i (nAccs ix) h, s0, r0, sl) refl))
