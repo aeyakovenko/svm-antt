@@ -68,14 +68,19 @@ pub record SplSpec (w : World) (ix : Ix) (db db' : Db) : Type 0 where
     (fAuth w ix (fld 32 db k T_owner) ≡ true)
       ⊎ ((fld 4 db k T_delegateOpt ≡ 1) × (fAuth w ix (fld 32 db k T_delegate) ≡ true))
 
+-- Agave rejects an instruction that changes an account it did not receive as writable
+abbrev pub Frame : Ix → Db → Db → Type 0
+Frame ix db post = (k : ℕ) → mem k ix.writable ≡ false → post k ≡ db k
+
 -- the instructions of one transaction, run in order on uncommitted state; `ws` collects the
 -- writable keys; every instruction carries the transaction's slot
 pub data Tx (w : World) (slot : ℕ) : Db → Db → List ℕ → Type 0 where
   tnil : {db : Db} → Tx w slot db db []
   tours : {db db2 : Db} {ws : List ℕ} (ix : Ix) (post : Db) → ix.slot ≡ slot → mem ix.prog w.regIds ≡ true
-    → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post → Tx w slot post db2 ws → Tx w slot db db2 (std.List.◌++◌ ix.writable ws)
+    → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post → Frame ix db post → Tx w slot post db2 ws
+    → Tx w slot db db2 (std.List.◌++◌ ix.writable ws)
   tforeign : {db db2 : Db} {ws : List ℕ} (ix : Ix) (post : Db) → ix.slot ≡ slot → mem ix.prog w.regIds ≡ false
-    → signersOk w ix.signers ≡ true → ForeignOk w db post → SplSpec w ix db post → Tx w slot post db2 ws
+    → signersOk w ix.signers ≡ true → ForeignOk w db post → SplSpec w ix db post → Frame ix db post → Tx w slot post db2 ws
     → Tx w slot db db2 (std.List.◌++◌ ix.writable ws)
 
 -- the chain state: the account database and the current slot
@@ -203,8 +208,8 @@ RunKeeps w P = (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → w.
 pub tx-keeps : (w : World) (q : ℕ) (P : Account → Type 0) → Guarded q P → mem q w.regIds ≡ true → RunKeeps w P
   → (slot : ℕ) (db post : Db) (ws : List ℕ) → Tx w slot db post ws → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
 tx-keeps w q P g qr rk slot db post ws (tnil) a = a
-tx-keeps w q P g qr rk slot db post ws (tours ix p1 e r s h t) a = tx-keeps w q P g qr rk slot p1 post _ t (rk ix db p1 r h a)
-tx-keeps w q P g qr rk slot db post ws (tforeign ix p1 e r s f sp t) a = tx-keeps w q P g qr rk slot p1 post _ t (foreign-keeps w q P g qr db p1 f a)
+tx-keeps w q P g qr rk slot db post ws (tours ix p1 e r s h fr t) a = tx-keeps w q P g qr rk slot p1 post _ t (rk ix db p1 r h a)
+tx-keeps w q P g qr rk slot db post ws (tforeign ix p1 e r s f sp fr t) a = tx-keeps w q P g qr rk slot p1 post _ t (foreign-keeps w q P g qr db p1 f a)
 
 -- A POINTWISE INVARIANT GUARDED BY A REGISTRY PROGRAM THAT EVERY REGISTRY PROGRAM KEEPS HOLDS ALONG EVERY TRACE
 pub guarded-trace : (w : World) (q : ℕ) (P : Account → Type 0) → Guarded q P → mem q w.regIds ≡ true → RunKeeps w P
@@ -325,3 +330,48 @@ pub step-keeps-own : (q p : ℕ) (P : Account → Type 0) → Guarded q P → (p
   → svm.Contract.step cs es db ≡ ok post → (allOk cs ≡ true → ownedBy db p (dataFoot es) ≡ true)
   → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
 step-keeps-own q p P g ne cs es db post h w = step-keeps q P g cs es db post h (λ c k m o. ne (sym (mem-owned db p _ k m (w c)) ∙ o))
+
+-- ---- invariants over the whole database (relational: across accounts)
+
+-- a transaction leaves every account outside its writable set as it was
+pub tx-frame : (w : World) (slot : ℕ) (db post : Db) (ws : List ℕ) → Tx w slot db post ws → (k : ℕ) → mem k ws ≡ false → post k ≡ db k
+tx-frame w slot db post ws (tnil) k m = refl
+tx-frame w slot db post ws (tours ix p1 e r s h fr t) k m =
+  let m2 : (mem k ix.writable || mem k _) ≡ false = rw (mem-app k ix.writable _) at m in
+  tx-frame w slot p1 post _ t k (grind_qf m2) ∙ fr k (grind_qf m2)
+tx-frame w slot db post ws (tforeign ix p1 e r s f sp fr t) k m =
+  let m2 : (mem k ix.writable || mem k _) ≡ false = rw (mem-app k ix.writable _) at m in
+  tx-frame w slot p1 post _ t k (grind_qf m2) ∙ fr k (grind_qf m2)
+
+-- the end-of-transaction reaping of zero-lamport writable accounts
+unfoldable pub reapWs : List ℕ → Db → Db
+reapWs ws post k = cond (mem k ws) (svm.Account.reap (post k)) (post k)
+
+pub commit-reapWs : (w : World) (slot : ℕ) (db post : Db) (ws : List ℕ) → Tx w slot db post ws → (k : ℕ) → commit ws db post k ≡ reapWs ws post k
+unfolding commit reapWs
+commit-reapWs w slot db post ws t k = go (mem k ws) refl
+  where
+    go : (b : Bool) → mem k ws ≡ b → cond b (svm.Account.reap (post k)) (db k) ≡ cond b (svm.Account.reap (post k)) (post k)
+    go true e = refl
+    go false e = sym (tx-frame w slot db post ws t k e)
+
+-- what a whole-database invariant must survive: every registry instruction, every foreign instruction, reaping
+pub record RelKeeps (w : World) (I : Db → Type 0) : Type 0 where
+  pub ours : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post
+    → Frame ix db post → I db → I post
+  pub foreign : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ false → signersOk w ix.signers ≡ true → ForeignOk w db post
+    → SplSpec w ix db post → Frame ix db post → I db → I post
+  pub reaps : (ws : List ℕ) (db : Db) → I db → I (reapWs ws db)
+  pub ext : (d d' : Db) → ((k : ℕ) → d' k ≡ d k) → I d → I d'
+
+pub tx-rel : (w : World) (I : Db → Type 0) → RelKeeps w I → (slot : ℕ) (db post : Db) (ws : List ℕ) → Tx w slot db post ws → I db → I post
+tx-rel w I r slot db post ws (tnil) a = a
+tx-rel w I r slot db post ws (tours ix p1 e o s h fr t) a = tx-rel w I r slot p1 post _ t (r.ours ix db p1 o s h fr a)
+tx-rel w I r slot db post ws (tforeign ix p1 e o s f sp fr t) a = tx-rel w I r slot p1 post _ t (r.foreign ix db p1 o s f sp fr a)
+
+-- A WHOLE-DATABASE INVARIANT KEPT BY EVERY INSTRUCTION AND BY REAPING HOLDS ALONG EVERY TRACE
+pub rel-trace : (w : World) (I : Db → Type 0) → RelKeeps w I → (g d : St) → I g.db → Reach w g d → I d.db
+rel-trace w I r = inv-trace w (λ s. I s.db) pres
+  where
+    pres : (d d' : St) → I d.db → Step w d d' → I d'.db
+    pres d d' a (step le t) = r.ext _ _ (commit-reapWs w _ d.db _ _ t) (r.reaps _ _ (tx-rel w I r _ d.db _ _ t a))
