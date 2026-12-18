@@ -213,3 +213,60 @@ guarded-trace w q P g qr rk = inv-trace w (λ s. (k : ℕ) → P (s.db k)) pres
   where
     pres : (d d' : St) → ((k : ℕ) → P (d.db k)) → Step w d d' → (k : ℕ) → P (d'.db k)
     pres d d' a (step le t) = P-commit q P g _ d.db _ a (tx-keeps w q P g qr rk _ d.db _ _ t a)
+
+-- the keys whose DATA an effect list writes (lamport moves excluded)
+unfoldable pub dataFoot : List svm.Contract.Eff → List ℕ
+dataFoot [] = []
+dataFoot (svm.Contract.wfield w k o v ∷ es) = k ∷ dataFoot es
+dataFoot (svm.Contract.wlam k v ∷ es) = dataFoot es
+dataFoot (svm.Contract.wzero k ∷ es) = dataFoot es
+
+pub zeros-replicate : (n : ℕ) → zeros (replicate n 0) ≡ true
+unfolding zeros replicate
+zeros-replicate zero = refl
+zeros-replicate (suc n) = zeros-replicate n
+
+pub apply1-keeps : (q : ℕ) (P : Account → Type 0) → Guarded q P → (e : svm.Contract.Eff) (db : Db)
+  → ((k : ℕ) → mem k (dataFoot [ e ]) ≡ true → (db k).owner ≡ q → ⊥)
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (svm.Contract.apply1 e db k)
+apply1-keeps q P g (svm.Contract.wfield w j o v) db h a k = go (eqb k j) refl
+  where
+    go : (t : Bool) → eqb k j ≡ t → P (svm.Contract.apply1 (svm.Contract.wfield w j o v) db k)
+    go true e = g.other _ (λ o2. h k (unfold dataFoot mem in grind_qf e)
+      (sym (svm.Account.put-owner w db j o v k) ∙ (unfold svm.Contract.apply1 in o2)))
+    go false e = rw (svm.Contract.apply1-frame _ db k (unfold svm.Contract.effKey in e)) (a k)
+apply1-keeps q P g (svm.Contract.wlam j v) db h a k = go (eqb k j) refl
+  where
+    go : (t : Bool) → eqb k j ≡ t → P (svm.Contract.apply1 (svm.Contract.wlam j v) db k)
+    go true e = rw ((eqb-eq-true_iff _ _).0 e) (unfold svm.Contract.apply1 in rw (svm.Account.upd-same db j _) (g.same (db j) _ refl refl (a j)))
+    go false e = rw (svm.Contract.apply1-frame _ db k (unfold svm.Contract.effKey in e)) (a k)
+apply1-keeps q P g (svm.Contract.wzero j) db h a k = go (eqb k j) refl
+  where
+    go : (t : Bool) → eqb k j ≡ t → P (svm.Contract.apply1 (svm.Contract.wzero j) db k)
+    go true e = rw ((eqb-eq-true_iff _ _).0 e) (unfold svm.Contract.apply1 svm.Account.setData in rw (svm.Account.upd-same db j _) (g.zero _ (zeros-replicate _)))
+    go false e = rw (svm.Contract.apply1-frame _ db k (unfold svm.Contract.effKey in e)) (a k)
+
+pub dataFoot-cons : (e : svm.Contract.Eff) (es : List svm.Contract.Eff) (k : ℕ)
+  → mem k (dataFoot (e ∷ es)) ≡ (mem k (dataFoot [ e ]) || mem k (dataFoot es))
+unfolding dataFoot mem
+dataFoot-cons (svm.Contract.wfield w j o v) es k = grind_qf
+dataFoot-cons (svm.Contract.wlam j v) es k = grind_qf
+dataFoot-cons (svm.Contract.wzero j) es k = grind_qf
+
+-- EFFECTS THAT WRITE THE DATA OF NO `q`-OWNED ACCOUNT KEEP A `q`-GUARDED INVARIANT (lamport moves allowed)
+pub apply-keeps-data : (q : ℕ) (P : Account → Type 0) → Guarded q P → (es : List svm.Contract.Eff) (db : Db)
+  → ((k : ℕ) → mem k (dataFoot es) ≡ true → (db k).owner ≡ q → ⊥)
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (svm.Contract.apply es db k)
+unfolding svm.Contract.apply
+apply-keeps-data q P g [] db h a k = a k
+apply-keeps-data q P g (e ∷ es) db h a k =
+  apply-keeps-data q P g es (svm.Contract.apply1 e db)
+    (λ j m o. h j (rw (dataFoot-cons e es j) (grind_qf m)) (sym (svm.Contract.apply-owner [ e ] db j) ∙ (unfold svm.Contract.apply in o)))
+    (apply1-keeps q P g e db (λ j m o. h j (rw (dataFoot-cons e es j) (grind_qf m)) o) a) k
+
+-- a handler step that writes the data of no `q`-owned account keeps a `q`-guarded invariant
+pub step-keeps : (q : ℕ) (P : Account → Type 0) → Guarded q P → (cs : List (Bool × ℕ)) (es : List svm.Contract.Eff) (db post : Db)
+  → svm.Contract.step cs es db ≡ ok post → (allOk cs ≡ true → (k : ℕ) → mem k (dataFoot es) ≡ true → (db k).owner ≡ q → ⊥)
+  → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
+step-keeps q P g cs es db post h w a =
+  let s = svm.Contract.step-ok cs es db post h in rw (← s.1) (apply-keeps-data q P g es db (w s.0) a)
