@@ -169,3 +169,7 @@ tc-moves ix db db' h ne =
     ( unfold tcEffects apply apply1 in simp (sd, fld-put, put-length, eqb-refl, ds, c.0, c.1) (grind (fld-lt 8 db (key ix 0) 64, c.2))
     , unfold tcEffects apply apply1 in simp (sd, fld-put, put-length, eqb-refl, ds, c.0, c.1) (grind (c.3))
     , λ k n1 n2. apply-frame _ db k (unfold tcEffects foot effKey mem in grind_qf (sd)) )
+
+pub tokenProgram-tc : (ix : Ix) (db : Db) → rd 1 ix.ixd 0 ≡ 12 → tokenProgram ix db ≡ transferChecked ix db
+unfolding tokenProgram
+tokenProgram-tc ix db h = rw h refl
