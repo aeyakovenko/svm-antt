@@ -1,7 +1,9 @@
 -- Little-endian byte codecs over `List ℕ`, with ONE generic lemma set
 -- (round trip, frame, length) used for u8/u16/u32/u64/pubkey at any offset.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from native.List use length, get_or, set, replicate, length-set, get_or-set_same, get_or-set-ne, get_or-replicate, get_or-eq_default, length-replicate
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use length, get_or, set, replicate, length-set, get_or-set_same, get_or-set-ne, get_or-replicate, get_or-eq_default, length-replicate, get_or-append, get_or-append_right, set-set, set_comm
+from std.List use ◌++◌
+from native.Nat use zero-add, suc-add
 from native.Nat use mod-add-div, mod-lt, mod-mod, div-lt_iff_lt-mul
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
@@ -95,3 +97,59 @@ rd-wr m n d o v p = go (leb (p + m) o || leb (o + n) p) refl
       → rd m (wr n d o v) p ≡ cond b (rd m d p) (cond (eqb p o && eqb m n && leb (o + n) (length d) && ltb v (256 ^ n)) v (rd m (wr n d o v) p))
     go true e = rd-wr_other m n d o v p grind
     go false e = go2 _ refl
+
+-- ---- writes and reads across a concatenation (for serialized images built from pieces)
+
+pub set-app-r : (xs ys : List ℕ) (p b : ℕ) → set (xs ++ ys) (length xs + p) b ≡ xs ++ set ys p b
+set-app-r [] ys p b = ap (λ q. set ys q b) (zero-add p)
+set-app-r (x ∷ xs) ys p b = ap (λ q. set (x ∷ (xs ++ ys)) q b) (suc-add (length xs) p) ∙ ap (λ r. x ∷ r) (set-app-r xs ys p b)
+
+pub set-app-l : (xs ys : List ℕ) (p b : ℕ) → p < length xs → set (xs ++ ys) p b ≡ set xs p b ++ ys
+set-app-l [] ys p b h = absurd omega
+set-app-l (x ∷ xs) ys zero b h = refl
+set-app-l (x ∷ xs) ys (suc p) b h = ap (λ r. x ∷ r) (set-app-l xs ys p b omega)
+
+pub wr-app-r : (n : ℕ) (xs ys : List ℕ) (p v : ℕ) → wr n (xs ++ ys) (length xs + p) v ≡ xs ++ wr n ys p v
+unfolding wr
+wr-app-r zero xs ys p v = refl
+wr-app-r (suc n) xs ys p v =
+  rw (set-app-r xs ys p (v % 256), let e : suc (length xs + p) ≡ length xs + suc p = omega in e)
+    (wr-app-r n xs (set ys p (v % 256)) (suc p) (v / 256))
+
+pub wr-app-l : (n : ℕ) (xs ys : List ℕ) (p v : ℕ) → p + n ≤ length xs → wr n (xs ++ ys) p v ≡ wr n xs p v ++ ys
+unfolding wr
+wr-app-l zero xs ys p v h = refl
+wr-app-l (suc n) xs ys p v h =
+  rw (set-app-l xs ys p (v % 256) omega) (wr-app-l n (set xs p (v % 256)) ys (suc p) (v / 256) (rw (length-set xs p (v % 256)) omega))
+
+pub rd-app-r : (n : ℕ) (xs ys : List ℕ) (p : ℕ) → rd n (xs ++ ys) (length xs + p) ≡ rd n ys p
+unfolding rd byte
+rd-app-r zero xs ys p = refl
+rd-app-r (suc n) xs ys p =
+  rw (get_or-append_right xs ys 0 (length xs + p) omega, let e : length xs + p - length xs ≡ p = omega in e,
+      let e2 : suc (length xs + p) ≡ length xs + suc p = omega in e2, rd-app-r n xs ys (suc p)) refl
+
+pub rd-app-l : (n : ℕ) (xs ys : List ℕ) (p : ℕ) → p + n ≤ length xs → rd n (xs ++ ys) p ≡ rd n xs p
+rd-app-l n xs ys p h = rd-ext n (xs ++ ys) xs p (λ i a b. unfold byte in ap (λ x. x % 256) (get_or-append xs ys 0 i omega))
+
+-- a write over the same range replaces the earlier one
+pub wr-set-comm : (n : ℕ) (d : List ℕ) (i o x b : ℕ) → i < o → set (wr n d o x) i b ≡ wr n (set d i b) o x
+unfolding wr
+wr-set-comm zero d i o x b h = refl
+wr-set-comm (suc n) d i o x b h =
+  rw (wr-set-comm n (set d o (x % 256)) i (suc o) (x / 256) b omega, set_comm d o i (x % 256) b omega) refl
+
+pub wr-wr : (n : ℕ) (d : List ℕ) (o a v : ℕ) → wr n (wr n d o a) o v ≡ wr n d o v
+unfolding wr
+wr-wr zero d o a v = refl
+wr-wr (suc n) d o a v =
+  rw (wr-set-comm n (set d o (a % 256)) o (suc o) (a / 256) (v % 256) omega, set-set d o (a % 256) (v % 256))
+    (wr-wr n (set d o (v % 256)) (suc o) (a / 256) (v / 256))
+
+-- the little-endian encoding of `v` in `n` bytes, as a list
+unfoldable pub le : ℕ → ℕ → List ℕ
+le n v = wr n (replicate n 0) 0 v
+
+pub length-le : (n v : ℕ) → length (le n v) ≡ n
+unfolding le
+length-le n v = length-wr n (replicate n 0) 0 v ∙ length-replicate n 0
