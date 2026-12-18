@@ -270,3 +270,26 @@ pub step-keeps : (q : ℕ) (P : Account → Type 0) → Guarded q P → (cs : Li
   → ((k : ℕ) → P (db k)) → (k : ℕ) → P (post k)
 step-keeps q P g cs es db post h w a =
   let s = svm.Contract.step-ok cs es db post h in rw (← s.1) (apply-keeps-data q P g es db (w s.0) a)
+
+pub dataFoot-app : (xs ys : List svm.Contract.Eff) → dataFoot (std.List.◌++◌ xs ys) ≡ std.List.◌++◌ (dataFoot xs) (dataFoot ys)
+unfolding dataFoot
+dataFoot-app [] ys = refl
+dataFoot-app (svm.Contract.wfield w j o v ∷ xs) ys = ap (λ l. j ∷ l) (dataFoot-app xs ys)
+dataFoot-app (svm.Contract.wlam j v ∷ xs) ys = dataFoot-app xs ys
+dataFoot-app (svm.Contract.wzero j ∷ xs) ys = dataFoot-app xs ys
+
+pub dataFoot-cond : (b : Bool) (xs ys : List svm.Contract.Eff) → dataFoot (cond b xs ys) ≡ cond b (dataFoot xs) (dataFoot ys)
+dataFoot-cond true xs ys = refl
+dataFoot-cond false xs ys = refl
+
+pub mem-app : (k : ℕ) (xs ys : List ℕ) → mem k (std.List.◌++◌ xs ys) ≡ (mem k xs || mem k ys)
+unfolding mem
+mem-app k [] ys = refl
+mem-app k (x ∷ xs) ys = rw (mem-app k xs ys) grind_qf
+
+pub mem-cond : (k : ℕ) (b : Bool) (xs ys : List ℕ) → mem k (cond b xs ys) ≡ cond b (mem k xs) (mem k ys)
+mem-cond k true xs ys = refl
+mem-cond k false xs ys = refl
+
+-- footprint rewriting: `simp df` turns `mem k (dataFoot es)` into a Boolean over the written keys
+pub ruleset df = (dataFoot-app, dataFoot-cond, mem-app, mem-cond)
