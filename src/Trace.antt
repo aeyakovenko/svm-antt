@@ -510,7 +510,7 @@ signersOk-pda w (s ∷ ss) t h r = go (eqb t s) refl (signersOk-pda w ss t (grin
 
 -- A TOKEN ACCOUNT WHOSE AUTHORITY IS ITSELF, A REGISTRY PDA, WITH NO DELEGATE AND NO CLOSE AUTHORITY, IS
 -- NEVER DEBITED, RE-OWNED, DELEGATED, RESIZED OR CLOSED BY A FOREIGN INSTRUCTION (only credited)
-pub pda-token-safe : (w : World) (ix : Ix) (db post : Db) (t : ℕ) → signersOk w ix.signers ≡ true → SplSpec w ix db post
+pub pda-token-safe : (w : World) (ix : Ix) (db post : Db) (t : ℕ) → mem t ix.signers ≡ false → SplSpec w ix db post
   → (db t).owner ≡ TOKEN_PROGRAM → fld 32 db t T_owner ≡ t → fld 4 db t T_delegateOpt ≡ 0 → fld 4 db t T_closeAuthOpt ≡ 0
   → length (db t).bytes ≡ ACCOUNT_LEN → regPda w t ≡ true → tokSafe db post t ≡ true
 pda-token-safe w ix db post t so sp o ow dg ca ln r = go (tokSafe db post t) refl
@@ -522,8 +522,8 @@ pda-token-safe w ix db post t so sp o ow dg ca ln r = go (tokSafe db post t) ref
         no : (authBy w ix db (fld 32 db t T_owner) ≡ true)
           ⊎ (((fld 4 db t T_delegateOpt ≡ 1) × (authBy w ix db (fld 32 db t T_delegate) ≡ true))
           ⊎ ((fld 4 db t T_closeAuthOpt ≡ 1) × (authBy w ix db (fld 32 db t T_closeAuth) ≡ true))) → ⊥
-        no (inl a) = let m = signersOk-pda w ix.signers t so r in let a2 : authBy w ix db t ≡ true = rw ow at a in
-          unfold authBy fAuth regPda isMultisig in grind_qf (a2, m, r, ln)
+        no (inl a) = let a2 : authBy w ix db t ≡ true = rw ow at a in
+          unfold authBy fAuth regPda isMultisig in grind_qf (a2, so, r, ln)
         no (inr (inl d)) = let d2 : 0 ≡ 1 = sym dg ∙ d.0 in absurd cc
         no (inr (inr d)) = let d2 : 0 ≡ 1 = sym ca ∙ d.0 in absurd cc
 
@@ -602,3 +602,137 @@ reapWs-live ws db k h = go (mem k ws) (eqb (db k).lamports 0) refl
     go true true e = absurd (let z : (db k).lamports ≡ 0 = (eqb-eq-true_iff _ _).0 e in omega)
     go true false e = refl
     go false b e = refl
+
+
+-- ---- CPIs into ANY non-registry program (third-party callees)
+
+-- every key of `ks` passes `f`
+unfoldable pub allK : List ℕ → (ℕ → Bool) → Bool
+allK [] f = true
+allK (k ∷ ks) f = f k && allK ks f
+
+pub allK-mem : (ks : List ℕ) (f : ℕ → Bool) (k : ℕ) → allK ks f ≡ true → mem k ks ≡ true → f k ≡ true
+unfolding allK mem
+allK-mem [] f k h m = absurd cc
+allK-mem (j ∷ js) f k h m = go (eqb k j) refl (λ m2. allK-mem js f k (grind_qf h) m2)
+  where
+    go : (b : Bool) → eqb k j ≡ b → (mem k js ≡ true → f k ≡ true) → f k ≡ true
+    go true e ih = rw ((eqb-eq-true_iff _ _).0 e) (grind_qf h)
+    go false e ih = ih (grind_qf (m, e))
+
+-- a program can sign a CPI only with signers it received or its own PDAs (Agave): no PDA of another
+-- registry program
+unfoldable pub sigOk : World → ℕ → List ℕ → Bool
+sigOk w me ss = allK ss (λ s. not (regPda w s) || eqb (w.pdaOf s) me)
+
+-- the runtime's checks of a foreign callee's result at one account it was passed: the Agave account
+-- rules for registry-owned accounts, and the SPL token rules for token accounts
+unfoldable pub fChk : World → Ix → Db → Db → ℕ → Bool
+fChk w cix d p k =
+  cond (mem (d k).owner w.regIds)
+    (svm.Cpi.beqL (p k).bytes (d k).bytes && eqb (p k).owner (d k).owner && leb (d k).lamports (p k).lamports)
+    (not (mem (p k).owner w.regIds) || zeros (p k).bytes)
+  && (not (eqb (d k).owner TOKEN_PROGRAM) || tokSafe d p k || authBy w cix d (fld 32 d k T_owner)
+      || (eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate))
+      || (eqb (fld 4 d k T_closeAuthOpt) 1 && authBy w cix d (fld 32 d k T_closeAuth)))
+
+-- ANY third-party program `fc`, called by registry program `me`: its result stands only if the
+-- runtime's checks pass (else the transaction aborts)
+unfoldable pub foreignCallee : World → ℕ → (Ix → Db → Res Db) → Ix → Db → Res Db
+foreignCallee w me fc cix d = cond (sigOk w me cix.signers)
+  (svm.Account.bind (fc cix d) (λ p. cond (allK cix.accs (fChk w cix d p)) (ok p) (err svm.Cpi.CPI_VIOLATION)))
+  (err svm.Cpi.CPI_VIOLATION)
+
+pub orT : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+orT true b h = inl refl
+orT false b h = inr h
+
+pub tokSafe-refl : (d : Db) (k : ℕ) → (d k).owner ≡ TOKEN_PROGRAM → tokSafe d d k ≡ true
+unfolding tokSafe
+tokSafe-refl d k o =
+  let l1 : (d k).lamports ≤ (d k).lamports = omega in let l2 : amount d k ≤ amount d k = omega in
+  grind_qf ((eqb-eq-true_iff _ _).1 o, eqb-refl (fld 32 d k T_owner), eqb-refl (fld 4 d k T_delegateOpt),
+  eqb-refl (length (d k).bytes), eqb-refl (fld 4 d k T_closeAuthOpt), (leb-eq-true_iff _ _).1 l1, (leb-eq-true_iff _ _).1 l2)
+
+pub fc-ok : (w : World) (me : ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d p : Db) → foreignCallee w me fc cix d ≡ ok p
+  → (sigOk w me cix.signers ≡ true) × (allK cix.accs (fChk w cix d p) ≡ true)
+unfolding foreignCallee
+fc-ok w me fc cix d p h = go (sigOk w me cix.signers) (fc cix d) h
+  where
+    go : (b : Bool) (r : Res Db) → cond b (svm.Account.bind r (λ p2. cond (allK cix.accs (fChk w cix d p2)) (ok p2) (err svm.Cpi.CPI_VIOLATION))) (err svm.Cpi.CPI_VIOLATION) ≡ ok p
+      → (b ≡ true) × (allK cix.accs (fChk w cix d p) ≡ true)
+    go true (ok p2) h2 = let c = svm.Cpi.cond-ok _ p2 p _ h2 in (refl, rw (← c.1) c.0)
+    go true (err e) h2 = absurd cc
+    go false r h2 = absurd cc
+
+pub tokSafe-at : (d d' p : Db) (k : ℕ) → d' k ≡ p k → tokSafe d d' k ≡ tokSafe d p k
+unfolding tokSafe fld
+tokSafe-at d d' p k e = rw e refl
+
+-- A THIRD-PARTY CALLEE OBEYS EXACTLY WHAT A TOP-LEVEL FOREIGN INSTRUCTION OBEYS, with the CPI's signers
+pub foreign-callee-ok : (w : World) (me : ℕ) (fc : Ix → Db → Res Db) (cix : Ix) (d d' : Db)
+  → svm.Cpi.invoke (foreignCallee w me fc) me cix d ≡ ok d'
+  → ForeignOk w d d' × SplSpec w cix d d' × (sigOk w me cix.signers ≡ true)
+foreign-callee-ok w me fc cix d d' h =
+  let q = svm.Cpi.invoke-ok _ me cix d d' h in
+  let f = fc-ok w me fc cix d q.0 q.1 in
+  let pt : (k : ℕ) → d' k ≡ cond (mem k cix.accs) (q.0 k) (d k) = λ k. sym (ap (λ x. x k) q.3) ∙ (unfold svm.Cpi.restrict in refl) in
+  ( record
+    { others = λ k mo. oth k mo (mem k cix.accs) refl q.0 (pt k) (f.1)
+    ; assign = λ k mf mt. asg k mf mt (mem k cix.accs) refl q.0 (pt k) (f.1) }
+  , record { guard = λ k o ts. grd k o ts (mem k cix.accs) refl q.0 (pt k) (f.1) }
+  , f.0 )
+  where
+    oth : (k : ℕ) → mem (d k).owner w.regIds ≡ true → (b : Bool) → mem k cix.accs ≡ b → (p : Db) → d' k ≡ cond b (p k) (d k)
+      → allK cix.accs (fChk w cix d p) ≡ true → ((d' k).bytes ≡ (d k).bytes) × ((d' k).owner ≡ (d k).owner) × ((d k).lamports ≤ (d' k).lamports)
+    oth k mo true e p dk a =
+      let c : fChk w cix d p k ≡ true = allK-mem cix.accs _ k a e in
+      let u : (svm.Cpi.beqL (p k).bytes (d k).bytes ≡ true) × (eqb (p k).owner (d k).owner ≡ true) × (leb (d k).lamports (p k).lamports ≡ true)
+        = unfold fChk in grind_qf (c, mo) in
+      rw dk (svm.Cpi.beqL-eq _ _ u.0, (eqb-eq-true_iff _ _).0 u.1, (leb-eq-true_iff _ _).0 u.2)
+    oth k mo false e p dk a = rw dk (refl, refl, omega)
+    asg : (k : ℕ) → mem (d k).owner w.regIds ≡ false → mem (d' k).owner w.regIds ≡ true → (b : Bool) → mem k cix.accs ≡ b → (p : Db)
+      → d' k ≡ cond b (p k) (d k) → allK cix.accs (fChk w cix d p) ≡ true → zeros (d' k).bytes ≡ true
+    asg k mf mt true e p dk a =
+      let c : fChk w cix d p k ≡ true = allK-mem cix.accs _ k a e in
+      let mt2 : mem (p k).owner w.regIds ≡ true = rw dk at mt in
+      rw dk (unfold fChk in grind_qf (c, mf, mt2))
+    asg k mf mt false e p dk a = let mt2 : mem (d k).owner w.regIds ≡ true = rw dk at mt in absurd (let x : true ≡ false = rw mt2 at mf in cc)
+    grd : (k : ℕ) → (d k).owner ≡ TOKEN_PROGRAM → tokSafe d d' k ≡ false → (b : Bool) → mem k cix.accs ≡ b → (p : Db)
+      → d' k ≡ cond b (p k) (d k) → allK cix.accs (fChk w cix d p) ≡ true
+      → (authBy w cix d (fld 32 d k T_owner) ≡ true)
+        ⊎ (((fld 4 d k T_delegateOpt ≡ 1) × (authBy w cix d (fld 32 d k T_delegate) ≡ true))
+        ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w cix d (fld 32 d k T_closeAuth) ≡ true)))
+    grd k o ts true e p dk a =
+      let c : fChk w cix d p k ≡ true = allK-mem cix.accs _ k a e in
+      let ts2 : tokSafe d p k ≡ false = sym (tokSafe-at d d' p k dk) ∙ ts in
+      let z : (authBy w cix d (fld 32 d k T_owner) || ((eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate))
+          || (eqb (fld 4 d k T_closeAuthOpt) 1 && authBy w cix d (fld 32 d k T_closeAuth)))) ≡ true
+        = unfold fChk in grind_qf (c, (eqb-eq-true_iff _ _).1 o, ts2) in
+      sp (orT _ _ z)
+      where
+        sp : (authBy w cix d (fld 32 d k T_owner) ≡ true) ⊎ (((eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate))
+          || (eqb (fld 4 d k T_closeAuthOpt) 1 && authBy w cix d (fld 32 d k T_closeAuth))) ≡ true)
+          → (authBy w cix d (fld 32 d k T_owner) ≡ true)
+            ⊎ (((fld 4 d k T_delegateOpt ≡ 1) × (authBy w cix d (fld 32 d k T_delegate) ≡ true))
+            ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w cix d (fld 32 d k T_closeAuth) ≡ true)))
+        sp (inl x) = inl x
+        sp (inr y) = inr (sp2 (orT _ _ y))
+          where
+            sp2 : ((eqb (fld 4 d k T_delegateOpt) 1 && authBy w cix d (fld 32 d k T_delegate)) ≡ true)
+              ⊎ ((eqb (fld 4 d k T_closeAuthOpt) 1 && authBy w cix d (fld 32 d k T_closeAuth)) ≡ true)
+              → ((fld 4 d k T_delegateOpt ≡ 1) × (authBy w cix d (fld 32 d k T_delegate) ≡ true))
+                ⊎ ((fld 4 d k T_closeAuthOpt ≡ 1) × (authBy w cix d (fld 32 d k T_closeAuth) ≡ true))
+            sp2 (inl x) = inl ((eqb-eq-true_iff _ _).0 (grind_qf x), grind_qf x)
+            sp2 (inr x) = inr ((eqb-eq-true_iff _ _).0 (grind_qf x), grind_qf x)
+    grd k o ts false e p dk a = absurd (let x : tokSafe d d k ≡ false = rw (tokSafe-at d d' d k dk) at ts in
+      let y : true ≡ false = rw (tokSafe-refl d k o) at x in cc)
+
+-- a CPI's signers hold no PDA of another registry program
+pub sigOk-not : (w : World) (me t : ℕ) (ss : List ℕ) → sigOk w me ss ≡ true → regPda w t ≡ true → (w.pdaOf t ≡ me → ⊥) → mem t ss ≡ false
+sigOk-not w me t ss h r n = go (mem t ss) refl
+  where
+    go : (b : Bool) → mem t ss ≡ b → b ≡ false
+    go false e = refl
+    go true e = absurd (let c : (not (regPda w t) || eqb (w.pdaOf t) me) ≡ true = allK-mem ss (λ s. not (regPda w s) || eqb (w.pdaOf s) me) t (unfold sigOk in h) e in
+      n ((eqb-eq-true_iff _ _).0 (grind_qf (c, r))))
