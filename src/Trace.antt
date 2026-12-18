@@ -862,3 +862,49 @@ invoke-tok-others me T d d' k h n =
     go : (b : Bool) → cond b ((svm.Cpi.invoke-ok _ me T d d' h).0 k) (d k) ≡ d k
     go true = tokenProgram-others T d _ k (svm.Cpi.invoke-ok _ me T d d' h).1 n
     go false = refl
+
+-- ---- one account across an effect list: untouched data, lamports only raised
+
+unfoldable pub lamUp : Db → ℕ → List svm.Contract.Eff → Bool
+lamUp db r [] = true
+lamUp db r (svm.Contract.wfield w k o v ∷ es) = lamUp (svm.Contract.apply1 (svm.Contract.wfield w k o v) db) r es
+lamUp db r (svm.Contract.wlam k v ∷ es) = (not (eqb k r) || leb (db r).lamports v) && lamUp (svm.Contract.apply1 (svm.Contract.wlam k v) db) r es
+lamUp db r (svm.Contract.wzero k ∷ es) = lamUp (svm.Contract.apply1 (svm.Contract.wzero k) db) r es
+
+-- AN ACCOUNT WHOSE DATA AN EFFECT LIST DOES NOT WRITE, AND WHOSE LAMPORTS IT ONLY RAISES, IS KEPT
+pub apply-kept : (r : ℕ) (es : List svm.Contract.Eff) (db : Db) → mem r (dataFoot es) ≡ false → lamUp db r es ≡ true
+  → Kept (db r) (svm.Contract.apply es db r)
+unfolding svm.Contract.apply
+apply-kept r [] db m l = (refl, refl, omega)
+apply-kept r (svm.Contract.wfield w k o v ∷ es) db m l =
+  let ne : eqb r k ≡ false = unfold dataFoot mem in grind_qf m in
+  let e1 : svm.Contract.apply1 (svm.Contract.wfield w k o v) db r ≡ db r = svm.Contract.apply1-frame _ db r (unfold svm.Contract.effKey in ne) in
+  let ih = apply-kept r es _ (unfold dataFoot mem in grind_qf m) (unfold lamUp in l) in
+  rw (← e1) ih
+apply-kept r (svm.Contract.wzero k ∷ es) db m l =
+  let ne : eqb r k ≡ false = unfold dataFoot mem in grind_qf m in
+  let e1 : svm.Contract.apply1 (svm.Contract.wzero k) db r ≡ db r = svm.Contract.apply1-frame _ db r (unfold svm.Contract.effKey in ne) in
+  let ih = apply-kept r es _ (unfold dataFoot mem in grind_qf m) (unfold lamUp in l) in
+  rw (← e1) ih
+apply-kept r (svm.Contract.wlam k v ∷ es) db m l =
+  let ih = apply-kept r es (svm.Contract.apply1 (svm.Contract.wlam k v) db) (unfold dataFoot in m) (unfold lamUp in grind_qf l) in
+  let h1 : Kept (db r) (svm.Contract.apply1 (svm.Contract.wlam k v) db r) = go (eqb k r) refl in
+  kept-trans (db r) (svm.Contract.apply1 (svm.Contract.wlam k v) db r) (svm.Contract.apply es (svm.Contract.apply1 (svm.Contract.wlam k v) db) r) h1 ih
+  where
+    go : (b : Bool) → eqb k r ≡ b → Kept (db r) (svm.Contract.apply1 (svm.Contract.wlam k v) db r)
+    go true e = let kr : k ≡ r = (eqb-eq-true_iff _ _).0 e in
+      let lv : (db r).lamports ≤ v = (leb-eq-true_iff _ _).0 (unfold lamUp in grind_qf (l, e)) in
+      rw (← kr) (unfold svm.Contract.apply1 in rw (svm.Account.upd-same db k _) (refl, refl, rw kr lv))
+    go false e = rw (svm.Contract.apply1-frame _ db r (unfold svm.Contract.effKey in (eqb-eq-false_iff _ _).1 (λ x. (eqb-eq-false_iff _ _).0 e (sym x)))) (refl, refl, omega)
+
+pub noLam-lamUp : (r : ℕ) (es : List svm.Contract.Eff) (db : Db) → svm.Serial.noLam es ≡ true → lamUp db r es ≡ true
+unfolding svm.Serial.noLam lamUp
+noLam-lamUp r [] db h = refl
+noLam-lamUp r (svm.Contract.wfield w k o v ∷ es) db h = noLam-lamUp r es _ h
+noLam-lamUp r (svm.Contract.wlam k v ∷ es) db h = absurd cc
+noLam-lamUp r (svm.Contract.wzero k ∷ es) db h = noLam-lamUp r es _ h
+
+-- closing account `c` into `o` only raises the lamports of any account other than `c`
+pub close-lamUp : (db : Db) (r c o t : ℕ) → eqb r c ≡ false → eqb o c ≡ false → lamUp db r (svm.Contract.closeEffs db c o t) ≡ true
+unfolding svm.Contract.closeEffs lamUp svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
+close-lamUp db r c o t n1 n2 = grind_qf (n1, n2, svm.Account.eqb-refl r)
