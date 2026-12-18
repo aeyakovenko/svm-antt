@@ -746,6 +746,17 @@ sigOk-not w me outer t ss h mo n = go (mem t ss) refl
     go true e = absurd (let c : (mem t outer || (w.isPda t && eqb (w.pdaOf t) me)) ≡ true = allK-mem ss (λ s. mem s outer || (w.isPda s && eqb (w.pdaOf s) me)) t (unfold sigOk in h) e in
       n ((eqb-eq-true_iff _ _).0 (grind_qf (c, mo))))
 
+-- every CPI signer signed the caller's instruction or is the caller's PDA
+pub sigOk-mem : (w : World) (me : ℕ) (outer : List ℕ) (t : ℕ) (ss : List ℕ) → sigOk w me outer ss ≡ true → mem t ss ≡ true
+  → (mem t outer ≡ true) ⊎ ((w.isPda t ≡ true) × (w.pdaOf t ≡ me))
+sigOk-mem w me outer t ss h m =
+  let c : (mem t outer || (w.isPda t && eqb (w.pdaOf t) me)) ≡ true = allK-mem ss (λ s. mem s outer || (w.isPda s && eqb (w.pdaOf s) me)) t (unfold sigOk in h) m in
+  go (orT _ _ c)
+  where
+    go : (mem t outer ≡ true) ⊎ ((w.isPda t && eqb (w.pdaOf t) me) ≡ true) → (mem t outer ≡ true) ⊎ ((w.isPda t ≡ true) × (w.pdaOf t ≡ me))
+    go (inl x) = inl x
+    go (inr x) = inr (grind_qf x, (eqb-eq-true_iff _ _).0 (grind_qf x))
+
 -- in particular no PDA of another registry program, when the caller's own signers are no registry PDA
 pub sigOk-not-reg : (w : World) (me : ℕ) (outer : List ℕ) (t : ℕ) (ss : List ℕ) → sigOk w me outer ss ≡ true → signersOk w outer ≡ true
   → regPda w t ≡ true → (w.pdaOf t ≡ me → ⊥) → mem t ss ≡ false
