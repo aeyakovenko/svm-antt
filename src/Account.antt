@@ -110,6 +110,19 @@ guard-ok [] a x h = (refl, cc)
 guard-ok ((true, e) ∷ cs) a x h = guard-ok cs a x h
 guard-ok ((false, e) ∷ cs) a x h = absurd cc
 
+-- ---- loads past data_len FAULT (mainnet SIMD-0460 `virtual_address_space_adjustments` + account-data
+-- direct mapping): a load of `w` bytes at `o` from account `k` with `o + w > data_len` aborts the
+-- instruction (AccountDataTooSmall), it does not read 0. `rd` / `fld` are total (0 past the end), so a
+-- handler model lists every load that is NOT preceded by a size require as a `loads` guard; this makes
+-- the model fail exactly where the program faults. Which loads need a guard is a per-handler modelling
+-- obligation checked against the source (and, in the TCB track, against the binary).
+abbrev pub ACCOUNT_DATA_TOO_SMALL : ℕ
+ACCOUNT_DATA_TOO_SMALL = 21474836480
+
+unfoldable pub loads : Db → List (ℕ × ℕ × ℕ) → List (Bool × ℕ)
+loads db [] = []
+loads db ((k, o, w) ∷ ls) = (leb (o + w) (length (db k).bytes), ACCOUNT_DATA_TOO_SMALL) ∷ loads db ls
+
 pub eqb-refl : (n : ℕ) → eqb n n ≡ true
 eqb-refl n = (eqb-eq-true_iff n n).1 refl
 

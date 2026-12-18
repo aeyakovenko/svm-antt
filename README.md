@@ -35,6 +35,10 @@ Anthropic's Rattle (research preview). It ports the essentials of
   post-transaction rent-state check, lamport-sum check, compute budget and executable/program-id
   checks are not modeled (lean-svm's `commitTx` omits the rent check too); SPL delegates are not
   modeled; a CPI violation is reported as one runtime error code.
+* Loads past `data_len` fault on mainnet (SIMD-0460 plus account-data direct mapping), but `Bytes.rd` /
+  `Account.fld` are total and read 0 past the end. A handler model therefore lists every load it makes
+  before a size require on that account as an `Account.loads` guard (`ACCOUNT_DATA_TOO_SMALL`), so the
+  model fails where the program faults. Which loads need a guard is a per-handler modelling obligation.
 
 ## Versions
 
