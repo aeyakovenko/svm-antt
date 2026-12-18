@@ -119,3 +119,7 @@ pub invoke-passed : (callee : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (db db
   → mem k cix.accs ≡ true → (post : Db) × (callee cix db ≡ ok post) × (db' k ≡ post k)
 invoke-passed callee me cix db db' k h m =
   let q = invoke-ok callee me cix db db' h in (q.0, q.1, sym (ap (λ d. d k) q.3) ∙ (unfold restrict in rw m refl))
+
+pub restrict-in : (ks : List ℕ) (pre post : Db) (k : ℕ) → mem k ks ≡ true → restrict ks pre post k ≡ post k
+unfolding restrict
+restrict-in ks pre post k m = rw m refl
