@@ -11,7 +11,7 @@
 -- A foreign program CPIing into a registry program is covered: the CPI is a registry step whose
 -- signers may include the foreign program's PDAs, and its own effects are foreign steps around it.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff
 from native.List use length, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
@@ -135,3 +135,15 @@ invoke-keeps P callee me cix db db' h a b k =
     go : (pd : Db) (t : Bool) → P (pd k) → P (cond t (pd k) (db k))
     go pd true x = x
     go pd false x = a k
+
+pub get_or-zeros-of : (xs : List ℕ) (i : ℕ) → zeros xs ≡ true → native.List.get_or xs i 0 ≡ 0
+unfolding zeros
+get_or-zeros-of [] i h = refl
+get_or-zeros-of (x ∷ xs) zero h = (eqb-eq-true_iff x 0).0 (grind_qf h)
+get_or-zeros-of (x ∷ xs) (suc i) h = get_or-zeros-of xs i (grind_qf h)
+
+-- every read of all-zero data is 0
+pub rd-zeros-of : (n : ℕ) (xs : List ℕ) (o : ℕ) → zeros xs ≡ true → svm.Bytes.rd n xs o ≡ 0
+rd-zeros-of n xs o h =
+  svm.Bytes.rd-ext n xs (replicate (length xs) 0) o (λ i a b. unfold svm.Bytes.byte in
+    rw (get_or-zeros-of xs i h, svm.Bytes.get_or-zeros (length xs) i) refl) ∙ svm.Bytes.rd-zeros n (length xs) o

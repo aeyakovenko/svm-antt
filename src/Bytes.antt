@@ -65,7 +65,7 @@ unfolding rd byte
 rd-lt zero d o = omega
 rd-lt (suc n) d o = omega (rd-lt n d (suc o), mod-lt (get_or d o 0) {m = 256} omega)
 
-get_or-zeros : (L o : ℕ) → get_or (replicate L zero) o zero ≡ zero
+pub get_or-zeros : (L o : ℕ) → get_or (replicate L zero) o zero ≡ zero
 unfolding replicate
 get_or-zeros zero o = refl
 get_or-zeros (suc L) zero = refl
