@@ -987,3 +987,17 @@ nodup-snoc m (s ∷ ss) h n =
   let nsm : eqb s m ≡ false = (eqb-eq-false_iff s m).1 (λ e. (eqb-eq-false_iff m s).0 nms (sym e)) in
   let t : (mem s (std.List.◌++◌ ss [ m ])) ≡ false = rw (mem-app s ss [ m ]) (grind_qf (h, nsm)) in
   grind_qf (t, nodup-snoc m ss (grind_qf h) (grind_qf n))
+
+-- a duplicate-free list all of whose members are `c` sums to at most `c`'s field
+pub sum-single : (db : Db) (o c : ℕ) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → s ≡ c) → nodupL S ≡ true → sumAt db S o ≤ fld 8 db c o
+unfolding sumAt mem nodupL
+sum-single db o c [] h n = omega
+sum-single db o c (s ∷ []) h n = rw (h s (grind_qf (eqb-refl s))) omega
+sum-single db o c (s ∷ (t ∷ ts)) h n = absurd (let es = h s (grind_qf (eqb-refl s)) in let et = h t (grind_qf (eqb-refl t)) in
+  let x : eqb s t ≡ true = rw (es, et) (eqb-refl c) in grind_qf (n, x))
+
+-- a list with no admissible member sums to 0
+pub sum-none : (db : Db) (o : ℕ) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → ⊥) → sumAt db S o ≡ 0
+unfolding sumAt mem
+sum-none db o [] h = refl
+sum-none db o (s ∷ ss) h = absurd (h s (grind_qf (eqb-refl s)))
