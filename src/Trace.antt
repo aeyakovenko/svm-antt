@@ -484,3 +484,28 @@ pub step-others : (p : ℕ) (cs : List (Bool × ℕ)) (es : List svm.Contract.Ef
   → (k : ℕ) → ((db k).owner ≡ p → ⊥) → Kept (db k) (post k)
 step-others p cs es db post h w k n =
   let s = svm.Contract.step-ok cs es db post h in let c = w s.0 in rw (← s.1) (apply-others p es db c.0 c.1 k n)
+
+-- a top-level signer list holds no registry PDA
+pub signersOk-pda : (w : World) (ss : List ℕ) (t : ℕ) → signersOk w ss ≡ true → regPda w t ≡ true → mem t ss ≡ false
+unfolding signersOk mem
+signersOk-pda w [] t h r = refl
+signersOk-pda w (s ∷ ss) t h r = go (eqb t s) refl (signersOk-pda w ss t (grind_qf h) r)
+  where
+    go : (b : Bool) → eqb t s ≡ b → mem t ss ≡ false → (eqb t s || mem t ss) ≡ false
+    go true e ih = absurd (let r2 : regPda w s ≡ true = rw (← (eqb-eq-true_iff _ _).0 e) r in unfold regPda in grind_qf (h, r2))
+    go false e ih = rw e ih
+
+-- A TOKEN ACCOUNT WHOSE AUTHORITY IS A REGISTRY PDA, WITH NO DELEGATE, IS NEVER DEBITED, RE-OWNED OR
+-- DELEGATED BY A FOREIGN INSTRUCTION (only credited)
+pub pda-token-safe : (w : World) (ix : Ix) (db post : Db) (t : ℕ) → signersOk w ix.signers ≡ true → SplSpec w ix db post
+  → (db t).owner ≡ TOKEN_PROGRAM → fld 32 db t T_owner ≡ t → fld 4 db t T_delegateOpt ≡ 0 → regPda w t ≡ true → tokSafe db post t ≡ true
+pda-token-safe w ix db post t so sp o ow dg r = go (tokSafe db post t) refl
+  where
+    go : (b : Bool) → tokSafe db post t ≡ b → b ≡ true
+    go true e = refl
+    go false e = absurd (no (sp.guard t o e))
+      where
+        no : (fAuth w ix (fld 32 db t T_owner) ≡ true) ⊎ ((fld 4 db t T_delegateOpt ≡ 1) × (fAuth w ix (fld 32 db t T_delegate) ≡ true)) → ⊥
+        no (inl a) = let m = signersOk-pda w ix.signers t so r in let a2 : fAuth w ix t ≡ true = rw ow at a in
+          unfold fAuth regPda in grind_qf (a2, m, r)
+        no (inr d) = let d2 : 0 ≡ 1 = sym dg ∙ d.0 in absurd cc
