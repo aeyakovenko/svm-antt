@@ -308,6 +308,18 @@ mem-owned db p (j ∷ js) k m o = go (eqb k j) refl (λ m2. mem-owned db p js k 
     go true e ih = rw ((eqb-eq-true_iff _ _).0 e) ((eqb-eq-true_iff _ _).0 (grind_qf o))
     go false e ih = ih (grind_qf (m, e))
 
+pub ownedBy-app : (db : Db) (p : ℕ) (xs ys : List ℕ) → ownedBy db p (std.List.◌++◌ xs ys) ≡ (ownedBy db p xs && ownedBy db p ys)
+unfolding ownedBy
+ownedBy-app db p [] ys = refl
+ownedBy-app db p (x ∷ xs) ys = rw (ownedBy-app db p xs ys) grind_qf
+
+pub ownedBy-cond : (db : Db) (p : ℕ) (b : Bool) (xs ys : List ℕ) → ownedBy db p (cond b xs ys) ≡ cond b (ownedBy db p xs) (ownedBy db p ys)
+ownedBy-cond db p true xs ys = refl
+ownedBy-cond db p false xs ys = refl
+
+-- `simp own` turns `ownedBy db p (dataFoot es)` into a Boolean over the written keys
+pub ruleset own = (dataFoot-app, dataFoot-cond, ownedBy-app, ownedBy-cond)
+
 -- A HANDLER STEP OF PROGRAM `p` WHOSE DATA WRITES LAND IN `p`-OWNED ACCOUNTS KEEPS EVERY INVARIANT GUARDED BY ANOTHER PROGRAM
 pub step-keeps-own : (q p : ℕ) (P : Account → Type 0) → Guarded q P → (p ≡ q → ⊥) → (cs : List (Bool × ℕ)) (es : List svm.Contract.Eff) (db post : Db)
   → svm.Contract.step cs es db ≡ ok post → (allOk cs ≡ true → ownedBy db p (dataFoot es) ≡ true)
