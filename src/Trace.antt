@@ -782,3 +782,83 @@ splSpec-to w w' ix d d' er ei ep sp = record { guard = λ k o ts. go k (sp.guard
     go k (inl x) = inl (sym (ab _) ∙ x)
     go k (inr (inl x)) = inr (inl (x.0, sym (ab _) ∙ x.1))
     go k (inr (inr x)) = inr (inr (x.0, sym (ab _) ∙ x.1))
+
+-- ---- transition properties: what happens to ONE account across a transaction
+
+-- some instruction of the transaction satisfies `A`
+unfoldable pub txHas : {w : World} {slot : ℕ} {db post : Db} {ws : List ℕ} → Tx w slot db post ws → (Ix → Type 0) → Type 0
+txHas (tnil) A = ⊥
+txHas (tours ix p e m s h fr t) A = A ix ⊎ txHas t A
+txHas (tforeign ix p e m s f sp fr t) A = A ix ⊎ txHas t A
+
+unfoldable pub stepHas : {w : World} {s s' : St} → Step w s s' → (Ix → Type 0) → Type 0
+stepHas (step le t) A = txHas t A
+
+pub kept-trans : (a b c : Account) → Kept a b → Kept b c → Kept a c
+kept-trans a b c x y = (y.0 ∙ x.0, y.1 ∙ x.1, omega (x.2, y.2))
+
+-- what every instruction must do to account `r` (still as it was at `a0`): keep it, or satisfy `A`
+pub record Watch (w : World) (r : ℕ) (a0 : Account) (A : Ix → Type 0) : Type 0 where
+  pub ours : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post
+    → Kept a0 (db r) → Kept (db r) (post r) ⊎ A ix
+  pub foreign : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ false → signersOk w ix.signers ≡ true → ForeignOk w db post
+    → SplSpec w ix db post → Kept a0 (db r) → Kept (db r) (post r) ⊎ A ix
+
+pub orR : {X Y Z : Type 0} → X ⊎ Y → X ⊎ (Z ⊎ Y)
+orR (inl x) = inl x
+orR (inr y) = inr (inr y)
+
+pub watch-tx : (w : World) (r : ℕ) (a0 : Account) (A : Ix → Type 0) → Watch w r a0 A → (slot : ℕ) (db post : Db) (ws : List ℕ)
+  → (t : Tx w slot db post ws) → Kept a0 (db r) → Kept a0 (post r) ⊎ txHas t A
+unfolding txHas
+watch-tx w r a0 A W slot db post ws (tnil) k = inl k
+watch-tx w r a0 A W slot db post ws (tours ix p e m s h fr t) k =
+  go (W.ours ix db p m s h k) (λ k2. watch-tx w r a0 A W slot p post _ t (kept-trans a0 (db r) (p r) k k2))
+  where
+    go : Kept (db r) (p r) ⊎ A ix → (Kept (db r) (p r) → Kept a0 (post r) ⊎ txHas t A) → Kept a0 (post r) ⊎ (A ix ⊎ txHas t A)
+    go (inl k2) ih = orR (ih k2)
+    go (inr a) ih = inr (inl a)
+watch-tx w r a0 A W slot db post ws (tforeign ix p e m s f sp fr t) k =
+  go (W.foreign ix db p m s f sp k) (λ k2. watch-tx w r a0 A W slot p post _ t (kept-trans a0 (db r) (p r) k k2))
+  where
+    go : Kept (db r) (p r) ⊎ A ix → (Kept (db r) (p r) → Kept a0 (post r) ⊎ txHas t A) → Kept a0 (post r) ⊎ (A ix ⊎ txHas t A)
+    go (inl k2) ih = orR (ih k2)
+    go (inr a) ih = inr (inl a)
+
+pub watch-commit : (w : World) (r : ℕ) (a0 : Account) (A : Ix → Type 0) (slot : ℕ) (db post : Db) (ws : List ℕ) (t : Tx w slot db post ws)
+  → 0 < a0.lamports → Kept a0 (post r) ⊎ txHas t A → Kept a0 (commit ws db post r) ⊎ txHas t A
+watch-commit w r a0 A slot db post ws t lp (inl k) =
+  inl (rw (commit-reapWs w slot db post ws t r, reapWs-live ws post r (omega (lp, k.2))) k)
+watch-commit w r a0 A slot db post ws t lp (inr x) = inr x
+
+-- A FUNDED ACCOUNT THAT EVERY INSTRUCTION KEEPS UNLESS IT SATISFIES `A` IS, AFTER ANY TRANSACTION, KEPT
+-- (same data, same owner, no fewer lamports — so not reaped) — OR THE TRANSACTION HAD SUCH AN INSTRUCTION
+pub watch-step : (w : World) (r : ℕ) (A : Ix → Type 0) (s s' : St) → Watch w r (s.db r) A → 0 < (s.db r).lamports
+  → (st : Step w s s') → Kept (s.db r) (s'.db r) ⊎ stepHas st A
+unfolding stepHas
+watch-step w r A s s' W lp (step le t) = watch-commit w r (s.db r) A _ s.db _ _ t lp (watch-tx w r (s.db r) A W _ s.db _ _ t (refl, refl, omega))
+
+-- the modeled token program changes only accounts it owns
+pub tokenProgram-others : (ix : Ix) (db p : Db) (k : ℕ) → svm.Spl.tokenProgram ix db ≡ ok p → ((db k).owner ≡ ix.prog → ⊥) → p k ≡ db k
+unfolding svm.Spl.tokenProgram svm.Spl.transferChecked
+tokenProgram-others ix db p k h n = go (eqb (svm.Bytes.rd 1 ix.ixd 0) 12) h
+  where
+    go : (b : Bool) → cond b (svm.Contract.step (svm.Spl.tcChecks ix db) (svm.Spl.tcEffects ix db) db) (err 0x300000000) ≡ ok p → p k ≡ db k
+    go true h2 =
+      let s = svm.Contract.step-ok _ _ db p h2 in
+      let o : (eqb (db (key ix 0)).owner ix.prog ≡ true) × (eqb (db (key ix 2)).owner ix.prog ≡ true) = unfold svm.Spl.tcChecks allOk in grind_qf s.0 in
+      let ne : (j : ℕ) → eqb (db j).owner ix.prog ≡ true → eqb k j ≡ false = λ j x. (eqb-eq-false_iff _ _).1 (λ e. n (rw e ((eqb-eq-true_iff _ _).0 x))) in
+      sym (ap (λ d. d k) s.1) ∙ svm.Contract.apply-frame _ db k (unfold svm.Spl.tcEffects svm.Contract.foot svm.Contract.effKey mem in grind_qf (ne _ o.0, ne _ o.1))
+    go false h2 = absurd cc
+
+-- ... and so does a CPI into it
+pub invoke-tok-others : (me : ℕ) (T : Ix) (d d' : Db) (k : ℕ) → svm.Cpi.invoke svm.Spl.tokenProgram me T d ≡ ok d'
+  → ((d k).owner ≡ T.prog → ⊥) → d' k ≡ d k
+unfolding svm.Cpi.restrict
+invoke-tok-others me T d d' k h n =
+  let q = svm.Cpi.invoke-ok _ me T d d' h in
+  sym (ap (λ x. x k) q.3) ∙ go (mem k T.accs)
+  where
+    go : (b : Bool) → cond b ((svm.Cpi.invoke-ok _ me T d d' h).0 k) (d k) ≡ d k
+    go true = tokenProgram-others T d _ k (svm.Cpi.invoke-ok _ me T d d' h).1 n
+    go false = refl
