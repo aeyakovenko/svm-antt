@@ -610,6 +610,8 @@ fn syscall_vectors() -> Vec<Vector> {
     v.push(x("sc-create-pda-long-seed", out(with_bump(bump).sets(8, &33u64.to_le_bytes()).sys(9, 13, [0, 2, 96, 128, 0])), vec![], vec![]));
     let find_derivs: Vec<_> = (bump..=255u8).map(|b| one(b)).collect();
     v.push(x("sc-find-pda", out_hi(with_bump(0).sys(10, 29, [0, 1, 96, 128, 160])), find_derivs, vec![]));
+    v.push(x("sc-return-get-overlapping-outputs", out(Script::default().sets(0, &[9, 8, 7, 6, 5]).sys(6, 1, [0, 5, 0, 0, 0]).sys(7, 5, [64, 5, 96, 0, 0]).sys(7, 5, [100, 5, 96, 0, 0])), vec![], vec![]));
+    v.push(x("sc-find-pda-overlapping-outputs", out_hi(with_bump(0).sys(10, 29, [0, 1, 96, 128, 140])), (bump..=255u8).map(|b| one(b)).collect(), vec![]));
     v.push(x("sc-log64", out(Script::default().sys(11, 0, [1, 2, 3, 4, 5])), vec![], vec![]));
     // ---- syscalls on account data (SIMD-0460 rules apply to the whole translated range)
     let d = Address::new_from_array([0x44; 32]);

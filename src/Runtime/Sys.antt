@@ -16,8 +16,9 @@
 --                                    first difference, else 0
 --   sol_set_return_data(addr, n)    n/250 + 100 CU charged first; n > 1024 is ReturnDataTooLarge;
 --                                    the data becomes (current program id, bytes)
---   sol_get_return_data(buf, n, p)  100 CU; m = min(n, length); if m ≠ 0: (m + 32)/250 CU, copies m
---                                    bytes to buf and the program id to p; returns the FULL length
+--   sol_get_return_data(buf, n, p)  100 CU; m = min(n, length); if m ≠ 0: (m + 32)/250 CU, buf..+m and
+--                                    p..+32 must not overlap (CopyOverlapping), copies m bytes to buf
+--                                    and the program id to p; returns the FULL length
 --   sol_sha256(vals, n, res)        n > 20000 is TooManySlices (no charge); 85 CU; vals 8-aligned
 --                                    array of (addr, len); res checked writable first; per slice
 --                                    max(10, len/2) CU; writes the 32-byte hash (`Pda.Sha.h`, the
@@ -25,7 +26,8 @@
 --   sol_create_program_address(seeds, n, prog, out)      1500 CU; > 16 seeds or a seed > 32
 --                                    bytes faults; a curve point returns 1; else writes, returns 0
 --   sol_try_find_program_address(seeds, n, prog, out, bump)  1500 CU, then 1500 per failed bump;
---                                    bumps 255 down to 1; returns 1 if none
+--                                    bumps 255 down to 1; on success the address and bump outputs
+--                                    must not overlap (CopyOverlapping); returns 1 if none
 -- sol_invoke_signed_c is `Runtime.Invoke` (checks) + `Runtime.Exec` (sync, callee); its memory
 -- decoding is with the machine (see docs/RUNTIME.md).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
@@ -112,6 +114,11 @@ setReturn I hs m a n = chg hs (setReturnCost n) (λ hs1.
   cond (ltb MAX_RETURN_DATA n) (serr PFC)
     (then (I.rdM m a n) (λ bs. sok 0 m (record hs1 { retProg = hs1.prog; ret = bs }))))
 
+-- two output ranges of one syscall must not overlap (solana-syscalls lib.rs:695-710 `translate_mut!`,
+-- `is_nonoverlapping`): CopyOverlapping
+abbrev pub disjoint : ℕ → ℕ → ℕ → ℕ → Bool
+disjoint a n b m = leb (a + n) b || leb (b + m) a
+
 abbrev pub min2 : ℕ → ℕ → ℕ
 min2 a b = cond (leb a b) a b
 
@@ -119,8 +126,8 @@ unfoldable pub getReturn : {M : Type 0} → MemI M → HS → M → ℕ → ℕ 
 getReturn I hs m buf n pid = chg hs SYSCALL_BASE_COST (λ hs1.
   let k = min2 n (length hs1.ret) in
   cond (eqb k 0) (sok (length hs1.ret) m hs1)
-    (chg hs1 ((k + 32) / CPI_BYTES_PER_UNIT) (λ hs2.
-      then (I.wrM m buf (take k hs1.ret)) (λ m1. then (I.wrM m1 pid (le 32 hs1.retProg)) (λ m2. sok (length hs1.ret) m2 hs2)))))
+    (chg hs1 ((k + 32) / CPI_BYTES_PER_UNIT) (λ hs2. cond (disjoint buf k pid 32) (
+      then (I.wrM m buf (take k hs1.ret)) (λ m1. then (I.wrM m1 pid (le 32 hs1.retProg)) (λ m2. sok (length hs1.ret) m2 hs2))) (serr PFC))))
 
 -- the slices (addr, len) of a `vals` array of n 16-byte entries
 unfoldable pub slices : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List (ℕ × ℕ))
@@ -160,7 +167,9 @@ unfoldable pub findLoop : {M : Type 0} → MemI M → Sha → HS → M → List 
 findLoop I S hs m ss p out bumpOut zero = sok 1 m hs
 findLoop I S hs m ss p out bumpOut (suc b) =
   cond (seedsOk (ss ++ ((suc b) ∷ []) ∷ []) && not (S.onCurve (pda S (ss ++ ((suc b) ∷ []) ∷ []) p)))
-    (then (I.wrM m out (le 32 (pda S (ss ++ ((suc b) ∷ []) ∷ []) p))) (λ m1. then (I.wrM m1 bumpOut ((suc b) ∷ [])) (λ m2. sok 0 m2 hs)))
+    (cond (disjoint bumpOut 1 out 32)
+      (then (I.wrM m out (le 32 (pda S (ss ++ ((suc b) ∷ []) ∷ []) p))) (λ m1. then (I.wrM m1 bumpOut ((suc b) ∷ [])) (λ m2. sok 0 m2 hs)))
+      (serr PFC))
     (chg hs CREATE_PROGRAM_ADDRESS_UNITS (λ hs1. findLoop I S hs1 m ss p out bumpOut b))
 
 unfoldable pub findPA : {M : Type 0} → MemI M → Sha → HS → M → ℕ → ℕ → ℕ → ℕ → ℕ → SR M

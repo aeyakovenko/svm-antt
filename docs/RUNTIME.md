@@ -28,8 +28,9 @@ LiteSVM's bundled copy, so the harness loads the deployed bytes.
 | `replace_spl_token_with_p_token` | `ptokFjwy…` | active | token vectors run the deployed p-token |
 
 63 live ids are unknown to agave-feature-set 4.3.2, so LiteSVM cannot reflect them:
-* 59 were activated before slot 153M. Agave later removed their gates and made the behavior
-  unconditional in the code, so 4.3.2 already behaves as if they are on.
+* 59 were activated before slot 153M. We infer, without checking each one against an older
+  feature-set crate, that Agave later removed their gates and made the behavior unconditional,
+  so 4.3.2 already behaves as if they are on.
 * 4 are newer and named in agave-feature-set 4.4.1. None touches the rules modeled here, so they
   are **untested**:
   * `loaderv3_programdata_size_floor` (`8whkDenE…`, slot 466128000)
@@ -109,6 +110,11 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
   64-instruction trace limit.
 * CPI meta/data/info count limits (255 / 10240 / 255); `check_authorized_program` (loaders and
   precompiles cannot be invoked); account-info pointer checks (SIMD-0459 `InvalidPointer`).
+* `Exec.BRun` (any builtin) has no CPI step (e.g. the upgradeable loader invoking System) and
+  never changes `executable`; loaders are outside the modeled programs.
+* CPI CU charges (invoke 946, per-byte instruction/account-info costs) are not charged by the
+  difftest model, and its meter is fresh per instruction, where Agave has one per transaction
+  (default 200k for one non-builtin instruction). No vector reaches ComputationalBudgetExceeded.
 * The Rust CPI ABI (`sol_invoke_signed_rust`: StableInstruction, AccountInfo with RefCells) is
   not modeled; the checks of `Runtime.Invoke` are ABI-independent, and the difftest uses the C ABI.
 * Fees and the fee payer; nonce accounts; address lookup tables; precompiles; sysvar accounts
@@ -129,7 +135,7 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **167 vectors. 162 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.
+Latest run: **169 vectors. 164 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.
 7 CU pairs agree.** A CU pair is two vectors that run the same sBPF instructions and differ
 only in a size. LiteSVM's `compute_units_consumed` difference equals the model's syscall-charge
 difference for memcpy (n/250), memset, memcmp, sha256 (len/2 per slice), set_return_data,
@@ -141,7 +147,7 @@ not compared, because the per-sBPF-instruction cost belongs to the machine.
 | System | 26 | signatures, rent, insufficient funds, data on `from`, foreign-owned `from`, read-only, self-transfer, short data, too few accounts, create (in use, unsigned, too big, below rent), assign, allocate, multi-instruction atomicity |
 | deserialization and SIMD-0460 | 42 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space, wholly past it into the serialized metadata, which does not fault); loads (in, past for read-only, foreign, writable, empty, past the reserved space); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
 | CPI | 24 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI; return data across a CPI (callee sets → caller gets; reset by an sBPF callee and by System; nested) |
-| syscalls (`Runtime.Sys` via the puppet's scratch buffer) | 27 | `sol_get_clock_sysvar` (bytes, misaligned pointer); memcpy (copy, overlap → fault, adjacent ok); memmove overlapping; memset (byte of c); memcmp (<, >, =, misaligned result); return data (set+get, short buffer, zero length, unset, > 1024, overwrite); sha256 (two slices, no slices, too many, misaligned vals); create_program_address (ok, curve point → 1, 17 seeds, 33-byte seed); try_find_program_address (bump search); log_64. CU consumption is not compared |
+| syscalls (`Runtime.Sys` via the puppet's scratch buffer) | 27 | `sol_get_clock_sysvar` (bytes, misaligned pointer); memcpy (copy, overlap → fault, adjacent ok); memmove overlapping; memset (byte of c); memcmp (<, >, =, misaligned result); return data (set+get, short buffer, zero length, unset, > 1024, overwrite, overlapping outputs → CopyOverlapping); sha256 (two slices, no slices, too many, misaligned vals); create_program_address (ok, curve point → 1, 17 seeds, 33-byte seed); try_find_program_address (bump search, overlapping address/bump outputs → CopyOverlapping); log_64. CU consumption is not compared |
 | syscalls on account data | 18 (+14 in CU pairs) | memcpy into owned / read-only / foreign data, past data_len (grow; with and without setting the length), from data, from past data_len (read-only → AccountDataTooSmall, writable → InvalidRealloc), overlapping inside one account; memmove inside an account; memset (owned, read-only); memcmp against data; return data from and into data; sha256 of a data slice and past data_len; a Clock pointer into the input region (SIMD-0459). This confirms that vm.rs maps a syscall's AccessViolation like a direct access |
 | SPL Token | 16 | Transfer and TransferChecked: ok, all, insufficient, wrong owner, unsigned, self, mint mismatch, frozen, uninitialized, read-only source, short data, too few accounts, decimals, wrong mint |
 
