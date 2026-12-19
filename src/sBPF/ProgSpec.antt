@@ -451,3 +451,16 @@ ex-nz e (svm.sBPF.Prog.invoke pid ms ds sd) s h = svm.sBPF.CorrectI.ff h
 -- a run's error is never 0
 pub exec-nz : (e : Env) (p : Prog) (s : PS) (c : ℕ) → nzP p ≡ true → exec e p s ≡ err c → eqb c 0 ≡ false
 exec-nz e p s c h r = gthen-nz (ex e p s).0 (ex e p s).1 c (ex-nz e p s h) (sym (exec-ex e p s) ∙ r)
+
+-- what follows tests matters only when they pass
+pub gthen-under : {A : Type 0} (cs : List (Bool × ℕ)) (x y : Res A) → (allOk cs ≡ true → x ≡ y) → gthen cs x ≡ gthen cs y
+unfolding gthen allOk
+gthen-under [] x y h = h refl
+gthen-under ((true, c) ∷ cs) x y h = gthen-under cs x y h
+gthen-under ((false, c) ∷ cs) x y h = refl
+
+pub allOk-app : (cs ds : List (Bool × ℕ)) → allOk (cs ++ ds) ≡ (allOk cs && allOk ds)
+unfolding allOk
+allOk-app [] ds = refl
+allOk-app ((true, c) ∷ cs) ds = allOk-app cs ds
+allOk-app ((false, c) ∷ cs) ds = refl

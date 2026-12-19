@@ -106,3 +106,89 @@ bv e db l (svm.sBPF.Prog.keq a b) = bv-of e db l (svm.sBPF.Prog.keq a b) (eqb (k
 bv e db l (svm.sBPF.Prog.signer i) = bv-of e db l (svm.sBPF.Prog.signer i) (isSigner e.ix i) refl refl
 bv e db l (svm.sBPF.Prog.writable i) = bv-of e db l (svm.sBPF.Prog.writable i) (isWritable e.ix i) refl refl
 bv e db l v = (refl, λ h. svm.sBPF.CorrectI.ff h)
+
+-- ---- facts the tests so far established (static: read off the program text): at least na accounts, at least il
+-- bytes of instruction data, account i's data at least lo i bytes long, account i changeable (a write to it passed)
+pub record Fs : Type 0 where
+  pub na : ℕ
+  pub il : ℕ
+  pub lo : ℕ → ℕ
+  pub cc : ℕ → Bool
+
+abbrev pub F0 : Fs
+F0 = record { na = 0; il = 0; lo = λ i. 0; cc = λ i. false }
+
+abbrev pub Holds : Fs → Env → Db → Type 0
+Holds F e db = (F.na ≤ nAccs e.ix) × (F.il ≤ ixLen e.ix) × ((i : ℕ) → F.lo i ≤ length (db (key e.ix i)).bytes)
+  × ((i : ℕ) → F.cc i ≡ true → svm.sBPF.Prog.canChange e db i (key e.ix i) ≡ true)
+
+pub holds0 : (e : Env) (db : Db) → Holds F0 e db
+holds0 e db = (omega, omega, λ i. omega, λ i h. svm.sBPF.CorrectI.ff h)
+
+-- two test lists alike under the facts F (the second one's facts F' hold once the first passed)
+abbrev pub EqT : Fs → Env → Db → List (Bool × ℕ) → List (Bool × ℕ) → Fs → Type 0
+EqT F e db A A' F' = Holds F e db → ((y : Res PS) → gthen A y ≡ gthen A' y) × (allOk A ≡ true → Holds F' e db)
+
+pub eqt-app : (F F1 F2 : Fs) (e : Env) (db : Db) (A A' B B' : List (Bool × ℕ)) → EqT F e db A A' F1 → EqT F1 e db B B' F2 → EqT F e db (A ++ B) (A' ++ B') F2
+eqt-app F F1 F2 e db A A' B B' ha hb h =
+  let a = ha h in
+  (λ y. svm.sBPF.ProgSpec.gthen-app A B y ∙ svm.sBPF.ProgSpec.gthen-under A _ _ (λ ok. (hb (a.1 ok)).0 y) ∙ a.0 (gthen B' y) ∙ sym (svm.sBPF.ProgSpec.gthen-app A' B' y),
+   λ ok. let o2 = svm.sBPF.ProgSpec.allOk-app A B in (hb (a.1 (svm.sBPF.Correct.and-l (sym o2 ∙ ok)))).1 (svm.sBPF.CorrectS.and-r2 (sym o2 ∙ ok)))
+
+pub eqt-refl : (F : Fs) (e : Env) (db : Db) (A : List (Bool × ℕ)) → EqT F e db A A F
+eqt-refl F e db A h = (λ y. refl, λ ok. h)
+
+-- ---- guards: dropped when the facts imply them, else kept and learned
+abbrev pub accN : Fs → Ix → ℕ → Lg Fs
+accN F ix i = cond (ltb i F.na) ([], F) (accT ix i, record F { na = suc i })
+
+pub acc-eqt : (F : Fs) (e : Env) (db : Db) (i : ℕ) → EqT F e db (accT e.ix i) (accN F e.ix i).0 (accN F e.ix i).1
+unfolding gthen allOk
+acc-eqt F e db i h = svm.sBPF.StepB.bcase (ltb i F.na)
+  (λ q. let t : ltb i (nAccs e.ix) ≡ true = (native.Bool.ltb-eq-true_iff _ _).1 (omega ((native.Bool.ltb-eq-true_iff _ _).0 q, h.0)) in
+    rw (q, t) (λ y. refl, λ ok. h))
+  (λ q. rw q (λ y. refl, λ ok. ((native.Bool.ltb-eq-true_iff i (nAccs e.ix)).0 (svm.sBPF.Correct.and-l ok), h.1, h.2, h.3)))
+
+unfoldable pub litOf : Val → Option ℕ
+litOf (svm.sBPF.Prog.lit n) = some n
+litOf v = none
+
+pub litOf-val : (e : Env) (db : Db) (l : Loc) (v : Val) (n : ℕ) → litOf v ≡ some n → (evL e db l v).1 ≡ n
+unfolding litOf evL
+litOf-val e db l (svm.sBPF.Prog.lit m) n h = ap (λ o. elim o [ some z ↦ z | none ↦ m ]) h
+litOf-val e db l v n h = svm.sBPF.CorrectI.ff (ap (λ o. elim o [ some z ↦ true | none ↦ false ]) h)
+
+abbrev pub loUp : Fs → ℕ → ℕ → Fs
+loUp F i m = record F { lo = λ j. cond (eqb j i) m (F.lo j) }
+
+-- a data-bounds guard on account i at a literal offset
+abbrev pub fitsN : Fs → Ix → Db → ℕ → ℕ → Option ℕ → ℕ → Lg Fs
+fitsN F ix db i w oo off = elim oo
+  [ some n ↦ cond (leb (n + w) (F.lo i)) ([], F) ((fits off w (length (db (key ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ [], loUp F i (n + w))
+  | none ↦ ((fits off w (length (db (key ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ [], F) ]
+
+pub fits-eqt : (F : Fs) (e : Env) (db : Db) (i w : ℕ) (oo : Option ℕ) (off : ℕ) → ((n : ℕ) → oo ≡ some n → off ≡ n)
+  → EqT F e db ((fits off w (length (db (key e.ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ []) (fitsN F e.ix db i w oo off).0 (fitsN F e.ix db i w oo off).1
+unfolding gthen allOk fits
+fits-eqt F e db i w (some n) off ho h = let on = ho n refl in svm.sBPF.StepB.bcase (leb (n + w) (F.lo i))
+  (λ q. let t : leb (off + w) (length (db (key e.ix i)).bytes) ≡ true = (native.Bool.leb-eq-true_iff _ _).1 (omega ((native.Bool.leb-eq-true_iff _ _).0 q, h.2 i, on)) in
+    rw (q, t) (λ y. refl, λ ok. h))
+  (λ q. rw q (λ y. refl, λ ok. (h.0, h.1, λ j. svm.sBPF.StepB.bcase (eqb j i)
+      (λ ej. let jq : j ≡ i = (native.Bool.eqb-eq-true_iff j i).0 ej in rw (ej, jq) (omega ((native.Bool.leb-eq-true_iff (off + w) (length (db (key e.ix i)).bytes)).0 (svm.sBPF.Correct.and-l ok), on)))
+      (λ ej. rw ej (h.2 j)), h.3)))
+fits-eqt F e db i w none off ho h = (λ y. refl, λ ok. h)
+
+-- an instruction-data bounds guard at a literal offset
+abbrev pub ixN : Fs → Ix → ℕ → Option ℕ → ℕ → Lg Fs
+ixN F ix w oo off = elim oo
+  [ some n ↦ cond (leb (n + w) F.il) ([], F) ((fits off w (ixLen ix), svm.sBPF.Prog.E_IXDATA) ∷ [], record F { il = n + w })
+  | none ↦ ((fits off w (ixLen ix), svm.sBPF.Prog.E_IXDATA) ∷ [], F) ]
+
+pub ix-eqt : (F : Fs) (e : Env) (db : Db) (w : ℕ) (oo : Option ℕ) (off : ℕ) → ((n : ℕ) → oo ≡ some n → off ≡ n)
+  → EqT F e db ((fits off w (ixLen e.ix), svm.sBPF.Prog.E_IXDATA) ∷ []) (ixN F e.ix w oo off).0 (ixN F e.ix w oo off).1
+unfolding gthen allOk fits
+ix-eqt F e db w (some n) off ho h = let on = ho n refl in svm.sBPF.StepB.bcase (leb (n + w) F.il)
+  (λ q. let t : leb (off + w) (ixLen e.ix) ≡ true = (native.Bool.leb-eq-true_iff _ _).1 (omega ((native.Bool.leb-eq-true_iff _ _).0 q, h.1, on)) in
+    rw (q, t) (λ y. refl, λ ok. h))
+  (λ q. rw q (λ y. refl, λ ok. (h.0, omega ((native.Bool.leb-eq-true_iff (off + w) (ixLen e.ix)).0 (svm.sBPF.Correct.and-l ok), on), h.2, h.3)))
+ix-eqt F e db w none off ho h = (λ y. refl, λ ok. h)
