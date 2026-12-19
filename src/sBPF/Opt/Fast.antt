@@ -27,7 +27,7 @@ from svm.sBPF.Compile use cv, cp, failS, TBLB
 from svm.sBPF.Correct use WfX, CfgOk, wfV, isW, Pre, PostV, FailV, cv-ok, and-l, and-r, lt-of
 from svm.sBPF.CorrectP use wfP, PostS, FailS, HostOk, T0, pre0, WD, canCh, cp-ok, ev-err-bind, ev-ok-bind
 from svm.sBPF.Opt.Expr use cvO, cvO-ok, opnds, opnds-ok, OP
-from svm.sBPF.Opt.Outline use KR, Blk, BlocksIn, blocksC, blocks-in, layOk, siteC, siteW, siteT-ok, hasB, bOf, bcOf, wrapP
+from svm.sBPF.Opt.Outline use KR, Blk, BlocksIn, blocksC, blocks-in, layOk, siteC, siteW, siteT-ok, hasB, bOf, bcOf, fbOf, wrapP
 from svm.sBPF.Opt.Frame use mentP
 from svm.sBPF.Opt.EqI use eqL, eqL-ok
 from svm.sBPF.Opt.Facts use Fact, fN, fW, fO, fX, fL, holds, FOk, known, known-ok, learn, learn-ok, postA, postA-ok, fok-app
@@ -93,6 +93,11 @@ isFail p = false
 -- a marked call site (Outline.wrapP): KR := i; stmt; KR := 0
 unfoldable pub siteF : ℕ → ℕ → ℕ → Bool
 siteF n n2 z = eqb n KR && (eqb n2 KR && eqb z 0)
+
+-- every fact of G is known from F
+unfoldable pub allK : List Fact → List Fact → Bool
+allK F [] = true
+allK F (g ∷ G) = known F g && allK F G
 
 unfoldable pub noInv : Prog → Bool
 noInv (seq p q) = noInv p && noInv q
@@ -199,7 +204,7 @@ itePart k src Pc skip Qc = jmp k 1 src (length Pc) ∷ Pc
 itePart k src Pc q Qc = iteB k 1 src Pc Qc
 
 unfoldable pub cpO : List Blk → ℕ → List Fact → Prog → List Insn
-cpO T o F (seq (set n (lit i)) (seq stmt (set n2 (lit z)))) = cond (siteF n n2 z) (siteC i (bOf T i - (o + 2)))
+cpO T o F (seq (set n (lit i)) (seq stmt (set n2 (lit z)))) = cond (siteF n n2 z) (siteC (o + 2) (bOf T i - (o + 2)))
   (cpO T o F (set n (lit i)) ++ cpO T (o + length (cpO T o F (set n (lit i)))) (post F (set n (lit i))) (seq stmt (set n2 (lit z))))
 cpO T o F (seq p q) = cpO T o F p ++ cpO T (o + length (cpO T o F p)) (post F p) q
 cpO T o F (set n v) = cvO F v 0 ++ (stx 8 10 1 (61440 + 8 * n) ∷ [])
@@ -212,7 +217,7 @@ cpO T o F p = cp p
 
 unfoldable pub wfO : List Blk → ℕ → List Fact → Prog → Bool
 wfO T o F (seq (set n (lit i)) (seq stmt (set n2 (lit z)))) = cond (siteF n n2 z)
-  (siteW T o i stmt && (eqL (cpO T (bOf T i) [] stmt) (bcOf T i) && wfO T (bOf T i) [] stmt))
+  (siteW T o i stmt && (allK F (fbOf T i) && (eqL (cpO T (bOf T i) (fbOf T i) stmt) (bcOf T i) && wfO T (bOf T i) (fbOf T i) stmt)))
   (wfO T o F (set n (lit i)) && wfO T (o + length (cpO T o F (set n (lit i)))) (post F (set n (lit i))) (seq stmt (set n2 (lit z))))
 wfO T o F (seq p q) = wfO T o F p && wfO T (o + length (cpO T o F p)) (post F p) q
 wfO T o F (ite v p q) = cond (scIte q p v) (wfV (orArg v) 0 && (ltb 0 (failArg q) && ltb (failArg q) U64))
@@ -1164,6 +1169,11 @@ iteF-ok X C wx co ho T v p c F o false e wf h f db L ihp ihq = iteGn-ok X C wx c
 -- under true facts F, ends representing p's result (and the facts after p), or halts with p's
 -- error code: what `cp-ok` states for `cp p`.
 -- ---- a marked call site (KR := i; stmt; KR := 0): the shared block i (compiled with no facts) runs stmt
+pub allK-ok : (X : Ctx) (F G : List Fact) → allK F G ≡ true → FOk X F → FOk X G
+unfolding allK
+allK-ok X F [] h f = tt
+allK-ok X F (g ∷ G) h f = (known-ok X F g (and-l h) f, allK-ok X F G (and-r {a = known F g} h) f)
+
 pub fok-kill : (X : Ctx) (b : Bool) (F : List Fact) → FOk X F → FOk X (cond b F [])
 fok-kill X true F f = f
 fok-kill X false F f = tt
@@ -1183,13 +1193,14 @@ siteO-ok X C T bi n i n2 z stmt F o true e wf h f db L ihs ih1 ih2 =
   let w = rw e at wf in
   let hs = rw e at h in
   let w1 = and-l w in let w2 = and-r {a = siteW T o i stmt} w in
-  let eqc : cpO T (bOf T i) [] stmt ≡ bcOf T i = eqL-ok _ _ (and-l w2) in
-  let ws = and-r {a = eqL (cpO T (bOf T i) [] stmt) (bcOf T i)} w2 in
+  let fk = and-l w2 in let w3 = and-r {a = allK F (fbOf T i)} w2 in
+  let eqc : cpO T (bOf T i) (fbOf T i) stmt ≡ bcOf T i = eqL-ok _ _ (and-l w3) in
+  let ws = and-r {a = eqL (cpO T (bOf T i) (fbOf T i) stmt) (bcOf T i)} w3 in
   rw (en, en2, ez)
     (siteT-ok X C T bi stmt (FOk X (cond (noInv stmt) F [])) i o w1 hs db L (λ hin.
        spec-mono C (bOf T i) (bcOf T i) _ _ _ _ _ _ (λ s z0. z0) (λ t zz. (zz.0, fok-kill X (noInv stmt) F f)) (λ t zz. zz)
-         (subst (λ c. Spec C (bOf T i) c (Rep X db (svm.sBPF.Prog.setL L KR i)) (PostO X stmt [] db (svm.sBPF.Prog.setL L KR i)) (FailS X stmt db (svm.sBPF.Prog.setL L KR i))) eqc
-            (ihs [] (bOf T i) ws (rw eqc hin) tt db (svm.sBPF.Prog.setL L KR i)))))
+         (subst (λ c. Spec C (bOf T i) c (Rep X db (svm.sBPF.Prog.setL L KR (o + 2))) (PostO X stmt (fbOf T i) db (svm.sBPF.Prog.setL L KR (o + 2))) (FailS X stmt db (svm.sBPF.Prog.setL L KR (o + 2)))) eqc
+            (ihs (fbOf T i) (bOf T i) ws (rw eqc hin) (allK-ok X F (fbOf T i) fk f) db (svm.sBPF.Prog.setL L KR (o + 2))))))
 siteO-ok X C T bi n i n2 z stmt F o false e wf h f db L ihs ih1 ih2 =
   let w = rw e at wf in
   let hn = rw e at h in

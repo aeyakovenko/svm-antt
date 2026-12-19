@@ -3,7 +3,8 @@
 (sBPF.Opt.Pilot insOptElf), run every case on both and on lean-svm's insurance_module.so, and print
 (1) whether the optimized binary behaves identically to the unoptimized one on every case
 (status, error, post-accounts, `Program log:` lines), (2) CU per case and per op. Env: ANTT (checker), HARNESS (built
-sbpf-harness), LEAN_SO (default: ../frozen-85709e4/insurance_module.so), OUT (scratch dir)."""
+sbpf-harness), LEAN_SO (default: ../frozen-85709e4/insurance_module.so), OUT (scratch dir), BASE / OPT
+("src/File.antt:name", e.g. OPT=src/sBPF/Opt/FullPilot.antt:insFullShareElf)."""
 import json, os, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -26,8 +27,11 @@ def run(fx, so):
     return json.loads(r.stdout)
 
 base, opt = os.path.join(out, "base.so"), os.path.join(out, "opt.so")
-build("src/sBPF/Ins.antt", "insElf", base)
-build("src/sBPF/Opt/Pilot.antt", "insOptElf", opt)
+# BASE / OPT = "src/File.antt:name" pick other builds (default: the insurance pilot)
+bsrc, bname = os.environ.get("BASE", "src/sBPF/Ins.antt:insElf").split(":")
+osrc, oname = os.environ.get("OPT", "src/sBPF/Opt/Pilot.antt:insOptElf").split(":")
+build(bsrc, bname, base)
+build(osrc, oname, opt)
 spec = json.load(open(cases))
 same = 0
 rows = []
