@@ -1,5 +1,5 @@
 -- The syscalls the compiler uses, as a host for `Isa` (part of the trusted model; differential-tested
--- against LiteSVM by tools/sbf/difftest): static-syscall hashes (murmur3-32 of the name) and what
+-- against LiteSVM by tools/sbpf/difftest): static-syscall hashes (murmur3-32 of the name) and what
 -- each does to the registers and memory.
 --   sol_get_clock_sysvar(r1 = addr): writes the 40-byte Clock (slot, epoch_start_timestamp, epoch,
 --   leader_schedule_epoch, unix_timestamp) at addr (stack or heap), returns 0.
@@ -8,7 +8,7 @@ from native.Bool use eqb
 from std.Bool use Bool, cond
 from std.Option use Option, some, none
 from svm.Bytes use wr
-from svm.Sbf.Isa use Mem, SysRes, sysOk, sysErr, inside
+from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, inside
 
 abbrev pub H_CLOCK : ℕ
 H_CLOCK = 3580583913

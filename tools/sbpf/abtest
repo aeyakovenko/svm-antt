@@ -3,7 +3,7 @@
 status, error and post-accounts; print the compute units of each. Env: HARNESS (built harness)."""
 import json, os, subprocess, sys
 
-HARNESS = os.environ.get("HARNESS", "sbf-harness")
+HARNESS = os.environ.get("HARNESS", "sbpf-harness")
 
 def run(fx, so, path):
     json.dump(dict(fx, program=os.path.abspath(so)), open(path, "w"))

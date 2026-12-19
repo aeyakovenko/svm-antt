@@ -1,6 +1,6 @@
 -- Facts about the serialized input that the compiled code relies on: where the instruction data and
 -- the program id are, what the header bytes read as, and that the loader's permission table
--- (`Sbf.Load.inOk`) allows every access the code makes.
+-- (`sBPF.Load.inOk`) allows every access the code makes.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Nat use add_assoc, add-zero, zero-add, suc-add, add-suc
 from native.Bool use leb, ltb, eqb, leb-eq-true_iff
@@ -11,7 +11,7 @@ from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, le, length-le, rd-app-r, rd-app-l, rd-le
 from svm.Account use Account, Db, Ix, key, isDup, isWritable, nAccs, ixLen
 from svm.Serial use slotAt, slots, image, slotAddr, dataAddr, slots-split, maxPermittedDataIncrease, firstIdx
-from svm.Sbf.Load use Seg, segsFrom, segs, inSeg, anySeg, inOk, changeable
+from svm.sBPF.Load use Seg, segsFrom, segs, inSeg, anySeg, inOk, changeable
 
 -- the instruction data starts here
 abbrev pub ixdOff : Ix → Db → ℕ
@@ -203,7 +203,7 @@ pub rd-dupmark : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → isDup ix j �
 unfolding slotAt
 rd-dupmark ix db j h d n =
   let x = svm.Serial.firstIdx (key ix j) ix.accs in
-  let sp = svm.Sbf.Words.rd-split 1 7 (le 8 x) 0 in
+  let sp = svm.sBPF.Words.rd-split 1 7 (le 8 x) 0 in
   let xl : x < 256 = omega (firstIdx-le (key ix j) ix.accs) in
   let r8 : rd 8 (le 8 x) 0 ≡ x = rd-le 8 x omega in
   let l1 = svm.Bytes.rd-lt 1 (le 8 x) 0 in

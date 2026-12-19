@@ -1,7 +1,7 @@
 -- Syscall semantics (R1) for the syscalls Percolator-style programs use, Agave 4.3.2
 -- (solana-syscalls 4.3.2; live gates: SIMD-0459 `syscall_parameter_address_restrictions`).
 -- Generic over the program's memory: `MemI M` reads / writes byte strings at VM addresses and
--- reports a fault code (the sBPF machine's `Sbf.Isa.Mem` and the difftest puppet's account view are
+-- reports a fault code (the sBPF machine's `sBPF.Isa.Mem` and the difftest puppet's account view are
 -- two instances). Host state `HS`: the CU meter (`Runtime.Budget`), the running program id, the
 -- transaction's return data, the Clock sysvar, the log. Every fault below is
 -- ProgramFailedToComplete (SyscallError / EbpfError) except ComputationalBudgetExceeded.

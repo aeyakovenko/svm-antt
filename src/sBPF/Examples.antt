@@ -1,10 +1,10 @@
--- Example programs for the LiteSVM harness (tools/sbf): `tools/sbf/emit src/Sbf/Examples.antt NAMEElf OUT.so`
+-- Example programs for the LiteSVM harness (tools/sbpf): `tools/sbpf/emit src/sBPF/Examples.antt NAMEElf OUT.so`
 from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
-from svm.Sbf.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
-from svm.Sbf.Compile use compile
-from svm.Sbf.Elf use elf
-from svm.Sbf.CorrectP use wfP
+from svm.sBPF.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Compile use compile
+from svm.sBPF.Elf use elf
+from svm.sBPF.CorrectP use wfP
 from std.Path use refl, ◌≡◌
 
 unfoldable pub seqs : List Prog → Prog
@@ -20,7 +20,7 @@ unfoldable pub retProg : Prog
 retProg = ite (bin clt nacc (lit 2)) (fail 7) skip
 
 pub retElf : List ℕ
-unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv elf svm.Sbf.Elf.text svm.Sbf.Elf.enc retProg
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv elf svm.sBPF.Elf.text svm.sBPF.Elf.enc retProg
 retElf = elf (compile retProg)
 
 -- every construct. Accounts: 0 state (owned by the program, writable), 1 authority (signer),
@@ -59,10 +59,10 @@ sinkProg = seqs
   ]
 
 pub sinkElf : List ℕ
-unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv elf svm.Sbf.Elf.text svm.Sbf.Elf.enc sinkProg seqs
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv elf svm.sBPF.Elf.text svm.sBPF.Elf.enc sinkProg seqs
 sinkElf = elf (compile sinkProg)
 
--- the example is well formed, so `Sbf.Prologue.compile-ok` applies to it
+-- the example is well formed, so `sBPF.Prologue.compile-ok` applies to it
 sinkProg-wf : wfP sinkProg ≡ std.Bool.true
-unfolding sinkProg seqs wfP svm.Sbf.CorrectP.assigns svm.Sbf.Correct.wfV svm.Sbf.Correct.wfK svm.Sbf.Correct.isW svm.Sbf.Compile.cp svm.Sbf.Compile.cv svm.Sbf.Compile.kaddr svm.Sbf.Compile.opc
+unfolding sinkProg seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 sinkProg-wf = refl

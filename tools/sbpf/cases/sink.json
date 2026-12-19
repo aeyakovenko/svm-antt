@@ -1,5 +1,5 @@
 {
- "module": "svm.Sbf.Examples",
+ "module": "svm.sBPF.Examples",
  "program": "sinkProg",
  "elf": "sinkElf",
  "fuel": 200000,

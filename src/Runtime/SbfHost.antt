@@ -1,4 +1,4 @@
--- `Runtime.Sys` as a host for the sBPF machine of `svm.Sbf.Isa` AS IT IS TODAY (stateless
+-- `Runtime.Sys` as a host for the sBPF machine of `svm.sBPF.Isa` AS IT IS TODAY (stateless
 -- `Cfg.host : ℕ → (ℕ → ℕ) → Mem → SysRes`): the machine's memory as a `Sys.MemI` (regions by
 -- address / 2^32, as `Isa.load` / `Isa.store`: rodata read-only, stack, heap, input through the
 -- loader's permission `inOk`), and the syscalls dispatched by their static hash (murmur3-32 of the
@@ -12,7 +12,7 @@ from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Account use Res, ok, err
-from svm.Sbf.Isa use Mem, SysRes, sysOk, sysErr
+from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
 

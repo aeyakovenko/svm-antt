@@ -1,4 +1,4 @@
-# svm.Sbf: a verified compiler from a first-order handler language to sBPF v3
+# svm.sBPF: a verified compiler from a first-order handler language to sBPF v3
 
 Status: M1–M4 done (the compiler is proved correct once, for every well-formed program); M5 (oracle-adapter
 pilot) in progress.
@@ -7,25 +7,25 @@ pilot) in progress.
 
 | module | role |
 |---|---|
-| `src/Sbf/Isa.antt` | M1: the sBPF v3 machine (solana-sbpf 0.23 interpreter): ALU64/ALU32, lddw, loads/stores with region checks, jumps, jmp32, internal call/exit with frames, static syscalls through an abstract host |
-| `src/Sbf/Load.antt` | the loader's input-region table over `svm.Serial.image` (SIMD-0460: account data mapped to data_len, realloc room unmapped) |
-| `src/Sbf/IsaTest.antt` | M1 fixtures: hand-assembled programs run by `refl` |
-| `src/Sbf/Prog.antt` | M2: the source language `Prog` (values `Val`, 32-byte refs `KRef`, statements) and its semantics `exec` / `runP` over `svm.Account.{Ix, Db}` |
-| `src/Sbf/Host.antt` | the syscalls the compiler emits, as an `Isa` host (static-syscall hashes, `sol_get_clock_sysvar`) |
-| `src/Sbf/Compile.antt` | M3: `compile : Prog → List Insn` (prologue that walks the serialized accounts into a table, then one block per construct) |
-| `src/Sbf/Elf.antt` | M3: instruction encoding and the SIMD-0189 ELF file |
-| `src/Sbf/Examples.antt` | example programs (`sinkProg` exercises every construct) |
-| `src/Sbf/Diff.antt` | summaries for differential tests: `runP`, and the machine on the compiled code (`runM`) |
-| `src/Sbf/Hoare.antt` | M4: block-spec calculus over `Isa.run` (sequence, guard, skip, if-then-else, ghost/pure rules, per-instruction steps, region loads/stores) |
-| `src/Sbf/Words.antt` | M4: little-endian word splitting (32-byte values as four u64 words, xor/or zero test, Clock buffer) |
-| `src/Sbf/Layout.antt` | M4: the serialized image and the loader's permission table at every address the code touches |
-| `src/Sbf/Sim.antt` | M4: the simulation relation `Rep` (machine state ↔ Prog state) and its laws |
-| `src/Sbf/Correct.antt` | M4: expressions (`cv-ok`) |
-| `src/Sbf/CorrectP.antt` | M4: statements (`cp-ok`), incl. loops and writes |
-| `src/Sbf/Prologue.antt` | M4: the account walk (`prologue-ok`) and **the theorem** `compile-ok` |
-| `tools/sbf/harness` | LiteSVM 0.18.2 runner: loads an ELF, runs one instruction from a JSON fixture, prints status / error / CU / post accounts |
-| `tools/sbf/emit` | `antt nf` a byte-list definition (e.g. `elf (compile p)`) into a `.so` |
-| `tools/sbf/difftest` | runs each case of `tools/sbf/cases/*.json` on LiteSVM, on `runP`, and on `Isa.run` of the compiled code, and compares |
+| `src/sBPF/Isa.antt` | M1: the sBPF v3 machine (solana-sbpf 0.23 interpreter): ALU64/ALU32, lddw, loads/stores with region checks, jumps, jmp32, internal call/exit with frames, static syscalls through an abstract host |
+| `src/sBPF/Load.antt` | the loader's input-region table over `svm.Serial.image` (SIMD-0460: account data mapped to data_len, realloc room unmapped) |
+| `src/sBPF/IsaTest.antt` | M1 fixtures: hand-assembled programs run by `refl` |
+| `src/sBPF/Prog.antt` | M2: the source language `Prog` (values `Val`, 32-byte refs `KRef`, statements) and its semantics `exec` / `runP` over `svm.Account.{Ix, Db}` |
+| `src/sBPF/Host.antt` | the syscalls the compiler emits, as an `Isa` host (static-syscall hashes, `sol_get_clock_sysvar`) |
+| `src/sBPF/Compile.antt` | M3: `compile : Prog → List Insn` (prologue that walks the serialized accounts into a table, then one block per construct) |
+| `src/sBPF/Elf.antt` | M3: instruction encoding and the SIMD-0189 ELF file |
+| `src/sBPF/Examples.antt` | example programs (`sinkProg` exercises every construct) |
+| `src/sBPF/Diff.antt` | summaries for differential tests: `runP`, and the machine on the compiled code (`runM`) |
+| `src/sBPF/Hoare.antt` | M4: block-spec calculus over `Isa.run` (sequence, guard, skip, if-then-else, ghost/pure rules, per-instruction steps, region loads/stores) |
+| `src/sBPF/Words.antt` | M4: little-endian word splitting (32-byte values as four u64 words, xor/or zero test, Clock buffer) |
+| `src/sBPF/Layout.antt` | M4: the serialized image and the loader's permission table at every address the code touches |
+| `src/sBPF/Sim.antt` | M4: the simulation relation `Rep` (machine state ↔ Prog state) and its laws |
+| `src/sBPF/Correct.antt` | M4: expressions (`cv-ok`) |
+| `src/sBPF/CorrectP.antt` | M4: statements (`cp-ok`), incl. loops and writes |
+| `src/sBPF/Prologue.antt` | M4: the account walk (`prologue-ok`) and **the theorem** `compile-ok` |
+| `tools/sbpf/harness` | LiteSVM 0.18.2 runner: loads an ELF, runs one instruction from a JSON fixture, prints status / error / CU / post accounts |
+| `tools/sbpf/emit` | `antt nf` a byte-list definition (e.g. `elf (compile p)`) into a `.so` |
+| `tools/sbpf/difftest` | runs each case of `tools/sbpf/cases/*.json` on LiteSVM, on `runP`, and on `Isa.run` of the compiled code, and compares |
 
 ## Machine model (M1)
 
@@ -37,7 +37,7 @@ pilot) in progress.
   sign-extended, other ALU32 results zero-extended (v3 has no `explicit_sign_extension_of_results`).
 * Memory: rodata at 0, stack at 2^33 (64 frames of 4096 bytes, no gaps; r10 = 2^33 + 4096 at entry,
   +4096 per call), heap at 3·2^32 (32 KiB), input at 2^34. An access must lie inside a region;
-  input permissions come from `Sbf.Load.inOk`.
+  input permissions come from `sBPF.Load.inOk`.
 * One `run` step = one instruction = one compute unit (syscall CU charges are not modelled; the
   harness reports LiteSVM's CU).
 * Measured cost of running the model by `refl`: about 23 kernel steps per machine step (9000 steps:
@@ -70,7 +70,7 @@ through the table, so duplicates need no special case.
 
 ## Differential testing
 
-`tools/sbf/difftest tools/sbf/cases/sink.json` (23 cases: success paths, every error code, duplicate
+`tools/sbpf/difftest tools/sbpf/cases/sink.json` (23 cases: success paths, every error code, duplicate
 accounts, readonly / foreign writes, computed offsets in and out of bounds, wrapping arithmetic,
 division by zero, lamports, the clock): LiteSVM, `runP` and `Isa.run` agree on every case; the model's
 step count equals LiteSVM's compute units except for syscall charges (the clock costs 140 more).
@@ -78,12 +78,12 @@ step count equals LiteSVM's compute units except for syscall charges (the clock 
 LiteSVM 0.18.2 (Agave 4.3.2) fails to create a VM when `virtual_address_space_adjustments` is active
 ("Invalid memory region at index 4") — for every program, lean-svm's mainnet `oracle_adapter.so`
 included — so the tests run on LiteSVM's mainnet feature set, where loads past data_len read the
-realloc room's zeros. The SIMD-0460 fault rule of `Sbf.Load` is therefore modelled but not exercised by
+realloc room's zeros. The SIMD-0460 fault rule of `sBPF.Load` is therefore modelled but not exercised by
 this harness; compiled code never loads past data_len (it checks first), so the two modes agree on it.
 
 ## M4: the correctness theorem
 
-`svm.Sbf.Prologue.compile-ok` (proved once, by induction on `Prog`, no axioms):
+`svm.sBPF.Prologue.compile-ok` (proved once, by induction on `Prog`, no axioms):
 
 ```
 compile-ok : (X : Ctx) (C : Cfg) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
@@ -117,8 +117,8 @@ and duplicate stubs).
 | part | what is trusted | how it is checked |
 |---|---|---|
 | AnTT kernel | the proof checker | — |
-| `Sbf.Isa` | sBPF v3 semantics (solana-sbpf 0.23 interpreter) | `refl` fixtures; differential tests: the model's run of the compiled code equals LiteSVM on every case (status, error code, post-accounts, and step count = CU) |
-| `Sbf.Load.inOk` | the loader's input-region permissions (SIMD-0460 rule) | modelled from Agave 4.x `serialization.rs`; conservative where Agave merges regions. LiteSVM 0.18.2 cannot run with `virtual_address_space_adjustments` (VM creation fails for every program), so this table is not exercised by the harness; compiled code never relies on a fault (it checks bounds and permissions first) |
+| `sBPF.Isa` | sBPF v3 semantics (solana-sbpf 0.23 interpreter) | `refl` fixtures; differential tests: the model's run of the compiled code equals LiteSVM on every case (status, error code, post-accounts, and step count = CU) |
+| `sBPF.Load.inOk` | the loader's input-region permissions (SIMD-0460 rule) | modelled from Agave 4.x `serialization.rs`; conservative where Agave merges regions. LiteSVM 0.18.2 cannot run with `virtual_address_space_adjustments` (VM creation fails for every program), so this table is not exercised by the harness; compiled code never relies on a fault (it checks bounds and permissions first) |
 | `HostOk` | `sol_get_clock_sysvar` writes the Clock (slot, …, unix_timestamp) at r1 | stated as a hypothesis; discharged for the model host (`stdHost-ok`); differential tests use it |
 | `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
 | `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |

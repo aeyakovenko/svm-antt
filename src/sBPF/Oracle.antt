@@ -6,11 +6,11 @@ from Prim.Native.Nat use ℕ, ◌+◌
 from std.Bool use true
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
-from svm.Sbf.Prog use Prog, Val, KRef, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
-from svm.Sbf.Compile use compile
-from svm.Sbf.Elf use elf
-from svm.Sbf.Examples use seqs, req
-from svm.Sbf.CorrectP use wfP
+from svm.sBPF.Prog use Prog, Val, KRef, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Compile use compile
+from svm.sBPF.Elf use elf
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.CorrectP use wfP
 
 -- error codes (ProgramError builtins n << 32; Percolator PErr 100.., adapter OErr 300..)
 abbrev pub E_KEYS : ℕ
@@ -146,9 +146,9 @@ oracleProg = seqs
   , ite (veq (loc 13) (lit 0)) initAdapter (fail 123) ]
 
 pub oracleProg-wf : wfP oracleProg ≡ true
-unfolding oracleProg initAdapter seqs wfP svm.Sbf.CorrectP.assigns svm.Sbf.Correct.wfV svm.Sbf.Correct.wfK svm.Sbf.Correct.isW svm.Sbf.Compile.cp svm.Sbf.Compile.cv svm.Sbf.Compile.kaddr svm.Sbf.Compile.opc
+unfolding oracleProg initAdapter seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 oracleProg-wf = refl
 
 pub oracleElf : List ℕ
-unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv svm.Sbf.Compile.kaddr svm.Sbf.Compile.opc elf svm.Sbf.Elf.text svm.Sbf.Elf.enc oracleProg initAdapter seqs
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc oracleProg initAdapter seqs
 oracleElf = elf (compile oracleProg)

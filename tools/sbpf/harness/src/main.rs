@@ -1,7 +1,7 @@
-//! sbf-harness: load an SBF ELF into LiteSVM, run one instruction described by a JSON fixture,
+//! sbpf-harness: load an sBPF ELF into LiteSVM, run one instruction described by a JSON fixture,
 //! and print the outcome (status, error, compute units, post accounts) as JSON.
 //!
-//! usage: sbf-harness FIXTURE.json [PROGRAM.so]
+//! usage: sbpf-harness FIXTURE.json [PROGRAM.so]
 //!
 //! Fixture keys: `program` (path, relative to the fixture), `features` ("mainnet" | "simd0460"),
 //! `clock` {slot, unix_timestamp}, `accounts` [{name, owner, lamports, data (hex), executable,
@@ -97,21 +97,31 @@ fn main() {
     };
     let elf = std::fs::read(&so_path).unwrap_or_else(|e| panic!("{}: {e}", so_path.display()));
 
-    let mut svm = LiteSVM::new();
     // "mainnet": LiteSVM's mainnet set; "vasa": + virtual_address_space_adjustments (SIMD-0460);
-    // "simd0460": + account_data_direct_mapping too; "all": every feature
-    match fx["features"].as_str() {
+    // "simd0460": + account_data_direct_mapping too; "all": every feature.
+    // The feature set must be chosen BEFORE the builtins: `with_builtins` builds the program-runtime
+    // environments (VM config) from the feature set current at that point.
+    let fs = match fx["features"].as_str() {
         Some("vasa") | Some("simd0460") => {
             let mut fs = LiteSVM::mainnet_feature_set();
             fs.activate(&agave_feature_set::virtual_address_space_adjustments::id(), 0);
             if fx["features"].as_str() == Some("simd0460") {
                 fs.activate(&agave_feature_set::account_data_direct_mapping::id(), 0);
             }
-            svm = svm.with_feature_set(fs);
+            fs
         }
-        Some("all") => svm = svm.with_feature_set(agave_feature_set::FeatureSet::all_enabled()),
-        _ => {}
-    }
+        Some("all") => agave_feature_set::FeatureSet::all_enabled(),
+        _ => LiteSVM::mainnet_feature_set(),
+    };
+    let mut svm = LiteSVM::default()
+        .with_feature_set(fs)
+        .with_builtins()
+        .with_lamports(1_000_000_000_000_000)
+        .with_sysvars()
+        .with_feature_accounts()
+        .with_default_programs()
+        .with_sigverify(true)
+        .with_blockhash_check(true);
     if let Some(limit) = fx["cu_limit"].as_u64() {
         let mut cb = solana_compute_budget::compute_budget::ComputeBudget::new_with_defaults(false);
         cb.compute_unit_limit = limit;

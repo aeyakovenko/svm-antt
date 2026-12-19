@@ -8,7 +8,7 @@
 -- byte list (the serialized parameters, `svm.Serial.image`); which ranges of it may be loaded or
 -- stored is a separate predicate `inOk` given with the program (`Cfg`), so the loader's region table
 -- (incl. the mainnet SIMD-0460 rule: account data is mapped only up to data_len, loads past it
--- fault) is stated once in `Sbf.Load` and not inside the machine. Syscalls are an abstract host
+-- fault) is stated once in `sBPF.Load` and not inside the machine. Syscalls are an abstract host
 -- function of the registers and memory.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, bit_and, bit_or, bit_xor
 from native.Bool use leb, ltb, eqb

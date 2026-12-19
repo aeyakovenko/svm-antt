@@ -20,7 +20,7 @@ from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd
 from svm.Account use Account, Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind
-from svm.Sbf.Isa use U64, wadd, wsub, wmul
+from svm.sBPF.Isa use U64, wadd, wsub, wmul
 
 -- ProgramError codes (`solana-program-error`, builtin n = n << 32)
 abbrev pub E_IXDATA : ℕ

@@ -1,4 +1,4 @@
--- Summaries for differential testing (tools/sbf/difftest): the Prog semantics, and the machine
+-- Summaries for differential testing (tools/sbpf/difftest): the Prog semantics, and the machine
 -- running the compiled program from the serialized input, each as a list of numbers.
 from Prim.Native.Nat use ℕ, suc, zero
 from native.Bool use eqb
@@ -7,11 +7,11 @@ from std.Bool use Bool, cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Account use Account, Db, Ix, Res, ok, err
 from svm.Serial use image, readAcc, slotAddr, firstIdx
-from svm.Sbf.Isa use St, Stat, running, halted, faulted, run, start
-from svm.Sbf.Load use inOk
-from svm.Sbf.Host use stdHost
-from svm.Sbf.Prog use Prog, Env, runP
-from svm.Sbf.Compile use compile
+from svm.sBPF.Isa use St, Stat, running, halted, faulted, run, start
+from svm.sBPF.Load use inOk
+from svm.sBPF.Host use stdHost
+from svm.sBPF.Prog use Prog, Env, runP
+from svm.sBPF.Compile use compile
 
 unfoldable pub flatAcc : Account → List ℕ
 flatAcc a = a.lamports ∷ (length a.bytes ∷ a.bytes)
@@ -49,4 +49,4 @@ stepsM p ix db ts n = go n (start (image ix db))
   where
     go : ℕ → St → ℕ
     go zero s = 0
-    go (suc k) s = cond (isRun s.stat) (suc (go k (svm.Sbf.Isa.step (record { code = compile p; ro = []; inOk = inOk ix db ix.prog; host = stdHost ix.slot ts }) s))) 0
+    go (suc k) s = cond (isRun s.stat) (suc (go k (svm.sBPF.Isa.step (record { code = compile p; ro = []; inOk = inOk ix db ix.prog; host = stdHost ix.slot ts }) s))) 0

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """difftest CASES.json [CASE ...]: run each case three ways and compare.
-  1. LiteSVM (tools/sbf/harness) on the ELF that the AnTT compiler emits;
-  2. the Prog semantics `runP` (svm.Sbf.Prog), evaluated by `antt nf`;
-  3. the sBPF model `Isa.run` on the compiled code from the serialized input (svm.Sbf.Diff.runM).
+  1. LiteSVM (tools/sbpf/harness) on the ELF that the AnTT compiler emits;
+  2. the Prog semantics `runP` (svm.sBPF.Prog), evaluated by `antt nf`;
+  3. the sBPF model `Isa.run` on the compiled code from the serialized input (svm.sBPF.Diff.runM).
 A case file: {"module": AnTT module, "program": Prog name, "elf": ELF name, "features": ...,
 "fuel": n, "cases": [{"name", "accounts", "metas"?, "data", "clock"?}]} (accounts as the harness
 takes them). Env: ANTT (checker), HARNESS (built harness binary), SVM_ANTT (repo root), OUT (work dir)."""
@@ -11,8 +11,8 @@ import json, os, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.environ.get("SVM_ANTT", os.path.dirname(os.path.dirname(HERE)))
 ANTT = os.environ.get("ANTT", "antt")
-HARNESS = os.environ.get("HARNESS", "sbf-harness")
-OUT = os.environ.get("OUT", os.path.join(ROOT, "target", "sbf"))
+HARNESS = os.environ.get("HARNESS", "sbpf-harness")
+OUT = os.environ.get("OUT", os.path.join(ROOT, "target", "sbpf"))
 STD = os.environ.get("ANTT_LIB")  # the folder holding antt's lib/ (std) and lib/native
 
 BUILTIN = {"InvalidArgument": 2, "InvalidInstructionData": 3, "InvalidAccountData": 4, "AccountDataTooSmall": 5,
@@ -106,8 +106,8 @@ from native.Bool use eqb
 from std.Bool use cond, true, false
 from std.List use List, [], ◌∷◌
 from svm.Account use Ix, Db, empty
-from svm.Sbf.Diff use sumP, sumM, runM, stepsM
-from svm.Sbf.Prog use runP
+from svm.sBPF.Diff use sumP, sumM, runM, stepsM
+from svm.sBPF.Prog use runP
 from {spec['module']} use {spec['program']}
 
 abbrev ix0 : Ix
