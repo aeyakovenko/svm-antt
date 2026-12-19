@@ -417,10 +417,13 @@ Pieces:
 
 The extra premises are client / runtime facts: the transaction holds the CPI's accounts, the instruction grants its privileges, Core is not re-entered, depth < 5, and the accounts are short enough for the CPI's charges (CPI_COST = 10,000). `deposit-reachS` discharges them all for the funded Deposit at top level, and the bytes halt with r0 = 0 and exactly the CPI-moved state.
 
+Withdraw (op 2), strict: `WdStrict.withdraw-runCode-S` (seeds, frame and PDA tie: see the bridges section below).
+
+Status, ops 1-5 (Deposit, Withdraw, Close, Request, Cancel: every LP-fund op, the exit included): with ≥ 30,100 CU the shipped bytes HALT with exactly what `perc.Global.world` runs for the module, or its error, with no fault disjunct (`deposit-bytes-world`, `withdraw-bytes-world`, `ins345-bytes-world`). The CU model counts syscall and CPI charges only.
+
 Open:
-- Withdraw strict: seeds (forward decode of the signer slices, signPdas under S tied to P.pdaOf);
-- InitPool (two-db Rep);
-- the per-instruction CU meter (TCB).
+- the per-instruction CU meter (TCB, RUNTIME.md D15): 1 CU per executed sBPF instruction, a static worst-case count per op, a bound for the callees' charges;
+- InitPool (two-db Rep).
 
 ## Shipped bytes = the world's run (bridges)
 
