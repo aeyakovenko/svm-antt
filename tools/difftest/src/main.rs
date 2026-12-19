@@ -222,7 +222,10 @@ impl Script {
     fn lds(mut self, i: u8, off: u32, n: u8, sc: u8) -> Self { self.0.extend([10, i]); self.0.extend(off.to_le_bytes()); self.0.extend([n, sc]); self }
     fn sts(mut self, i: u8, off: u32, n: u8, sc: u8) -> Self { self.0.extend([11, i]); self.0.extend(off.to_le_bytes()); self.0.extend([n, sc]); self }
     /// syscall `id`; `ptrs` bit k marks argument k+1 as a scratch offset
-    fn sys(mut self, id: u8, ptrs: u8, args: [u64; 5]) -> Self { self.0.extend([12, id, ptrs]); for a in args { self.0.extend(a.to_le_bytes()); } self }
+    fn sys(self, id: u8, ptrs: u8, args: [u64; 5]) -> Self { self.sysg(id, ptrs, 0, args) }
+    /// `aptrs` bit k marks argument k+1 as an account-data pointer, encoded (index << 32) | offset
+    fn sysg(mut self, id: u8, ptrs: u8, aptrs: u8, args: [u64; 5]) -> Self { self.0.extend([12, id, ptrs, aptrs]); for a in args { self.0.extend(a.to_le_bytes()); } self }
+    fn aptr(mut self, sc: u8, i: u8, off: u32) -> Self { self.0.extend([15, sc, i]); self.0.extend(off.to_le_bytes()); self }
     fn ptr(mut self, s1: u8, s2: u8) -> Self { self.0.extend([13, s1, s2]); self }
     fn sets(mut self, sc: u8, b: &[u8]) -> Self { self.0.extend([14, sc, b.len() as u8]); self.0.extend_from_slice(b); self }
     /// a VmSlice {ptr, len} at scratch `at`, pointing at scratch `to`
@@ -539,6 +542,21 @@ fn cpi_vectors(lpb: u64) -> Vec<Vector> {
     v.push(x("cpi-callee-writes-caller-sees", vec![own(c, sol, 8), own(d, sol, 8)], vec![],
         Script::default().cpi(0, &[(0, 0), (1, 2)], &Script::default().store(1, 0, 8, 0x0102030405060708).0, &[]).setlam(1, sol - 3).setlam(2, sol + 3),
         vec![pupm.clone(), w(c, false), w(d, false)], vec![c, d]));
+    // return data across a CPI: reset at the callee's start, the caller sees what the callee left
+    let get = |s: Script| s.sys(7, 5, [64, 50, 128, 0, 0]).sts(1, 0, 8, 248).sts(1, 8, 8, 64).sts(1, 16, 32, 128);
+    v.push(x("cpi-return-callee-sets", vec![own(c, sol, 64)], vec![],
+        get(Script::default().cpi(0, &[(0, 0)], &Script::default().sets(0, &[1, 2, 3]).sys(6, 1, [0, 3, 0, 0, 0]).0, &[])),
+        vec![pupm.clone(), w(c, false)], vec![c]));
+    v.push(x("cpi-return-reset-by-callee", vec![own(c, sol, 64)], vec![],
+        get(Script::default().sets(0, &[9, 9]).sys(6, 1, [0, 2, 0, 0, 0]).cpi(0, &[(0, 0)], &Script::default().0, &[])),
+        vec![pupm.clone(), w(c, false)], vec![c]));
+    v.push(x("cpi-return-reset-by-system", vec![acc(ak, 10 * sol, SYSTEM, vec![]), own(c, sol, 64)], vec![kp(11)],
+        Script::default().sets(0, &[9, 9]).sys(6, 1, [0, 2, 0, 0, 0]).cpi(0, &[(1, 3), (2, 2)], &transfer(1), &[])
+          .sys(7, 5, [64, 50, 128, 0, 0]).sts(2, 0, 8, 248).sts(2, 8, 32, 128),
+        vec![sysm.clone(), w(ak, true), w(c, false)], vec![c]));
+    v.push(x("cpi-return-nested", vec![own(c, sol, 64)], vec![],
+        get(Script::default().cpi(0, &[(0, 0)], &Script::default().cpi(0, &[(0, 0)], &Script::default().sets(0, &[4, 5]).sys(6, 1, [0, 2, 0, 0, 0]).0, &[]).0, &[])),
+        vec![pupm.clone(), w(c, false)], vec![c]));
     v.push(x("cpi-pending-owner-then-callee", vec![acc(c, sol, PUPPET, vec![0; 8])], vec![],
         Script::default().owner(1, other).cpi(0, &[(0, 0), (1, 2)], &Script::default().0, &[]),
         vec![pupm.clone(), w(c, false)], vec![c]));
@@ -593,6 +611,34 @@ fn syscall_vectors() -> Vec<Vector> {
     let find_derivs: Vec<_> = (bump..=255u8).map(|b| one(b)).collect();
     v.push(x("sc-find-pda", out_hi(with_bump(0).sys(10, 29, [0, 1, 96, 128, 160])), find_derivs, vec![]));
     v.push(x("sc-log64", out(Script::default().sys(11, 0, [1, 2, 3, 4, 5])), vec![], vec![]));
+    // ---- syscalls on account data (SIMD-0460 rules apply to the whole translated range)
+    let d = Address::new_from_array([0x44; 32]);
+    let other = Address::new_from_array([0x66; 32]);
+    let y = |name: &str, s: Script, dacc: Acc, dmeta: AccountMeta, hashes: Vec<Vec<u8>>| Vector {
+        name: name.into(), accounts: vec![acc(c, sol, PUPPET, vec![0; 300]), dacc], signers: vec![],
+        ixs: vec![puppet_ix(s, vec![w(c, false), dmeta])], report: vec![c, d], pdas: vec![], hashes,
+    };
+    let a1 = |off: u64| (1u64 << 32) | off; // account index 1 (d)
+    let src8 = Script::default().sets(0, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    let dd = |len: usize| acc(d, sol, PUPPET, vec![0xab; len]);
+    v.push(y("sca-memcpy-into-owned", src8.clone().sysg(2, 2, 1, [a1(4), 0, 8, 0, 0]), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memcpy-into-readonly", src8.clone().sysg(2, 2, 1, [a1(4), 0, 8, 0, 0]), dd(16), r(d, false), vec![]));
+    v.push(y("sca-memcpy-into-foreign", src8.clone().sysg(2, 2, 1, [a1(4), 0, 8, 0, 0]), acc(d, sol, other, vec![0; 16]), w(d, false), vec![]));
+    v.push(y("sca-memcpy-past-len-owned", src8.clone().sysg(2, 2, 1, [a1(12), 0, 8, 0, 0]), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memcpy-past-len-owned-setlen", src8.clone().sysg(2, 2, 1, [a1(12), 0, 8, 0, 0]).setlen(1, 20), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memcpy-from-owned", out(Script::default().sysg(2, 1, 2, [0, a1(2), 8, 0, 0])), dd(16), r(d, false), vec![]));
+    v.push(y("sca-memcpy-from-past-len-readonly", out(Script::default().sysg(2, 1, 2, [0, a1(12), 8, 0, 0])), dd(16), r(d, false), vec![]));
+    v.push(y("sca-memcpy-from-past-len-writable", out(Script::default().sysg(2, 1, 2, [0, a1(12), 8, 0, 0])), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memcpy-within-account-overlap", Script::default().sysg(2, 0, 3, [a1(2), a1(0), 8, 0, 0]), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memmove-within-account", Script::default().sysg(3, 0, 3, [a1(2), a1(0), 8, 0, 0]), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memset-account", Script::default().sysg(4, 0, 1, [a1(3), 7, 5, 0, 0]), dd(16), w(d, false), vec![]));
+    v.push(y("sca-memset-account-readonly", Script::default().sysg(4, 0, 1, [a1(3), 7, 5, 0, 0]), dd(16), r(d, false), vec![]));
+    v.push(y("sca-memcmp-account", out(Script::default().sets(0, &[0xab, 0xab, 0x01]).sysg(5, 10, 1, [a1(0), 0, 3, 40, 0])), dd(16), r(d, false), vec![]));
+    v.push(y("sca-set-return-from-account", out(Script::default().sysg(6, 0, 1, [a1(1), 6, 0, 0, 0]).sys(7, 5, [64, 50, 128, 0, 0])), dd(16), r(d, false), vec![]));
+    v.push(y("sca-get-return-into-account", Script::default().sets(0, &[5, 6, 7]).sys(6, 1, [0, 3, 0, 0, 0]).sysg(7, 4, 1, [a1(2), 3, 128, 0, 0]), dd(16), w(d, false), vec![]));
+    v.push(y("sca-sha256-account-slice", out_hi(Script::default().aptr(0, 1, 4).sets(8, &6u64.to_le_bytes()).sys(8, 5, [0, 1, 128, 0, 0])), dd(16), r(d, false), vec![vec![0xab; 6]]));
+    v.push(y("sca-sha256-slice-past-len", out_hi(Script::default().aptr(0, 1, 12).sets(8, &6u64.to_le_bytes()).sys(8, 5, [0, 1, 128, 0, 0])), dd(16), r(d, false), vec![]));
+    v.push(y("sca-clock-into-account", Script::default().sysg(1, 0, 1, [a1(0), 0, 0, 0, 0]), dd(48), w(d, false), vec![]));
     v
 }
 
@@ -714,7 +760,7 @@ fn main() {
     let mut src = String::new();
     src.push_str("-- GENERATED by tools/difftest (cargo run --release): the difftest vectors as model inputs.\n");
     src.push_str("from Prim.Native.Nat use ℕ, suc, zero, ◌%◌\nfrom native.Bool use eqb\nfrom std.Bool use cond, true, false, ◌||◌\nfrom std.List use List, [], ◌∷◌\n");
-    src.push_str("from svm.Account use Db, Ix, Res, err, upd, empty\nfrom svm.Runtime.Tx use run\nfrom difftest.Report use report\n\n");
+    src.push_str("from svm.Account use Db, Ix, Res, ok, err, bind, upd, empty\nfrom svm.Runtime.Tx use run\nfrom difftest.Report use report\n\n");
     writeln!(src, "abbrev LPB : ℕ\nLPB = {}\n", live.lamports_per_byte).unwrap();
     writeln!(src, "abbrev PUPPET : ℕ\nPUPPET = {}\n", key_num(&PUPPET)).unwrap();
     writeln!(src, "abbrev TOKEN : ℕ\nTOKEN = {}\n", key_num(&Address::from_str(TOKEN).unwrap())).unwrap();
@@ -747,11 +793,13 @@ fn main() {
     let i64u = |x: i64| (x as u64).to_string();
     writeln!(src, "abbrev CLOCK : List ℕ\nCLOCK = [ {}, {}, {}, {}, {} ]\n", clock.slot, i64u(clock.epoch_start_timestamp), clock.epoch, clock.leader_schedule_epoch, i64u(clock.unix_timestamp)).unwrap();
     src.push_str("-- the programs of the vectors: System, the two puppets, the SPL Token transfers; `f` bounds the CPI depth\n");
-    src.push_str("runAt : List ℕ → ℕ → List ℕ → Ix → Db → Res Db\nrunAt tx zero stack ix db = err 0\n");
-    src.push_str("runAt tx (suc f) stack ix db = cond (eqb ix.prog 0) (svm.Runtime.System.run ix db)\n");
+    src.push_str("-- an instruction's result: the accounts and the return data it leaves (program id, bytes)\n");
+    src.push_str("abbrev noRet : Res Db → Res (Db × ℕ × List ℕ)\nnoRet r = bind r (λ d. ok (d, 0, []))\n\n");
+    src.push_str("runAt : List ℕ → ℕ → List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)\nrunAt tx zero stack ix db = err 0\n");
+    src.push_str("runAt tx (suc f) stack ix db = cond (eqb ix.prog 0) (noRet (svm.Runtime.System.run ix db))\n");
     src.push_str("  (cond (eqb ix.prog PUPPET || eqb ix.prog PUPPET2) (difftest.Puppet.runP SHA CLOCK (runAt tx f) tx stack ix db)\n");
-    src.push_str("  (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db)))\n\n");
-    src.push_str("handler : List ℕ → Ix → Db → Res Db\nhandler tx ix db = runAt tx 8 (ix.prog ∷ []) ix db\n\n");
+    src.push_str("  (noRet (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db))))\n\n");
+    src.push_str("handler : List ℕ → Ix → Db → Res Db\nhandler tx ix db = bind (runAt tx 8 (ix.prog ∷ []) ix db) (λ r. ok r.0)\n\n");
     for (i, v) in vs.iter().enumerate() {
         model_vector(i, v, &payer, &mut src);
     }

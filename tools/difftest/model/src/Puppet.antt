@@ -9,7 +9,7 @@
 -- (`update_callee_account`: lamports, data length, owner), push (reentrancy, balance, depth),
 -- the callee, and the copy-back of every account the callee got writable into the caller's header
 -- (`update_caller_account`).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use leb, ltb, eqb
 from native.List use length, take, drop, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, not
@@ -31,33 +31,51 @@ pub record PS : Type 0 where
   pub scr : List ℕ
   pub hs : HS
 
--- the scratch buffer as syscall memory (addresses are scratch offsets: the buffer is 8-aligned)
+-- syscall memory: the scratch buffer at addresses below 2^32 (scratch offsets; the buffer is
+-- 8-aligned) and instruction account j's data at (j + 4) * 2^32 + offset (at or above MM_INPUT, as
+-- on mainnet), with the SIMD-0460 rules of `svm.Runtime.Mem` for the WHOLE range a syscall
+-- translates (vm.rs maps a syscall's AccessViolation like a direct access)
 abbrev pub putL : List ℕ → ℕ → List ℕ → List ℕ
 putL m a bs = take a m ++ (bs ++ drop (a + length bs) m)
 
-abbrev pub scrI : MemI (List ℕ)
-scrI = record { rdM = λ m a n. cond (leb (a + n) 256) (ok (take n (drop a m))) (err PFC)
-              ; wrM = λ m a bs. cond (leb (a + length bs) 256) (ok (putL m a bs)) (err PFC) }
+unfoldable pub rdP : Ix → (ℕ → ℕ) → PS → ℕ → ℕ → Res (List ℕ)
+rdP ix n0 s a n = cond (ltb a 4294967296)
+  (cond (leb (a + n) 256) (ok (take n (drop a s.scr))) (err PFC))
+  (cond (leb 17179869184 a)
+    (let k = key ix (a / 4294967296 - 4) in let o = a % 4294967296 in
+     bind (load ix.prog (mem k ix.writable) (n0 k) (s.live k) o n) (λ v. ok (take n (drop o (s.live k).bytes))))
+    (err PFC))
 
--- syscall `id` on the scratch buffer
-unfoldable pub sys : Sha → ℕ → HS → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → SR (List ℕ)
-sys S id hs m a b c e f =
-  cond (eqb id 1) (clockSys scrI hs m a)
-  (cond (eqb id 2) (memcpy scrI true hs m a b c)
-  (cond (eqb id 3) (memcpy scrI false hs m a b c)
-  (cond (eqb id 4) (memset scrI hs m a b c)
-  (cond (eqb id 5) (memcmp scrI hs m a b c e)
-  (cond (eqb id 6) (setReturn scrI hs m a b)
-  (cond (eqb id 7) (getReturn scrI hs m a b c)
-  (cond (eqb id 8) (sha256 scrI S hs m a b c)
-  (cond (eqb id 9) (createPA scrI S hs m a b c e)
-  (cond (eqb id 10) (findPA scrI S hs m a b c e f)
+unfoldable pub wrP : Ix → (ℕ → ℕ) → PS → ℕ → List ℕ → Res PS
+wrP ix n0 s a bs = cond (ltb a 4294967296)
+  (cond (leb (a + length bs) 256) (ok (record s { scr = putL s.scr a bs })) (err PFC))
+  (cond (leb 17179869184 a)
+    (let k = key ix (a / 4294967296 - 4) in
+     bind (storeAt ix n0 s.live k (a % 4294967296) (length bs) (rd (length bs) bs 0)) (λ l. ok (record s { live = l })))
+    (err PFC))
+
+abbrev pub memP : Ix → (ℕ → ℕ) → MemI PS
+memP ix n0 = record { rdM = rdP ix n0; wrM = wrP ix n0 }
+
+-- syscall `id`
+unfoldable pub sys : Sha → MemI PS → ℕ → HS → PS → ℕ → ℕ → ℕ → ℕ → ℕ → SR PS
+sys S I id hs m a b c e f =
+  cond (eqb id 1) (clockSys I hs m a)
+  (cond (eqb id 2) (memcpy I true hs m a b c)
+  (cond (eqb id 3) (memcpy I false hs m a b c)
+  (cond (eqb id 4) (memset I hs m a b c)
+  (cond (eqb id 5) (memcmp I hs m a b c e)
+  (cond (eqb id 6) (setReturn I hs m a b)
+  (cond (eqb id 7) (getReturn I hs m a b c)
+  (cond (eqb id 8) (sha256 I S hs m a b c)
+  (cond (eqb id 9) (createPA I S hs m a b c e)
+  (cond (eqb id 10) (findPA I S hs m a b c e f)
   (cond (eqb id 11) (log64 hs m a b c e f)
   (serr INVALID_ARGUMENT)))))))))))
 
--- the scratch byte offset of an argument (pointer args are scratch offsets in the model)
-abbrev pub argv : List ℕ → ℕ → ℕ
-argv d pos = rd 8 d pos
+-- an argument: raw, a scratch offset (bit k of f), or an account-data address (bit k of g)
+abbrev pub argv : List ℕ → ℕ → ℕ → ℕ → ℕ
+argv d pos g k = cond (eqb (g / (2 ^ k) % 2) 1) ((rd 8 d pos / 4294967296 + 4) * 4294967296 + rd 8 d pos % 4294967296) (rd 8 d pos)
 
 abbrev pub setH : (ℕ → Out) → ℕ → Out → ℕ → Out
 setH h k o j = cond (eqb j k) o (h j)
@@ -130,7 +148,7 @@ syncOut n0 ws db h (k ∷ ks) = cond (mem k ws)
   (syncOut n0 ws db h ks)
 
 -- one CPI from the instruction `ix` (stack `stack`, transaction accounts `tx`)
-unfoldable pub cpi : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
+unfoldable pub cpi : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
 cpi S call tx stack ix n0 s cid ms dat seeds =
   let cix : Ix = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
   let ks = uniq [] (keysOf ms) in
@@ -138,12 +156,12 @@ cpi S call tx stack ix n0 s cid ms dat seeds =
   bind (translate n0 s.hdr ks) (λ y.
   bind (syncIn ix.prog ix.writable s.hdr ks s.live) (λ db1.
   bind (push stack cid (eqb (lsum db1 [] ks) (lsum s.live [] ks))) (λ z.
-  bind (call (cid ∷ stack) cix db1) (λ db2.
-  bind (syncOut n0 (wKeys ms) db2 s.hdr ks) (λ h2.
-  ok (record s { live = db2; hdr = h2 })))))))
+  bind (call (cid ∷ stack) cix db1) (λ r2.
+  bind (syncOut n0 (wKeys ms) r2.0 s.hdr ks) (λ h2.
+  ok (record s { live = r2.0; hdr = h2; hs = record s.hs { retProg = r2.1; ret = r2.2 } })))))))
 
 -- ---- the script interpreter (fuel: one op per step)
-unfoldable pub exec : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
+unfoldable pub exec : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
 exec S call tx stack zero ix n0 d pos s = ok s
 exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
   (let op = rd 1 d pos in let k = key ix (rd 1 d (pos + 1)) in let o = s.hdr k in
@@ -164,18 +182,21 @@ exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
        (λ bs. exec S call tx stack f ix n0 d (pos + 8) (record s { scr = putL s.scr (rd 1 d (pos + 7)) bs })))
    (cond (eqb op 11) (bind (storeBytes (take (rd 1 d (pos + 6)) (drop (rd 1 d (pos + 7)) s.scr)) ix n0 s.live k (rd 4 d (pos + 2)))
        (λ l. exec S call tx stack f ix n0 d (pos + 8) (record s { live = l })))
-   (cond (eqb op 12) (elim (sys S (rd 1 d (pos + 1)) s.hs s.scr (argv d (pos + 3)) (argv d (pos + 11)) (argv d (pos + 19)) (argv d (pos + 27)) (argv d (pos + 35)))
-       [ sok r m h ↦ exec S call tx stack f ix n0 d (pos + 43) (record s { scr = putL m 248 (le 8 r); hs = h })
+   (cond (eqb op 12) (let g = rd 1 d (pos + 3) in
+       elim (sys S (memP ix n0) (rd 1 d (pos + 1)) s.hs s (argv d (pos + 4) g 0) (argv d (pos + 12) g 1) (argv d (pos + 20) g 2) (argv d (pos + 28) g 3) (argv d (pos + 36) g 4))
+       [ sok r m h ↦ exec S call tx stack f ix n0 d (pos + 44) (record m { scr = putL m.scr 248 (le 8 r); hs = h })
        | serr e ↦ err e ])
    (cond (eqb op 13) (exec S call tx stack f ix n0 d (pos + 3) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (le 8 (rd 1 d (pos + 2))) }))
    (cond (eqb op 14) (exec S call tx stack f ix n0 d (pos + 3 + rd 1 d (pos + 2)) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (take (rd 1 d (pos + 2)) (drop (pos + 3) d)) }))
-   (err INVALID_ARGUMENT)))))))))))))
+   (cond (eqb op 15) (exec S call tx stack f ix n0 d (pos + 7) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (le 8 ((rd 1 d (pos + 2) + 4) * 4294967296 + rd 4 d (pos + 3))) }))
+   (err INVALID_ARGUMENT))))))))))))))
 
--- the puppet as an instruction handler at stack `stack`
-unfoldable pub runP : Sha → List ℕ → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → Ix → Db → Res Db
+-- the puppet as an instruction handler at stack `stack`: the accounts and the return data it leaves
+-- (reset to (its id, []) when it starts)
+unfoldable pub runP : Sha → List ℕ → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)
 runP S clock call tx stack ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
   bind (exec S call tx stack (length ix.ixd) ix n0 ix.ixd 0
          (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
                  ; scr = replicate 256 0
                  ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
-    (λ s. postIx ix n0 s.hdr s.live)
+    (λ s. bind (postIx ix n0 s.hdr s.live) (λ db'. ok (db', s.hs.retProg, s.hs.ret)))

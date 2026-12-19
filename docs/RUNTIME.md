@@ -115,9 +115,10 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
   other than Clock and Rent; System instructions other than CreateAccount, Assign, Transfer and
   Allocate (`System.UNMODELED`).
 * Wiring `Runtime.Sys` into the sBPF machine waits on the host interface (D14). Return data
-  across a CPI is not tested: it is reset at every instruction start and the caller sees what
-  the callee subtree set last. `sol_invoke_signed_c`'s decoding of `SolInstruction`, metas and
-  seeds from memory is not modeled; the difftest puppet builds these structures itself.
+  across a CPI is modeled only in the difftest model: reset at every instruction start, and the
+  caller sees what the callee subtree set last (tested). `sol_invoke_signed_c`'s decoding of
+  `SolInstruction`, metas and seeds from memory is not modeled; the difftest puppet builds
+  these structures itself.
 
 ## Differential testing (tools/difftest) — tested, not proved
 
@@ -128,14 +129,15 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **131 vectors. 126 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
+Latest run: **153 vectors. 148 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
 
 | group | vectors | covers |
 |---|---|---|
 | System | 26 | signatures, rent, insufficient funds, data on `from`, foreign-owned `from`, read-only, self-transfer, short data, too few accounts, create (in use, unsigned, too big, below rent), assign, allocate, multi-instruction atomicity |
 | deserialization and SIMD-0460 | 42 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space, wholly past it into the serialized metadata, which does not fault); loads (in, past for read-only, foreign, writable, empty, past the reserved space); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
-| CPI | 20 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI |
+| CPI | 24 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI; return data across a CPI (callee sets → caller gets; reset by an sBPF callee and by System; nested) |
 | syscalls (`Runtime.Sys` via the puppet's scratch buffer) | 27 | `sol_get_clock_sysvar` (bytes, misaligned pointer); memcpy (copy, overlap → fault, adjacent ok); memmove overlapping; memset (byte of c); memcmp (<, >, =, misaligned result); return data (set+get, short buffer, zero length, unset, > 1024, overwrite); sha256 (two slices, no slices, too many, misaligned vals); create_program_address (ok, curve point → 1, 17 seeds, 33-byte seed); try_find_program_address (bump search); log_64. CU consumption is not compared |
+| syscalls on account data | 18 | memcpy into owned / read-only / foreign data, past data_len (grow; with and without setting the length), from data, from past data_len (read-only → AccountDataTooSmall, writable → InvalidRealloc), overlapping inside one account; memmove inside an account; memset (owned, read-only); memcmp against data; return data from and into data; sha256 of a data slice and past data_len; a Clock pointer into the input region (SIMD-0459). This confirms that vm.rs maps a syscall's AccessViolation like a direct access |
 | SPL Token | 16 | Transfer and TransferChecked: ok, all, insufficient, wrong owner, unsigned, self, mint mismatch, frozen, uninitialized, read-only source, short data, too few accounts, decimals, wrong mint |
 
 Bugs found by the harness and fixed: System's "too few accounts" is `MissingAccount`

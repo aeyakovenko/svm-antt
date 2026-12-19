@@ -17,15 +17,17 @@
 //!   A 256-byte, 8-aligned stack scratch buffer serves the syscall ops:
 //!   0x0A LDS     i:u8 off:u32 n:u8 s:u8   scratch[s..s+n] := data(i)[off..off+n] (byte loads)
 //!   0x0B STS     i:u8 off:u32 n:u8 s:u8   data(i)[off..off+n] := scratch[s..s+n] (byte stores)
-//!   0x0C SYS     id:u8 f:u8 a1..a5:u64    syscall `id` with args a1..a5, arg k a scratch pointer
-//!                                          (scratch + ak) when bit k-1 of f is set; r0 is
-//!                                          written to scratch[248..256]
+//!   0x0C SYS     id:u8 f:u8 g:u8 a1..a5:u64  syscall `id` with args a1..a5; arg k is a scratch
+//!                                          pointer (scratch + ak) when bit k-1 of f is set, an
+//!                                          account-data pointer (data(ak >> 32) + (ak & 0xffffffff))
+//!                                          when bit k-1 of g is set; r0 is written to scratch[248..256]
 //!                                          ids: 1 clock, 2 memcpy, 3 memmove, 4 memset, 5 memcmp,
 //!                                          6 set_return_data, 7 get_return_data, 8 sha256,
 //!                                          9 create_program_address, 10 try_find_program_address,
 //!                                          11 log_64
 //!   0x0D PTR     s1:u8 s2:u8              scratch[s1..s1+8] := le(scratch + s2)
 //!   0x0E SETS    s:u8 n:u8 b*n            scratch[s..s+n] := b
+//!   0x0F APTR    s:u8 i:u8 off:u32        scratch[s..s+8] := le(data(i) + off)
 #![no_std]
 
 const MAX_ACCTS: usize = 32;
@@ -173,13 +175,15 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
                 d = d.add(7);
             }
             12 => {
-                let id = *d; let f = *d.add(1);
+                let id = *d; let f = *d.add(1); let g = *d.add(2);
                 let mut a = [0u64; 5];
                 for k in 0..5 {
-                    let v = rd_u64(d.add(2 + 8 * k));
-                    a[k] = if f & (1 << k) != 0 { (sp as u64) + v } else { v };
+                    let v = rd_u64(d.add(3 + 8 * k));
+                    a[k] = if f & (1 << k) != 0 { (sp as u64) + v }
+                        else if g & (1 << k) != 0 { (accs[(v >> 32) as usize].data() as u64) + (v & 0xffff_ffff) }
+                        else { v };
                 }
-                d = d.add(42);
+                d = d.add(43);
                 let r = match id {
                     1 => sol_get_clock_sysvar(a[0], a[1], a[2], a[3], a[4]),
                     2 => sol_memcpy_(a[0], a[1], a[2], a[3], a[4]),
@@ -197,6 +201,8 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
                 core::ptr::write_unaligned(sp.add(248) as *mut u64, r);
             }
             13 => { let s1 = *d as usize; let s2 = *d.add(1) as usize; core::ptr::write_unaligned(sp.add(s1) as *mut u64, (sp as u64) + s2 as u64); d = d.add(2); }
+            15 => { let s = *d as usize; let a = accs[*d.add(1) as usize]; let off = rd_u32(d.add(2)) as u64;
+                core::ptr::write_unaligned(sp.add(s) as *mut u64, (a.data() as u64) + off); d = d.add(6); }
             14 => { let s = *d as usize; let k = *d.add(1) as usize; for j in 0..k { *sp.add(s + j) = *d.add(2 + j); } d = d.add(2 + k); }
             _ => { return 2u64 << 32; } // InvalidArgument
         }
