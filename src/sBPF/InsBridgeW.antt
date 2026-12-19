@@ -101,3 +101,103 @@ wd-p2 e db L n10 l9 l168 lr z5 T kt =
       (λ q. ap resDb (svm.sBPF.MulDiv.ex-seq e _ (R 29) (db, L4) (db, L4)
           (svm.sBPF.MulDiv.ex-ite e _ _ skip db L4 false (unfold ev in rw q refl) ∙ unfold exec in refl))
         ∙ tl L4 (unfold setL in refl) (unfold setL in refl) (unfold setL in rw q z5))
+
+-- ---- PART 3a (statements 35..37): the clock, the deposit cooldown
+abbrev pub Wc : Ix → Db → List (Bool × ℕ)
+Wc ix db = let cd = fld 8 db (key ix 0) 8 in let lds = fld 8 db (key ix 1) 80 in
+  [ (eqb cd 0 || ltb (lds + cd) svm.sBPF.InsSpec.U64, svm.sBPF.InsSpec.arithmeticOverflow)
+  , (eqb cd 0 || leb (lds + cd) ix.slot, svm.sBPF.InsSpec.cooldownActive) ]
+
+pub ne0f : (x : ℕ) → ltb 0 x ≡ false → eqb x 0 ≡ true
+ne0f x h = (eqb-eq-true_iff x 0).1 (omega ((ltb-eq-false_iff 0 x).0 h))
+
+pub ne0t : (x : ℕ) → ltb 0 x ≡ true → eqb x 0 ≡ false
+ne0t x h = (eqb-eq-false_iff x 0).1 (λ z. absurd (omega ((ltb-eq-true_iff 0 x).0 h, z)))
+
+pub wd-cool : (e : Env) (db : Db) (M : Loc) → 10 ≤ nAccs e.ix → 168 ≤ length (db (key e.ix 0)).bytes → length (db (key e.ix 1)).bytes ≡ 136 → (T : Res Db)
+  → ((M' : Loc) → M' 1 ≡ M 1 → M' 4 ≡ M 4 → M' 5 ≡ M 5 → M' 6 ≡ M 6 → M' 7 ≡ M 7 → M' 2 ≡ e.ix.slot
+       → resDb (exec e (svm.sBPF.Examples.seqs (drop 38 svm.sBPF.InsFull.withdrawL)) (db, M')) ≡ T)
+  → resDb (exec e (svm.sBPF.Examples.seqs (drop 35 svm.sBPF.InsFull.withdrawL)) (db, M)) ≡ gK (Wc e.ix db) T
+unfolding svm.sBPF.Examples.seqs gK binop svm.sBPF.InsBridgeD.seqsR
+wd-cool e db M n10 l168 lr T kt =
+  let ix = e.ix in let p = key ix 0 in let r = key ix 1 in
+  let R = λ (k : ℕ). svm.sBPF.Examples.seqs (drop k svm.sBPF.InsFull.withdrawL) in
+  let cd = fld 8 db p 8 in let lds = fld 8 db r 80 in
+  let M3 = setL (setL M 2 ix.slot) 3 e.ts in let M8 = setL M3 8 cd in
+  let k8 = kt M8 (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) in
+  let Cp : List Prog = [ set 19 (dat 1 8 (lit 80)), svm.sBPF.Examples.req (svm.sBPF.Ins.noCarry (loc 19) (loc 8)) svm.sBPF.Ins.E_OVERFLOW
+    , svm.sBPF.Examples.req (svm.sBPF.Ins.vle (bin svm.sBPF.Prog.oadd (loc 19) (loc 8)) (loc 2)) 505 ] in
+  ap resDb (svm.sBPF.MulDiv.ex-seq e (svm.sBPF.Prog.clock 2 3) _ (db, M) (db, M3) (unfold exec in refl)
+    ∙ svm.sBPF.InsBridge.ex-set1 e db M3 8 _ cd _ (svm.sBPF.InsBridge.ev-dat e db M3 0 8 8 (omega n10) (omega l168))
+    ∙ svm.sBPF.InsBridgeD.ex-seq-ite e _ (svm.sBPF.Examples.seqs Cp) skip (R 38) db M8 (ltb 0 cd) (svm.sBPF.InsBridge.ev-ne0 e db M8 (loc 8) cd (unfold ev setL in refl)))
+  ∙ svm.sBPF.InsBridge.resDb-cond (ltb 0 cd) _ _
+  ∙ svm.sBPF.Tail.by-cases (ltb 0 cd)
+      (λ q. let M19 = setL M8 19 lds in
+        svm.sBPF.MulDiv.cond-t (ltb 0 cd) _ _ q
+        ∙ ap resDb (svm.sBPF.InsBridgeD.ex-seqs e Cp (R 38) (db, M8)
+          ∙ svm.sBPF.InsBridge.ex-set1 e db M8 19 _ lds _ (svm.sBPF.InsBridge.ev-dat e db M8 1 8 80 (omega n10) (rw lr omega)))
+        ∙ svm.sBPF.InsBridge.ex-reqc e _ _ _ db M19 (ltb (lds + cd) 18446744073709551616) (cond (leb (lds + cd) ix.slot) T (err 505))
+            (svm.sBPF.InsBridge.ev-nocarry-loc e db M19 19 8 (unfold setL in svm.Account.fld-lt 8 db r 80) (unfold setL in svm.Account.fld-lt 8 db p 8) ∙ unfold setL in refl) (λ hc.
+          svm.sBPF.InsBridge.ex-reqc e _ _ _ db M19 (leb (lds + cd) ix.slot) T
+            (svm.sBPF.InsBridge.ev-le2 e db M19 _ _ (lds + cd) ix.slot (svm.sBPF.InsBridge.ev-bin e db M19 svm.sBPF.Prog.oadd _ _ (M19 19) (M19 8) (unfold ev in refl) (unfold ev in refl)
+               ∙ unfold binop svm.sBPF.Isa.wadd setL in ap ok (omega ((ltb-eq-true_iff _ _).0 hc))) (unfold ev setL in refl)) (λ hs.
+            unfold exec in kt M19 (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl)))
+        ∙ rw (ne0t cd q) refl)
+      (λ q. svm.sBPF.MulDiv.cond-f (ltb 0 cd) _ _ q ∙ unfold exec in k8 ∙ rw (ne0f cd q) refl)
+
+-- ---- PART 3b (statements 38..39): the withdraw delay's queued request and its cap share
+abbrev pub Wd : Ix → Db → List (Bool × ℕ)
+Wd ix db = let r = key ix 1 in let delay = fld 8 db (key ix 0) 152 in let burn = svm.Bytes.rd 8 ix.ixd 1 in
+  let pend = fld 8 db r 88 in
+  [ (eqb delay 0 || ltb 0 pend, svm.sBPF.InsSpec.withdrawNotRequested), (eqb delay 0 || leb burn pend, svm.sBPF.InsSpec.withdrawExceedsRequest)
+  , (eqb delay 0 || leb (fld 8 db r 96) ix.slot, svm.sBPF.InsSpec.withdrawTimerActive)
+  , (eqb delay 0 || svm.sBPF.InsSpec.mulDivOk burn (fld 8 db r 120) pend, svm.sBPF.InsSpec.arithmeticOverflow) ]
+
+pub wd-delay : (e : Env) (db : Db) (M : Loc) → 10 ≤ nAccs e.ix → 168 ≤ length (db (key e.ix 0)).bytes → length (db (key e.ix 1)).bytes ≡ 136
+  → M 4 ≡ svm.Bytes.rd 8 e.ix.ixd 1 → M 2 ≡ e.ix.slot → (T : Res Db)
+  → ((M' : Loc) → M' 1 ≡ M 1 → M' 4 ≡ M 4 → M' 5 ≡ M 5 → M' 6 ≡ M 6 → M' 7 ≡ M 7 → M' 2 ≡ M 2 → M' 9 ≡ fld 8 db (key e.ix 0) 152
+       → M' 10 ≡ svm.sBPF.InsSpec.wCapLimit e.ix db
+       → resDb (exec e (svm.sBPF.Examples.seqs (drop 40 svm.sBPF.InsFull.withdrawL)) (db, M')) ≡ T)
+  → resDb (exec e (svm.sBPF.Examples.seqs (drop 38 svm.sBPF.InsFull.withdrawL)) (db, M)) ≡ gK (Wd e.ix db) T
+unfolding svm.sBPF.Examples.seqs gK binop svm.sBPF.InsBridgeD.seqsR svm.sBPF.InsSpec.wCapLimit svm.sBPF.InsSpec.qOf svm.sBPF.InsSpec.mulDivOk
+wd-delay e db M n10 l168 lr m4 m2 T kt =
+  let ix = e.ix in let p = key ix 0 in let r = key ix 1 in
+  let R = λ (k : ℕ). svm.sBPF.Examples.seqs (drop k svm.sBPF.InsFull.withdrawL) in
+  let burn = svm.Bytes.rd 8 ix.ixd 1 in let delay = fld 8 db p 152 in
+  let pend = fld 8 db r 88 in let unl = fld 8 db r 96 in let cap = fld 8 db r 120 in
+  let M9 = setL M 9 delay in
+  let Dp : List Prog = [ set 18 (dat 1 8 (lit 88)), svm.sBPF.Examples.req (svm.sBPF.Ins.vne (loc 18) (lit 0)) 511, svm.sBPF.Examples.req (svm.sBPF.Ins.vle (loc 4) (loc 18)) 512
+    , svm.sBPF.Examples.req (svm.sBPF.Ins.vle (dat 1 8 (lit 96)) (loc 2)) 513, set 19 (dat 1 8 (lit 120)), svm.sBPF.Opt.MulDivF.mulDivF 4 19 18 10 svm.sBPF.Ins.E_OVERFLOW ] in
+  ap resDb (svm.sBPF.InsBridge.ex-set1 e db M 9 _ delay _ (svm.sBPF.InsBridge.ev-dat e db M 0 8 152 (omega n10) (omega l168))
+    ∙ svm.sBPF.InsBridgeD.ex-seq-ite e _ (svm.sBPF.Examples.seqs Dp) (set 10 (lit 18446744073709551615)) (R 40) db M9 (ltb 0 delay)
+        (svm.sBPF.InsBridge.ev-ne0 e db M9 (loc 9) delay (unfold ev setL in refl)))
+  ∙ svm.sBPF.InsBridge.resDb-cond (ltb 0 delay) _ _
+  ∙ svm.sBPF.Tail.by-cases (ltb 0 delay)
+      (λ q. let M18 = setL M9 18 pend in let M19 = setL M18 19 cap in
+        let md = svm.sBPF.Opt.MulDivF.mulDivF-ok e db M19 4 19 18 10 svm.sBPF.Ins.E_OVERFLOW omega omega omega omega
+          (unfold setL in rw m4 (svm.Bytes.rd-lt 8 ix.ixd 1)) (unfold setL in svm.Account.fld-lt 8 db r 120) (unfold setL in svm.Account.fld-lt 8 db r 88) in
+        let L' = md.0 in
+        let fr : (j : ℕ) → j < 20 → (j ≡ 10 → ⊥) → L' j ≡ M19 j = md.3 in
+        let X4 = cond (svm.sBPF.InsSpec.mulDivOk burn cap pend) T (err svm.sBPF.Ins.E_OVERFLOW) in
+        svm.sBPF.MulDiv.cond-t (ltb 0 delay) _ _ q
+        ∙ ap resDb (svm.sBPF.InsBridgeD.ex-seqs e Dp (R 40) (db, M9)
+          ∙ svm.sBPF.InsBridge.ex-set1 e db M9 18 _ pend _ (svm.sBPF.InsBridge.ev-dat e db M9 1 8 88 (omega n10) (rw lr omega)))
+        ∙ svm.sBPF.InsBridge.ex-reqc e _ _ _ db M18 (ltb 0 pend) (cond (leb burn pend) (cond (leb unl ix.slot) X4 (err 513)) (err 512))
+            (svm.sBPF.InsBridge.ev-ne0 e db M18 (loc 18) pend (unfold ev setL in refl)) (λ h1.
+          svm.sBPF.InsBridge.ex-reqc e _ _ _ db M18 (leb burn pend) (cond (leb unl ix.slot) X4 (err 513))
+            (svm.sBPF.InsBridge.ev-le2 e db M18 _ _ burn pend (unfold ev setL in ap ok m4) (unfold ev setL in refl)) (λ h2.
+          svm.sBPF.InsBridge.ex-reqc e _ _ _ db M18 (leb unl ix.slot) X4
+            (svm.sBPF.InsBridge.ev-le2 e db M18 _ _ unl ix.slot (svm.sBPF.InsBridge.ev-dat e db M18 1 8 96 (omega n10) (rw lr omega)) (unfold ev setL in ap ok m2)) (λ h3.
+          ap resDb (svm.sBPF.InsBridge.ex-set1 e db M18 19 _ cap _ (svm.sBPF.InsBridge.ev-dat e db M18 1 8 120 (omega n10) (rw lr omega)))
+          ∙ svm.sBPF.InsBridge.ex-seq-cond e _ _ (db, M19) (db, L') (svm.sBPF.InsSpec.mulDivOk burn cap pend) svm.sBPF.Ins.E_OVERFLOW T
+              (md.1 ∙ unfold setL in rw m4 refl) (λ hm.
+            kt L' (fr 1 omega (λ z. absurd omega) ∙ unfold setL in refl) (fr 4 omega (λ z. absurd omega) ∙ unfold setL in refl)
+              (fr 5 omega (λ z. absurd omega) ∙ unfold setL in refl) (fr 6 omega (λ z. absurd omega) ∙ unfold setL in refl)
+              (fr 7 omega (λ z. absurd omega) ∙ unfold setL in refl) (fr 2 omega (λ z. absurd omega) ∙ unfold setL in refl)
+              (fr 9 omega (λ z. absurd omega) ∙ unfold setL in refl) (md.2 ∙ unfold setL in rw (m4, q) refl)))))
+        ∙ rw (ne0t delay q) refl)
+      (λ q. svm.sBPF.MulDiv.cond-f (ltb 0 delay) _ _ q
+        ∙ ap resDb (svm.sBPF.InsBridge.ex-set1 e db M9 10 _ 18446744073709551615 (R 40) (unfold ev in refl))
+        ∙ kt (setL M9 10 18446744073709551615) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl)
+            (unfold setL in refl) (unfold setL in refl) (unfold setL in rw q refl)
+        ∙ rw (ne0f delay q) refl)
