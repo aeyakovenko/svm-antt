@@ -858,3 +858,45 @@ wkey-tail X C db L i o A q wx co sm il ol wa h =
        (λ t z. z.0)
        (spec-hyp C (q0 + 1 + 4) CP _ _ R' F (λ f.
           cpy-ok X C db L i o A (q0 + 1 + 4) R' wx co sm f.0 ol f.1 f.2 wa (in-eq C _ (q0 + 1 + 4) CP (in-r C (q0 + 1) g1 CP h1) omega)))))))
+
+pub exec-wkey : (X : Ctx) (db : Db) (L : Loc) (i o : ℕ) (r : svm.Sbf.Prog.KRef) (x : ℕ) → svm.Sbf.Prog.kref (envOf X) db r ≡ ok x
+  → exec (envOf X) (wkey i o r) (db, L) ≡ WD X db L i 32 o x
+unfolding exec
+exec-wkey X db L i o r x h = rw h refl
+
+pub exec-wkey-err : (X : Ctx) (db : Db) (L : Loc) (i o : ℕ) (r : svm.Sbf.Prog.KRef) (c : ℕ) → svm.Sbf.Prog.kref (envOf X) db r ≡ err c
+  → exec (envOf X) (wkey i o r) (db, L) ≡ err c
+unfolding exec
+exec-wkey-err X db L i o r c h = rw h refl
+
+pub wf-wkey : (i o : ℕ) (r : svm.Sbf.Prog.KRef) → wfP (wkey i o r) ≡ true → (i < 64) × (o + 120 < 32768) × (wfK r ≡ true)
+unfolding wfP
+wf-wkey i o r h = grind_qf (h, lt-of {a = i} {b = 64}, lt-of {a = o + 120} {b = 32768})
+
+pub cp-wkey : (X : Ctx) (C : Cfg) (i o : ℕ) (r : svm.Sbf.Prog.KRef) (q : ℕ) → WfX X → CfgOk X C → wfP (wkey i o r) ≡ true → In C q (cp (wkey i o r))
+  → (db : Db) (L : Loc) → Spec C q (cp (wkey i o r)) (Rep X db L) (PostS X (wkey i o r) db L) (FailS X (wkey i o r) db L)
+unfolding cp setR
+cp-wkey X C i o r q wx co wf h db L =
+  let ws = wf-wkey i o r wf in
+  let KA : List Insn = svm.Sbf.Compile.kaddr r in
+  let M : List Insn = [ alu64 amov 5 (reg 2) ] in
+  let Tl : List Insn = wkT i o in
+  let r1 : List Insn = M ++ Tl in
+  let hM = in-r C q KA r1 h in
+  let FA : ℕ → Type 0 = λ A. (svm.Sbf.Prog.kref (envOf X) db r ≡ ok (rd 32 (image X.ix db) A)) × WordsOk X A × svm.Sbf.Sim.Same X.db0 db in
+  spec-seq C q KA r1 _ (λ t. Rep X db L t × Tmp T0 0 t.mem.stack × KAt X db r (t.regs 2)) _ _
+    (spec-mono C q KA (λ s. Rep X db L s × Tmp T0 0 s.mem.stack) _ _ _ _ _ (λ s z. (z, λ t c. absurd omega)) (λ t z. z)
+      (λ t z. (z.0, exec-wkey-err X db L i o r (t.regs 0) z.1))
+      (svm.Sbf.Correct.kaddr-ok X C db L (λ s. Tmp T0 0 s.mem.stack) r q wx co ws.2 (svm.Sbf.Correct.stab-tmp T0 0) (in-l C q KA r1 h)))
+  (spec-seq C (q + length KA) M Tl _ (λ t. (A : ℕ) × ((Rep X db L t × (t.regs 5 ≡ MMI + A)) × FA A)) _ _
+    (spec-alu C (q + length KA) amov 5 (reg 2) _ _ _ (in-l C (q + length KA) M Tl hM) (λ s z.
+       let ka = z.2 in
+       (z.0.0, s.regs 2, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in ap some (native.Nat.mod-eq_of_lt (rw ka.1 (omega ka.3.2))),
+        (ka.0, ((rep-reg X db L s (suc s.pc) 5 (s.regs 2) (λ c. absurd omega) z.0, ka.1), (ka.2, ka.3, z.0.5))))))
+    (spec-mono C (q + length KA + 1) Tl _ _ _ _ _ _ (λ s z. (z.0, z.1)) (λ t z. z) (λ t z. z)
+      (spec-exT ℕ C (q + length KA + 1) Tl (λ A s. (Rep X db L s × (s.regs 5 ≡ MMI + A)) × FA A) _ _ (λ A.
+        spec-mono C _ Tl _ _ _ _ _ _ (λ s z. z)
+          (λ t z. (z.0.0, exec-wkey X db L i o r _ z.1.0 ∙ z.0.1, z.0.2))
+          (λ t z. (z.0.0, exec-wkey X db L i o r _ z.1.0 ∙ z.0.1))
+          (spec-hyp C _ Tl _ _ _ (FA A) (λ fa.
+             wkey-tail X C db L i o A (q + length KA + 1) wx co fa.2 ws.0 ws.1 fa.1 (in-eq C _ _ Tl (in-r C (q + length KA) M Tl hM) omega)))))))
