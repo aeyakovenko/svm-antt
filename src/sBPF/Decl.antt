@@ -927,6 +927,8 @@ unfoldable mutual
     cond (eqb a i && eqb o' o && eqb 32 w && ltb (svm.sBPF.ProgSpec.kL e s.0 r).1 (256 ^ 32)) (svm.sBPF.ProgSpec.kL e s.0 r).1
       (cond (tS N (prog (svm.sBPF.Prog.wkey a o' r)) i o w) (svm.Account.fld w (semS F e (prog (svm.sBPF.Prog.wkey a o' r)) s).1.0 (svm.Account.key e.ix i) o)
         (svm.Account.fld w s.0 (svm.Account.key e.ix i) o))
+  rdS N F e (zero a n t) s i o w = cond (eqb a i && leb (o + w) (8 * n) && ltb 0 w) 0
+    (cond (tS N (zero a n t) i o w) (svm.Account.fld w (semS F e (zero a n t) s).1.0 (svm.Account.key e.ix i) o) (svm.Account.fld w s.0 (svm.Account.key e.ix i) o))
   rdS N F e (when v p q) s i o w = cond (bval e s.0 s.1 v) (rdB N (learnC (evN F e s.0 s.1 v).1 v) e p s i o w) (rdB N (evN F e s.0 s.1 v).1 e q s i o w)
   rdS N F e st s i o w = cond (tS N st i o w) (svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o) (svm.Account.fld w s.0 (svm.Account.key e.ix i) o)
 
@@ -1013,6 +1015,26 @@ pub rd-gen : (F : Fs) (e : Env) (st : S) (s : PS) (N i o w : ℕ) → Dist e N
     ≡ svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o
 rd-gen F e st s N i o w D P = svm.sBPF.StepB.bcase (tS N st i o w) (λ t. rw t refl) (λ t. rw t (rd-miss F e st s N i o w D t P))
 
+-- a passing zeroing fit; a zeroed prefix reads 0
+pub zero-fits : (F : Fs) (bn : ℕ → Bool) (e : Env) (i n t : ℕ) (s : PS) → wS bn (zero i n t) ≡ true → BndL bn s.1 → Holds F e s.0
+  → allOk (semS F e (zero i n t) s).0 ≡ true → 8 * n ≤ native.List.length (s.0 (svm.Account.key e.ix i)).bytes
+unfolding wS
+zero-fits F bn e i n t s w BL h pa =
+  let n1 : 1 ≤ n = (leb-eq-true_iff 1 n).0 (svm.sBPF.Correct.and-l w) in
+  let nl : n < 4096 = (ltb-eq-true_iff n 4096).0 (svm.sBPF.Correct.and-r {a = leb 1 n} w) in
+  let r = svm.sBPF.ProgSpecN.spec-run e (elabS (zero i n t)) s (semS F e (zero i n t) s) (dS-ok F bn e (zero i n t) s w BL h).0.0 pa in
+  let K = svm.Account.key e.ix i in
+  let g = svm.sBPF.ProgSpec.gthen-ok ((ltb i (svm.Account.nAccs e.ix), svm.sBPF.Prog.E_KEYS) ∷ (svm.sBPF.Prog.canChange e s.0 i K, svm.sBPF.Prog.E_IMMUTABLE)
+      ∷ (leb (8 * n) (native.List.length (s.0 K).bytes), svm.sBPF.Prog.E_SMALL) ∷ [])
+    (ok (svm.Account.setData s.0 K (zpre (8 * n) (s.0 K).bytes), setL s.1 t n)) _ (sym (zero-run e i n t s n1 nl) ∙ r) in
+  (leb-eq-true_iff _ _).0 (unfold allOk in grind_qf g.0)
+
+pub fld-zp : (d : Db) (k m o w : ℕ) → o + w ≤ m → m ≤ native.List.length (d k).bytes → svm.Account.fld w (svm.Account.setData d k (zpre m (d k).bytes)) k o ≡ 0
+unfolding svm.Account.fld svm.Account.setData svm.Account.upd zpre
+fld-zp d k m o w l lm =
+  let lr = native.List.length-replicate {A = ℕ} m 0 in
+  rw (svm.Account.eqb-refl k) (svm.Bytes.rd-app-l w (native.List.replicate m 0) (native.List.drop m (d k).bytes) o (omega (l, lr)) ∙ svm.Bytes.rd-zeros w m o)
+
 -- THE READ-OFF THEOREM: once a CPI-free block's declared tests pass (keys of distinct indices below N distinct), the field
 -- (i, o, w) of its declared accounts is rdB
 mutual
@@ -1043,6 +1065,12 @@ mutual
         rw c (sym (ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) P
           ∙ (unfold svm.Contract.apply svm.Contract.apply1 svm.sBPF.ProgSpec.exE in rw (← ew, ea, eo) (fld-wr 32 s.0 (svm.Account.key e.ix i) o x omega (rw (ea, eo) at fi) xb)))))
       (λ c. rw c (rd-gen F e (prog (svm.sBPF.Prog.wkey a o' r)) s N i o w D P))
+  rdS-ok N F bn e (zero a n t) s i o w wf BL h nc D pa =
+    let P = eS-ok F bn e (zero a n t) s wf BL h nc pa in
+    svm.sBPF.StepB.bcase (eqb a i && leb (o + w) (8 * n) && ltb 0 w)
+      (λ c. let ea : a ≡ i = (eqb-eq-true_iff _ _).0 (grind_qf c) in let lo : o + w ≤ 8 * n = (leb-eq-true_iff _ _).0 (grind_qf c) in
+        rw c (sym (rw (← ea) (fld-zp s.0 (svm.Account.key e.ix a) (8 * n) o w lo (zero-fits F bn e a n t s wf BL h pa)))))
+      (λ c. rw c (rd-gen F e (zero a n t) s N i o w D P))
   rdS-ok N F bn e (when v p q) s i o w wf BL h nc D pa =
     let x = evN F e s.0 s.1 v in let bv = bval e s.0 s.1 v in
     let wp : wB bn p ≡ true = svm.sBPF.Correct.and-l wf in let wq : wB bn q ≡ true = svm.sBPF.Correct.and-r {a = wB bn p} wf in
