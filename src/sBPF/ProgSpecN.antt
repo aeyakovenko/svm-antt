@@ -404,6 +404,22 @@ unfolding svm.Contract.apply
 nw-db e p s t h r = ap (λ z. z.0) (sym (svm.sBPF.ProgSpec.ex-ok e p s t r).1) ∙ svm.sBPF.ProgSpec.db-ex e p s (nw-cpi p h) ∙ ap (λ es. svm.Contract.apply es s.0) (exE-nil e p s h)
 
 -- ---- THE NORMALISED EXTRACTION
+-- kernel summaries: the marks j < N (svm.sBPF.ProcC.mark j (T j)) are read as Sp j instead of unrolled
+pub record KS : Type 0 where
+  pub N : ℕ
+  pub T : ℕ → Prog
+  pub Sp : ℕ → PS → Lg PS
+
+abbrev pub K0 : KS
+K0 = record { N = 0; T = λ j. svm.sBPF.Prog.skip; Sp = λ j s. ([], s) }
+
+-- a summary is right: kernel j runs as its tests, then its state
+abbrev pub KOk : Env → KS → Type 0
+KOk e K = (j : ℕ) → j < K.N → (s : PS) → exec e (K.T j) s ≡ gthen (K.Sp j s).0 (ok (K.Sp j s).1)
+
+pub k0-ok : (e : Env) → KOk e K0
+k0-ok e j l s = absurd (omega l)
+
 abbrev pub Ln : Type 0
 Ln = List (Bool × ℕ) × PS × Fs
 
@@ -419,26 +435,29 @@ iteN x b X Y fp fq nwr ncp s = elim fq
 abbrev pub lpN : (PS → Ln) → PS → Lg PS
 lpN f t = ((f t).0, (f t).1)
 
-unfoldable pub exN : Fs → Env → Prog → PS → Ln
-exN F e svm.sBPF.Prog.skip s = ([], s, F)
-exN F e (svm.sBPF.Prog.seq p q) s = ((exN F e p s).0 ++ (exN (exN F e p s).2 e q (exN F e p s).1).0, (exN (exN F e p s).2 e q (exN F e p s).1).1, (exN (exN F e p s).2 e q (exN F e p s).1).2)
-exN F e (svm.sBPF.Prog.set n v) s = ((evN F e s.0 s.1 v).0, (s.0, setL s.1 n (evL e s.0 s.1 v).1), (evN F e s.0 s.1 v).1)
-exN F e (svm.sBPF.Prog.ite v p q) s = iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) e p s) (exN (evN F e s.0 s.1 v).1 e q s)
-  (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s
-exN F e (svm.sBPF.Prog.fail c) s = ((false, c) ∷ [], s, F)
-exN F e (svm.sBPF.Prog.wfld i w o v) s =
+unfoldable pub exN : Fs → KS → Env → Prog → PS → Ln
+exN F K e svm.sBPF.Prog.skip s = ([], s, F)
+exN F K e (svm.sBPF.Prog.seq p q) s = ((exN F K e p s).0 ++ (exN (exN F K e p s).2 K e q (exN F K e p s).1).0, (exN (exN F K e p s).2 K e q (exN F K e p s).1).1, (exN (exN F K e p s).2 K e q (exN F K e p s).1).2)
+exN F K e (svm.sBPF.Prog.set n v) s = ((evN F e s.0 s.1 v).0, (s.0, setL s.1 n (evL e s.0 s.1 v).1), (evN F e s.0 s.1 v).1)
+exN F K e (svm.sBPF.Prog.ite v p q) s = elim (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q))
+  [ some j ↦ cond (ltb j K.N) ((K.Sp j s).0, (K.Sp j s).1, keepF (K.T j) F) (iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s) (exN (evN F e s.0 s.1 v).1 K e q s)
+  (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s)
+  | none ↦ iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s) (exN (evN F e s.0 s.1 v).1 K e q s)
+  (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s ]
+exN F K e (svm.sBPF.Prog.fail c) s = ((false, c) ∷ [], s, F)
+exN F K e (svm.sBPF.Prog.wfld i w o v) s =
   ((evN F e s.0 s.1 o).0 ++ ((evN (evN F e s.0 s.1 o).1 e s.0 s.1 v).0 ++ (wdataN (evN (evN F e s.0 s.1 o).1 e s.0 s.1 v).1 e s.0 i w (litOf o) (evL e s.0 s.1 o).1).0),
    ((svm.sBPF.ProgSpec.wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).1, s.1),
    (wdataN (evN (evN F e s.0 s.1 o).1 e s.0 s.1 v).1 e s.0 i w (litOf o) (evL e s.0 s.1 o).1).1)
-exN F e (svm.sBPF.Prog.wkey i o r) s = ((kN F e s.0 r).0 ++ (wdataN (kN F e s.0 r).1 e s.0 i 32 (some o) o).0,
+exN F K e (svm.sBPF.Prog.wkey i o r) s = ((kN F e s.0 r).0 ++ (wdataN (kN F e s.0 r).1 e s.0 i 32 (some o) o).0,
   ((svm.sBPF.ProgSpec.wdataL e s.0 i 32 o (kL e s.0 r).1).1, s.1), (wdataN (kN F e s.0 r).1 e s.0 i 32 (some o) o).1)
-exN F e (svm.sBPF.Prog.wlam i v) s = ((evN F e s.0 s.1 v).0 ++ (accN (evN F e s.0 s.1 v).1 e.ix i).0,
+exN F K e (svm.sBPF.Prog.wlam i v) s = ((evN F e s.0 s.1 v).0 ++ (accN (evN F e s.0 s.1 v).1 e.ix i).0,
   (upd s.0 (key e.ix i) (record (s.0 (key e.ix i)) { lamports = (evL e s.0 s.1 v).1 }), s.1), (accN (evN F e s.0 s.1 v).1 e.ix i).1)
-exN F e (svm.sBPF.Prog.loop n k b) s = ((svm.sBPF.ProgSpec.iterLg (lpN (λ t. exN (reset F) e b t)) n k n (s.0, setL s.1 k 0)).0,
-  (svm.sBPF.ProgSpec.iterLg (lpN (λ t. exN (reset F) e b t)) n k n (s.0, setL s.1 k 0)).1, keepF b F)
-exN F e (svm.sBPF.Prog.clock a b) s = ([], (s.0, setL (setL s.1 a e.ix.slot) b e.ts), F)
-exN F e (svm.sBPF.Prog.log5 a b c d f) s = ([], s, F)
-exN F e (svm.sBPF.Prog.invoke pid ms ds sd) s = ((svm.sBPF.ProgSpec.ex e (svm.sBPF.Prog.invoke pid ms ds sd) s).0, (svm.sBPF.ProgSpec.ex e (svm.sBPF.Prog.invoke pid ms ds sd) s).1, reset F)
+exN F K e (svm.sBPF.Prog.loop n k b) s = ((svm.sBPF.ProgSpec.iterLg (lpN (λ t. exN (reset F) K e b t)) n k n (s.0, setL s.1 k 0)).0,
+  (svm.sBPF.ProgSpec.iterLg (lpN (λ t. exN (reset F) K e b t)) n k n (s.0, setL s.1 k 0)).1, keepF b F)
+exN F K e (svm.sBPF.Prog.clock a b) s = ([], (s.0, setL (setL s.1 a e.ix.slot) b e.ts), F)
+exN F K e (svm.sBPF.Prog.log5 a b c d f) s = ([], s, F)
+exN F K e (svm.sBPF.Prog.invoke pid ms ds sd) s = ((svm.sBPF.ProgSpec.ex e (svm.sBPF.Prog.invoke pid ms ds sd) s).0, (svm.sBPF.ProgSpec.ex e (svm.sBPF.Prog.invoke pid ms ds sd) s).1, reset F)
 
 -- ---- THE THEOREM: a run is its normalised tests, then its state (and the facts hold after)
 abbrev pub SpecN : Env → Prog → PS → Ln → Type 0
@@ -497,16 +516,16 @@ fork-holds e p q s G X Y b nwr ncp h ip iq pa cp cq = svm.sBPF.StepB.bcase ncp
   (λ c. rw c (holds-reset G e s.0 _ h))
 
 -- ---- a branch
-pub iteN-ok : (F : Fs) (e : Env) (v : Val) (p q : Prog) (s : PS) → Holds F e s.0
-  → (Holds (learnC (evN F e s.0 s.1 v).1 v) e s.0 → SpecN e p s (exN (learnC (evN F e s.0 s.1 v).1 v) e p s))
-  → (Holds (evN F e s.0 s.1 v).1 e s.0 → SpecN e q s (exN (evN F e s.0 s.1 v).1 e q s))
+pub iteN-ok : (F : Fs) (K : KS) (e : Env) (v : Val) (p q : Prog) (s : PS) → Holds F e s.0
+  → (Holds (learnC (evN F e s.0 s.1 v).1 v) e s.0 → SpecN e p s (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s))
+  → (Holds (evN F e s.0 s.1 v).1 e s.0 → SpecN e q s (exN (evN F e s.0 s.1 v).1 K e q s))
   → (fp fq : Option ℕ) → svm.sBPF.ProgSpec.failOf p ≡ fp → svm.sBPF.ProgSpec.failOf q ≡ fq
-  → SpecN e (svm.sBPF.Prog.ite v p q) s (iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) e p s) (exN (evN F e s.0 s.1 v).1 e q s)
+  → SpecN e (svm.sBPF.Prog.ite v p q) s (iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s) (exN (evN F e s.0 s.1 v).1 K e q s)
       fp fq (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s)
 unfolding exec svm.Account.allOk
-iteN-ok F e v p q s h ip iq fp (some c) ep eq =
+iteN-ok F K e v p q s h ip iq fp (some c) ep eq =
   let x = evN F e s.0 s.1 v in let xv = (evL e s.0 s.1 v).1 in let b = bval e s.0 s.1 v in
-  let X = exN (learnC x.1 v) e p s in
+  let X = exN (learnC x.1 v) K e p s in
   let bq : not (eqb xv 0) ≡ b = sym (bv e s.0 s.1 v).0 in
   let qf : q ≡ svm.sBPF.Prog.fail c = svm.sBPF.ProgSpec.failOf-some q c eq in
   (seqG x.0 ((b, c) ∷ X.0) _ xv _ X.1 (valN F e s.0 s.1 v h) (λ pa.
@@ -515,9 +534,9 @@ iteN-ok F e v p q s h ip iq fp (some c) ep eq =
        ∙ svm.sBPF.ProgSpec.gg ((b, c) ∷ []) X.0 X.1),
    λ pa. let px = allOk-l x.0 _ pa in let pr : allOk ((b, c) ∷ X.0) ≡ true = allOk-r x.0 _ pa in
      (ip (learn-ok _ e s.0 s.1 v (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h px) (svm.sBPF.Correct.and-l pr))).1 (svm.sBPF.CorrectS.and-r2 pr))
-iteN-ok F e v p q s h ip iq (some c) none ep eq =
+iteN-ok F K e v p q s h ip iq (some c) none ep eq =
   let x = evN F e s.0 s.1 v in let xv = (evL e s.0 s.1 v).1 in let b = bval e s.0 s.1 v in
-  let Y = exN x.1 e q s in
+  let Y = exN x.1 K e q s in
   let bq : eqb xv 0 ≡ not b = sym (not-not (eqb xv 0)) ∙ ap not (sym (bv e s.0 s.1 v).0) in
   let pf : p ≡ svm.sBPF.Prog.fail c = svm.sBPF.ProgSpec.failOf-some p c ep in
   (seqG x.0 ((not b, c) ∷ Y.0) _ xv _ Y.1 (valN F e s.0 s.1 v h) (λ pa.
@@ -526,9 +545,9 @@ iteN-ok F e v p q s h ip iq (some c) none ep eq =
        ∙ svm.sBPF.ProgSpec.gg ((not b, c) ∷ []) Y.0 Y.1),
    λ pa. let px = allOk-l x.0 _ pa in let pr : allOk ((not b, c) ∷ Y.0) ≡ true = allOk-r x.0 _ pa in
      (iq (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h px)).1 (svm.sBPF.CorrectS.and-r2 pr))
-iteN-ok F e v p q s h ip iq none none ep eq =
+iteN-ok F K e v p q s h ip iq none none ep eq =
   let x = evN F e s.0 s.1 v in let xv = (evL e s.0 s.1 v).1 in let b = bval e s.0 s.1 v in
-  let X = exN (learnC x.1 v) e p s in let Y = exN x.1 e q s in
+  let X = exN (learnC x.1 v) K e p s in let Y = exN x.1 K e q s in
   let nwr = noWrite p && noWrite q in let ncp = svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q in
   let ST = cond nwr (s.0, λ j. cond b (X.1.1 j) (Y.1.1 j)) (cond b X.1 Y.1) in
   let hx : allOk x.0 ≡ true → Holds x.1 e s.0 = λ pa. eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h pa in
@@ -539,36 +558,56 @@ iteN-ok F e v p q s h ip iq none none ep eq =
    λ pa. fork-holds e p q s x.1 X Y b nwr ncp (hx (allOk-l x.0 _ pa)) (λ bt. ip (learn-ok _ e s.0 s.1 v (hx (allOk-l x.0 _ pa)) bt)) (iq (hx (allOk-l x.0 _ pa)))
        (allOk-r x.0 _ pa) (λ w. svm.sBPF.Correct.and-l w) (λ w. svm.sBPF.CorrectS.and-r2 w))
 
-pub exN-ok : (F : Fs) (e : Env) (p : Prog) (s : PS) → Holds F e s.0 → SpecN e p s (exN F e p s)
-unfolding exN exec gthen svm.sBPF.ProgSpec.wdataL svm.sBPF.ProgSpec.noCpi svm.sBPF.Prog.withDb
-exN-ok F e svm.sBPF.Prog.skip s h = (refl, λ pa. h)
-exN-ok F e (svm.sBPF.Prog.fail c) s h = (refl, λ pa. svm.sBPF.CorrectI.ff (unfold svm.Account.allOk in pa))
-exN-ok F e (svm.sBPF.Prog.clock a b) s h = (refl, λ pa. h)
-exN-ok F e (svm.sBPF.Prog.log5 a b c d f) s h = (refl, λ pa. h)
-exN-ok F e (svm.sBPF.Prog.invoke pid ms ds sd) s h = (svm.sBPF.ProgSpec.exec-ex e _ s, λ pa. holds-reset F e s.0 _ h)
-exN-ok F e (svm.sBPF.Prog.set n v) s h =
+pub exN-ok : (F : Fs) (K : KS) (e : Env) (p : Prog) (s : PS) → KOk e K → svm.sBPF.ProcOk.MarkOk K.N K.T p → Holds F e s.0 → SpecN e p s (exN F K e p s)
+unfolding exN exec gthen svm.sBPF.ProgSpec.wdataL svm.sBPF.ProgSpec.noCpi svm.sBPF.Prog.withDb svm.sBPF.ProcOk.MarkOk
+exN-ok F K e svm.sBPF.Prog.skip s ko mk h = (refl, λ pa. h)
+exN-ok F K e (svm.sBPF.Prog.fail c) s ko mk h = (refl, λ pa. svm.sBPF.CorrectI.ff (unfold svm.Account.allOk in pa))
+exN-ok F K e (svm.sBPF.Prog.clock a b) s ko mk h = (refl, λ pa. h)
+exN-ok F K e (svm.sBPF.Prog.log5 a b c d f) s ko mk h = (refl, λ pa. h)
+exN-ok F K e (svm.sBPF.Prog.invoke pid ms ds sd) s ko mk h = (svm.sBPF.ProgSpec.exec-ex e _ s, λ pa. holds-reset F e s.0 _ h)
+exN-ok F K e (svm.sBPF.Prog.set n v) s ko mk h =
   (svm.sBPF.ProgSpec.gbind (evN F e s.0 s.1 v).0 (evL e s.0 s.1 v).1 _ _ (valN F e s.0 s.1 v h),
    λ pa. eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h pa)
-exN-ok F e (svm.sBPF.Prog.seq p q) s h =
-  let X = exN F e p s in let IP = exN-ok F e p s h in
-  (seqG X.0 (exN X.2 e q X.1).0 _ X.1 _ (exN X.2 e q X.1).1 IP.0 (λ pa. (exN-ok X.2 e q X.1 (IP.1 pa)).0),
-   λ pa. (exN-ok X.2 e q X.1 (IP.1 (allOk-l X.0 _ pa))).1 (allOk-r X.0 _ pa))
-exN-ok F e (svm.sBPF.Prog.ite v p q) s h = iteN-ok F e v p q s h
-  (λ h2. exN-ok (learnC (evN F e s.0 s.1 v).1 v) e p s h2) (λ h2. exN-ok (evN F e s.0 s.1 v).1 e q s h2)
-  (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) refl refl
-exN-ok F e (svm.sBPF.Prog.loop n k b) s h =
+exN-ok F K e (svm.sBPF.Prog.seq p q) s ko mk h =
+  let X = exN F K e p s in let IP = exN-ok F K e p s ko mk.0 h in
+  (seqG X.0 (exN X.2 K e q X.1).0 _ X.1 _ (exN X.2 K e q X.1).1 IP.0 (λ pa. (exN-ok X.2 K e q X.1 ko mk.1 (IP.1 pa)).0),
+   λ pa. (exN-ok X.2 K e q X.1 ko mk.1 (IP.1 (allOk-l X.0 _ pa))).1 (allOk-r X.0 _ pa))
+exN-ok F K e (svm.sBPF.Prog.ite v p q) s ko mk h = goK (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q)) refl
+  (iteN-ok F K e v p q s h (λ h2. exN-ok (learnC (evN F e s.0 s.1 v).1 v) K e p s ko mk.0 h2) (λ h2. exN-ok (evN F e s.0 s.1 v).1 K e q s ko mk.1 h2)
+    (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) refl refl)
+  where
+    goK : (mo : Option ℕ) → svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q) ≡ mo
+      → SpecN e (svm.sBPF.Prog.ite v p q) s (iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s) (exN (evN F e s.0 s.1 v).1 K e q s)
+          (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s)
+      → SpecN e (svm.sBPF.Prog.ite v p q) s (elim mo [ some j ↦ cond (ltb j K.N) ((K.Sp j s).0, (K.Sp j s).1, keepF (K.T j) F)
+          (iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s) (exN (evN F e s.0 s.1 v).1 K e q s)
+            (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s)
+        | none ↦ iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) K e p s) (exN (evN F e s.0 s.1 v).1 K e q s)
+            (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s ])
+    goK none eq r = r
+    goK (some j) eq r = svm.sBPF.StepB.bcase (ltb j K.N)
+      (λ lt. let jl : j < K.N = (native.Bool.ltb-eq-true_iff j K.N).0 lt in
+        let mq = svm.sBPF.ProcOk.markOf-some v p q j eq in let pj : p ≡ K.T j = mk.2 j eq jl in
+        let ex1 : exec e (svm.sBPF.Prog.ite v p q) s ≡ exec e (K.T j) s =
+          ap (λ z. exec e (svm.sBPF.Prog.ite z p q) s) mq.0 ∙ ap (λ z. exec e (svm.sBPF.Prog.ite (svm.sBPF.Prog.lit (svm.sBPF.ProcC.PROC + j)) p z) s) mq.1
+            ∙ svm.sBPF.ProcOk.exec-mark e j p s ∙ ap (λ z. exec e z s) pj in
+        rw lt (ex1 ∙ ko j jl s, λ pa. svm.sBPF.StepB.bcase (svm.sBPF.ProgSpec.noCpi (K.T j))
+          (λ c. rw c (holds-run F e (K.T j) s _ c (ko j jl s ∙ gthen-pass _ _ pa) h))
+          (λ c. rw c (holds-reset F e s.0 _ h))))
+      (λ ge. rw ge r)
+exN-ok F K e (svm.sBPF.Prog.loop n k b) s ko mk h =
   let G = reset F in
-  let ib : (t : PS) → exec e b t ≡ gthen (lpN (λ u. exN G e b u) t).0 (ok (lpN (λ u. exN G e b u) t).1) = λ t. (exN-ok G e b t (holds-reset F e s.0 t.0 h)).0 in
-  let R = svm.sBPF.ProgSpec.iter-g (λ t. exec e b t) (lpN (λ u. exN G e b u)) ib n k n (s.0, setL s.1 k 0) in
+  let ib : (t : PS) → exec e b t ≡ gthen (lpN (λ u. exN G K e b u) t).0 (ok (lpN (λ u. exN G K e b u) t).1) = λ t. (exN-ok G K e b t ko mk (holds-reset F e s.0 t.0 h)).0 in
+  let R = svm.sBPF.ProgSpec.iter-g (λ t. exec e b t) (lpN (λ u. exN G K e b u)) ib n k n (s.0, setL s.1 k 0) in
   (R, λ pa. svm.sBPF.StepB.bcase (svm.sBPF.ProgSpec.noCpi b)
      (λ c. rw c (holds-run F e (svm.sBPF.Prog.loop n k b) s _ c (R ∙ gthen-pass _ _ pa) h))
      (λ c. rw c (holds-reset F e s.0 _ h)))
-exN-ok F e (svm.sBPF.Prog.wlam i v) s h =
+exN-ok F K e (svm.sBPF.Prog.wlam i v) s ko mk h =
   let x = evN F e s.0 s.1 v in let a = accN x.1 e.ix i in
   (seqG x.0 a.0 _ (evL e s.0 s.1 v).1 _ _ (valN F e s.0 s.1 v h)
      (λ pa. svm.sBPF.ProgSpec.acc-bind e.ix i _ ∙ (acc-eqt x.1 e s.0 i (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h pa)).0 _ _),
    λ pa. holds-lam a.1 e s.0 _ _ (eqt-ok x.1 _ e s.0 _ _ (acc-eqt x.1 e s.0 i) (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h (allOk-l x.0 _ pa)) (allOk-r x.0 _ pa)))
-exN-ok F e (svm.sBPF.Prog.wkey i o r) s h =
+exN-ok F K e (svm.sBPF.Prog.wkey i o r) s ko mk h =
   let x = kN F e s.0 r in let d = wdataN x.1 e s.0 i 32 (some o) o in
   let hx : allOk x.0 ≡ true → Holds x.1 e s.0 = λ pa. eqt-ok F _ e s.0 _ _ (kN-eqt F e s.0 r) h pa in
   let ho : (n : ℕ) → some o ≡ some n → o ≡ n = λ n q. ap (λ z. elim z [ some y ↦ y | none ↦ o ]) q in
@@ -576,7 +615,7 @@ exN-ok F e (svm.sBPF.Prog.wkey i o r) s h =
      (λ pa. ap (svm.sBPF.Prog.withDb s.1) (svm.sBPF.ProgSpec.wdata-L e s.0 i 32 o (kL e s.0 r).1) ∙ svm.sBPF.ProgSpec.withDb-g s.1 (svm.sBPF.ProgSpec.wdataL e s.0 i 32 o (kL e s.0 r).1).0 (ok (svm.sBPF.ProgSpec.wdataL e s.0 i 32 o (kL e s.0 r).1).1)
        ∙ (wdataN-eqt x.1 e s.0 i 32 (some o) o (kL e s.0 r).1 ho (hx pa)).0 _ _),
    λ pa. holds-put d.1 e 32 s.0 (key e.ix i) o (kL e s.0 r).1 (eqt-ok x.1 _ e s.0 _ _ (wdataN-eqt x.1 e s.0 i 32 (some o) o (kL e s.0 r).1 ho) (hx (allOk-l x.0 _ pa)) (allOk-r x.0 _ pa)))
-exN-ok F e (svm.sBPF.Prog.wfld i w o v) s h =
+exN-ok F K e (svm.sBPF.Prog.wfld i w o v) s ko mk h =
   let xo = evN F e s.0 s.1 o in let xv = evN xo.1 e s.0 s.1 v in
   let off = (evL e s.0 s.1 o).1 in let val = (evL e s.0 s.1 v).1 in
   let d = wdataN xv.1 e s.0 i w (litOf o) off in
@@ -590,13 +629,35 @@ exN-ok F e (svm.sBPF.Prog.wfld i w o v) s h =
    λ pa. let pr = allOk-r xo.0 _ pa in
      holds-put d.1 e w s.0 (key e.ix i) off val (eqt-ok xv.1 _ e s.0 _ _ (wdataN-eqt xv.1 e s.0 i w (litOf o) off val hl) (ho2 (allOk-l xo.0 _ pa) (allOk-l xv.0 _ pr)) (allOk-r xv.0 _ pr)))
 
--- a program's result: its normalised tests from the initial state (no facts yet), then its final accounts
-pub runP-exN : (e : Env) (p : Prog) (db : Db) → svm.sBPF.Prog.runP e p db ≡ gthen (exN F0 e p (db, λ j. 0)).0 (ok (exN F0 e p (db, λ j. 0)).1.0)
+-- no summaries: nothing to carry
+pub mk0 : (p : Prog) → svm.sBPF.ProcOk.MarkOk 0 (λ j. svm.sBPF.Prog.skip) p
+unfolding svm.sBPF.ProcOk.MarkOk
+mk0 (svm.sBPF.Prog.seq p q) = (mk0 p, mk0 q)
+mk0 (svm.sBPF.Prog.ite v p q) = (mk0 p, mk0 q, λ j e l. absurd (omega l))
+mk0 (svm.sBPF.Prog.loop n k b) = mk0 b
+mk0 svm.sBPF.Prog.skip = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.set n v) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.fail c) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.wfld i w o v) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.wkey i o r) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.wlam i v) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.clock a b) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.log5 a b c d f) = svm.sBPF.Isa.u0
+mk0 (svm.sBPF.Prog.invoke pid ms ds sd) = svm.sBPF.Isa.u0
+
+-- with kernel summaries (checked: their marks carry the table's bodies, by svm.sBPF.ProcOk.markOk)
+pub runP-exNK : (K : KS) (e : Env) (p : Prog) (db : Db) → KOk e K → svm.sBPF.ProcOk.markOk K.N K.T p ≡ true
+  → svm.sBPF.Prog.runP e p db ≡ gthen (exN F0 K e p (db, λ j. 0)).0 (ok (exN F0 K e p (db, λ j. 0)).1.0)
 unfolding svm.sBPF.Prog.runP
-runP-exN e p db = svm.sBPF.ProgSpec.gbind _ (exN F0 e p (db, λ j. 0)).1 _ _ (exN-ok F0 e p (db, λ j. 0) (holds0 e db)).0
+runP-exNK K e p db ko m = svm.sBPF.ProgSpec.gbind _ (exN F0 K e p (db, λ j. 0)).1 _ _ (exN-ok F0 K e p (db, λ j. 0) ko (svm.sBPF.ProcOk.markOk-ok K.N K.T p m) (holds0 e db)).0
+
+-- a program's result: its normalised tests from the initial state (no facts yet), then its final accounts
+pub runP-exN : (e : Env) (p : Prog) (db : Db) → svm.sBPF.Prog.runP e p db ≡ gthen (exN F0 K0 e p (db, λ j. 0)).0 (ok (exN F0 K0 e p (db, λ j. 0)).1.0)
+unfolding svm.sBPF.Prog.runP
+runP-exN e p db = svm.sBPF.ProgSpec.gbind _ (exN F0 K0 e p (db, λ j. 0)).1 _ _ (exN-ok F0 K0 e p (db, λ j. 0) (k0-ok e) (mk0 p) (holds0 e db)).0
 
 -- reading the normalised extraction by refl / grind_qf
-pub unfolding SPECN = (exN, iteN, lpN, evN, kN, accN, fitsN, ixN, ccN, wdataN, learnC, loUp, maxN, litOf, bval, isB, isLit0, reset, keepF, noWrite,
+pub unfolding SPECN = (exN, svm.sBPF.ProcC.markOf, iteN, lpN, evN, kN, accN, fitsN, ixN, ccN, wdataN, learnC, loUp, maxN, litOf, bval, isB, isLit0, reset, keepF, noWrite,
   svm.sBPF.ProgSpec.evL, svm.sBPF.ProgSpec.kL, svm.sBPF.ProgSpec.wdataL, svm.sBPF.ProgSpec.failOf, svm.sBPF.ProgSpec.accT, svm.sBPF.ProgSpec.noCpi,
   svm.sBPF.ProgSpec.iterLg, svm.sBPF.Examples.seqs, svm.sBPF.Prog.binop, svm.sBPF.Prog.b2n, svm.sBPF.Prog.fits, svm.sBPF.Prog.setL, svm.sBPF.Prog.canChange)
 
