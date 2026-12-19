@@ -37,11 +37,12 @@ for c in spec["cases"]:
     key = lambda r: (r["status"], r["err"], r["accounts"], [l for l in r.get("logs", []) if l.startswith("Program log:")])
     s = key(rb) == key(ro)
     same += s
-    rows.append((c["name"], s, rb["status"], rb["cu"], ro["cu"], rl["cu"] if key(rl) == key(rb) else None))
+    rows.append((c["name"], s, rb["status"], rb["cu"], ro["cu"], rl["cu"] if key(rl) == key(ro) else None))
 print(f"{'case':30} {'same':5} {'base':>6} {'opt':>6} {'lean':>6}")
 for n, s, st, b, o, l in rows:
     print(f"{n:30} {'yes' if s else 'NO':5} {b:6} {o:6} {'' if l is None else l:>6}")
 print(f"\nidentical to the unoptimized binary: {same}/{len(rows)}")
+print(f"optimized identical to lean-svm: {sum(1 for r in rows if r[5] is not None)}/{len(rows)}; differ: {[r[0] for r in rows if r[5] is None]}")
 BIG = ("req-ok-128bit", "req-ok-128bit-b", "req-ok-nav-edge")   # products past 64 bits
 groups = [("CloseReceipt", lambda n: n.startswith("close-ok")), ("CancelWithdraw", lambda n: n.startswith("cancel-ok")),
           ("RequestWithdraw (64-bit)", lambda n: n.startswith("req-ok") and n not in BIG), ("RequestWithdraw (128-bit)", lambda n: n in BIG)]

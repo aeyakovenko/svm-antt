@@ -109,7 +109,10 @@ else  hi:lo := x*y (limbs); req (hi < z) ec;
 
 Only the check is proved: `chk-ok`, then `div-of`, which says floor division is unique. The candidate is pure
 local code (`Opt.Pure.exec-pure`: it never fails and keeps every local it does not assign), so its quality decides
-only the speed. `mulDivF-ok` has exactly `MulDiv.MDRes`'s shape:
+only the speed. `tools/sbpf-opt/candsim` models the candidate and the check in Python and checks that the candidate
+is never rejected. Over 267,233 edge and random inputs with hi < z, including z < 2^32, z ≥ 2^63, hi = z − 1 and
+every normalisation shift, there were no rejections. If one ever happened, the cost would be the wide path plus
+`mulDivP`, about 6,700 CU. The result would still be correct. `mulDivF-ok` has exactly `MulDiv.MDRes`'s shape:
 - the same success condition `0 < z && x*y/z < 2^64`
 - the same error code
 - dst = floor(x*y/z), and the other locals below 20 kept
@@ -123,7 +126,7 @@ lean-svm's `insurance_module.so` (frozen-85709e4). Both pilot binaries include a
 
 | | `compile` | `compileOpt` | lean-svm |
 |---|---|---|---|
-| identical to `compile` | — | **104/104** | 102/104 (two known Lean-side edges) |
+| identical to `compile` | — | **104/104** | `compileOpt` vs lean: 102/104 (`req-ok-dead-mkt-closed`, #234; `dbl-op4-0acc`, the zero-account RequestWithdraw; both Lean-side) |
 | CloseReceipt | 1,162 | **393** | 408 |
 | CancelWithdraw | 659 | **425** | 431 |
 | RequestWithdraw, 64-bit product | 1,198–1,330 | **721–825** | 731–766 |

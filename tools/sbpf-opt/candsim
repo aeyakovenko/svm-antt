@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""candsim: a Python model of Opt.MulDivF.candP (Prog semantics: wrapping u64, x/0 = 0, shifts mod 64) and of the
+exact check chkP. Counts candidates the check would reject (each would fall back to mulDivP) on edge and random
+inputs with hi < z. Correctness never depends on this (wide-ok proves the check); it bounds the speed claim."""
+import random
+U=1<<64; M=U-1; B=1<<32
+def add(a,b): return (a+b)%U
+def sub(a,b): return (a+(U-b%U))%U
+def mul(a,b): return (a*b)%U
+def div(a,b): return 0 if b==0 else a//b
+def mod(a,b): return a if b==0 else a%b
+def shl(a,b): return mul(a, 2**(b%64))
+def shr(a,b): return a//(2**(b%64))
+def b2n(c): return 1 if c else 0
+def cand(lo,hi,z):
+    L={}
+    L[40]=lo;L[41]=hi;L[39]=z
+    L[42]=0;L[43]=L[39]
+    for t,k in [(2**32,32),(2**48,16),(2**56,8),(2**60,4),(2**62,2),(2**63,1)]:
+        if L[43]<t: L[42]=add(L[42],k); L[43]=shl(L[43],k)
+    L[44]=shr(L[43],32); L[45]=mod(L[43],B)
+    if 0<L[42]: L[46]=(shl(L[41],L[42]) | shr(L[40],sub(64,L[42])))%U
+    else: L[46]=L[41]
+    L[47]=shl(L[40],L[42]); L[48]=shr(L[47],32); L[49]=mod(L[47],B)
+    L[50]=div(L[46],L[44]); L[51]=sub(L[46],mul(L[50],L[44]))
+    def fix1(q,r,u):
+        c=b2n(B<=L[q]) | b2n(add(mul(L[r],B),L[u]) < mul(L[q],L[45]))
+        if c: L[q]=sub(L[q],1); L[r]=add(L[r],L[44])
+    def fix2(q,r,u):
+        fix1(q,r,u)
+        if L[r]<B: fix1(q,r,u)
+    fix2(50,51,48)
+    L[52]=sub(add(mul(L[46],B),L[48]),mul(L[50],L[43]))
+    L[53]=div(L[52],L[44]); L[54]=sub(L[52],mul(L[53],L[44]))
+    fix2(53,54,49)
+    return add(mul(L[50],B),L[53])
+def check(lo,hi,z,q):
+    p=q*z; ph,pl=p>>64,p%U
+    if ph==hi:
+        return pl<=lo and sub(lo,pl)<z
+    return 0<hi and ph==sub(hi,1) and lo<pl and sub(lo,pl)<z
+random.seed(1)
+miss=0;wrong=0;n=0
+def t(x,y,z):
+    global miss,wrong,n
+    N=x*y; hi,lo=N>>64,N%U
+    if z==0 or hi>=z: return
+    n+=1
+    q=cand(lo,hi,z)
+    ok=check(lo,hi,z,q)
+    if not ok: miss+=1
+    if ok and q!=N//z: wrong+=1
+edges=[1,2,3,2**31,2**32-1,2**32,2**32+1,2**48,2**63-1,2**63,2**63+1,2**64-5,2**64-2,2**64-1]
+for x in edges+[random.randrange(U) for _ in range(30)]:
+    for y in edges+[random.randrange(U) for _ in range(30)]:
+        for z in edges+[random.randrange(1,U) for _ in range(30)]:
+            t(x,y,z)
+for _ in range(200000):
+    s=random.randrange(1,65)
+    z=random.randrange(1,2**s)
+    x=random.randrange(U); y=random.randrange(U)
+    t(x,y,z)
+    # hi = z-1 style
+    hi=z-1; lo=random.randrange(U)
+    if hi>=0 and hi<z:
+        n+=1; q=cand(lo,hi,z); ok=check(lo,hi,z,q); N=hi*U+lo
+        if not ok: miss+=1
+        if ok and q!=N//z: wrong+=1
+print("tested",n,"candidate misses",miss,"wrong-but-accepted",wrong)
