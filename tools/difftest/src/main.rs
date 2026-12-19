@@ -1082,6 +1082,33 @@ fn seed_hints(accounts: &[Acc], ix: &Instruction, programs: &[(Address, PathBuf)
             }
         }
     }
+    // InitPool's signer (lean-svm writeInsPoolPdaSeedsD): tag, market key, cooldown (data 2..10),
+    // [delay (data 10..18)], bump (data 1), read from the instruction data as the program reads it:
+    // past its end come the program id's bytes. Kept also when the seeds give an on-curve point,
+    // which the runtime refuses (ProgramFailedToComplete), so the model's curve table needs it.
+    if let Some((prog, _)) = programs.first() {
+        let mut ext = ix.data.clone();
+        ext.extend_from_slice(prog.as_ref());
+        if ext.len() >= 18 {
+            let (cd, dl, bump) = (ext[2..10].to_vec(), ext[10..18].to_vec(), vec![ext[1]]);
+            for tag in [&b"ins_pool"[..], &b"buf_pool"[..]] {
+                for k in &keys {
+                    for with_dl in [false, true] {
+                        let mut seeds: Vec<Vec<u8>> = vec![tag.to_vec(), k.as_ref().to_vec(), cd.clone()];
+                        if with_dl { seeds.push(dl.clone()); }
+                        seeds.push(bump.clone());
+                        let refs: Vec<&[u8]> = seeds.iter().map(|x| x.as_slice()).collect();
+                        match Address::create_program_address(&refs, prog) {
+                            Ok(a) if !keys.contains(&a) => {}
+                            _ => out.push((seeds, *prog)),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -1212,9 +1239,16 @@ fn main() {
         panic!("model vectors do not check");
     }
 
-    // known divergences, each documented in docs/RUNTIME.md: they are reported, not failures
-    // known divergences, each documented in docs/RUNTIME.md (none at present: D10 fixed in 055cf48)
-    let expected: &[(&str, &str)] = &[];
+    // known divergences, each documented in docs/RUNTIME.md: they are reported, not failures.
+    // The account-level model has none (D10 fixed in 055cf48). On the machine (--machine), a store
+    // or syscall write past data_len that Agave answers by growing the account is refused (D13).
+    const GROW: &str = "D13: the machine does not grow an account on a store past data_len";
+    let machine_expected: &[(&str, &str)] = &[
+        ("pup-grow-store-no-len", GROW), ("pup-grow-store-then-load", GROW), ("pup-grow-store-setlen", GROW),
+        ("pup-store-past-reserved", GROW), ("pup-store-straddle-reserved", GROW),
+        ("sca-memcpy-past-len-owned", GROW), ("sca-memcpy-past-len-owned-setlen", GROW),
+    ];
+    let expected: &[(&str, &str)] = if std::env::args().any(|a| a == "--machine") { machine_expected } else { &[] };
     let (mut pass, mut fail, mut known) = (0, 0, 0);
     let mut lite_cu = vec![];
     for (i, v) in vs.iter().enumerate() {
