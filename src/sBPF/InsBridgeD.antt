@@ -318,9 +318,10 @@ dep-t35 e db M n10 l168 =
 pub dep-p3 : (e : Env) (db : Db) (M : Loc) (k : ℕ) → 10 ≤ nAccs e.ix → 464 ≤ length (db (key e.ix 4)).bytes → 168 ≤ length (db (key e.ix 0)).bytes
   → M 1 ≡ k → (T : Res Db)
   → ((M3 : Loc) → M3 1 ≡ M 1 → M3 4 ≡ M 4 → M3 13 ≡ M 13 → M3 7 ≡ svm.sBPF.InsSpec.dNav k db (key e.ix 4) → M3 6 ≡ fld 8 db (key e.ix 0) 16
+       → svm.sBPF.InsSpec.dNav k db (key e.ix 4) < 18446744073709551616 → (db (key e.ix 1)).owner ≡ e.ix.prog → length (db (key e.ix 1)).bytes ≡ 136
        → resDb (exec e (svm.sBPF.Examples.seqs (drop 38 svm.sBPF.InsFull.depositL)) (db, M3)) ≡ T)
   → resDb (exec e (svm.sBPF.Examples.seqs (drop 34 svm.sBPF.InsFull.depositL)) (db, M)) ≡ gK (C3 k e.ix db) T
-unfolding svm.sBPF.Examples.seqs gK svm.sBPF.InsSpec.len binop svm.sBPF.InsSpec.dNav svm.sBPF.InsSpec.mulDivOk seqsR
+unfolding svm.sBPF.Examples.seqs gK svm.sBPF.InsSpec.len binop svm.sBPF.InsSpec.dNav svm.sBPF.InsSpec.mulDivOk seqsR svm.Account.allOk
 dep-p3 e db M k n10 l464 l168 mk T kt =
   let ix = e.ix in let p = key ix 0 in let m = key ix 4 in
   let R = λ (j : ℕ). svm.sBPF.Examples.seqs (drop j svm.sBPF.InsFull.depositL) in
@@ -328,9 +329,10 @@ dep-p3 e db M k n10 l464 l168 mk T kt =
   let S = fld 8 db p 16 in
   let OL : List (Bool × ℕ) = [ (eqb (db (key ix 1)).owner ix.prog, svm.sBPF.InsSpec.illegalOwner), (eqb (svm.sBPF.InsSpec.len db (key ix 1)) svm.sBPF.InsSpec.REC_SIZE, svm.sBPF.InsSpec.invalidAccountData) ] in
   -- from any M' agreeing on 1 / 4 / 13 with local 7 = nav: statements 35.. reach T behind the receipt requires
-  let tl : (M' : Loc) → M' 1 ≡ M 1 → M' 4 ≡ M 4 → M' 13 ≡ M 13 → M' 7 ≡ svm.sBPF.InsSpec.dNav k db m
-      → resDb (exec e (R 35) (db, M')) ≡ gK OL T = λ M' a1 a4 a13 a7.
-    dep-t35 e db M' n10 l168 ∙ gK-cong OL _ T (λ ok2. kt (setL M' 6 S) (unfold setL in a1) (unfold setL in a4) (unfold setL in a13) (unfold setL in a7) (unfold setL in refl)) in
+  let tl : (M' : Loc) → M' 1 ≡ M 1 → M' 4 ≡ M 4 → M' 13 ≡ M 13 → M' 7 ≡ svm.sBPF.InsSpec.dNav k db m → svm.sBPF.InsSpec.dNav k db m < 18446744073709551616
+      → resDb (exec e (R 35) (db, M')) ≡ gK OL T = λ M' a1 a4 a13 a7 lv.
+    dep-t35 e db M' n10 l168 ∙ gK-cong OL _ T (λ ok2. kt (setL M' 6 S) (unfold setL in a1) (unfold setL in a4) (unfold setL in a13) (unfold setL in a7) (unfold setL in refl)
+      lv ((eqb-eq-true_iff _ _).0 (and-l3 ok2)) ((eqb-eq-true_iff _ _).0 (unfold svm.sBPF.InsSpec.len in and-l3 (and-r3 ok2)))) in
   let ev1 : ev e db M (svm.sBPF.Ins.veq (loc 1) (lit 0)) ≡ ok (b2n (eqb k 0)) = svm.sBPF.InsBridge.ev-eqlit e db M (loc 1) (M 1) 0 (unfold ev in refl) ∙ rw mk refl in
   let Ap : List Prog = [ set 8 (dat 4 8 (lit 184)), set 9 (dat 4 8 (lit 360)), svm.sBPF.Examples.req (svm.sBPF.Ins.noCarry (loc 8) (loc 9)) svm.sBPF.Ins.E_OVERFLOW
     , set 7 (bin svm.sBPF.Prog.oadd (loc 8) (loc 9)), set 17 (dat 4 2 (lit 6)), set 18 (lit 10000), svm.sBPF.Opt.MulDivF.mulDivF 7 17 18 19 svm.sBPF.Ins.E_OVERFLOW
@@ -363,10 +365,11 @@ dep-p3 e db M k n10 l464 l168 mk T kt =
           svm.sBPF.InsBridge.ex-reqc e _ _ _ db L' (leb F (nav * mf / 10000)) _
             (svm.sBPF.InsBridge.ev-bin e db L' svm.sBPF.Prog.cle (loc 9) (loc 19) _ _ (unfold ev in ap ok (fr 9 omega (λ z. absurd omega) ∙ unfold setL in refl)) (unfold ev in ap ok (md.2 ∙ unfold setL in refl))) (λ hf.
             tl L' (fr 1 omega (λ z. absurd omega) ∙ unfold setL in refl) (fr 4 omega (λ z. absurd omega) ∙ unfold setL in refl)
-              (fr 13 omega (λ z. absurd omega) ∙ unfold setL in refl) (fr 7 omega (λ z. absurd omega) ∙ unfold setL in rw q refl))))))
+              (fr 13 omega (λ z. absurd omega) ∙ unfold setL in refl) (fr 7 omega (λ z. absurd omega) ∙ unfold setL in rw q refl)
+              (rw q ((ltb-eq-true_iff _ _).0 hc)))))))
     (λ q.
       rw q (ap resDb (svm.sBPF.InsBridge.ex-set1 e db M 7 _ Bf (R 35) (svm.sBPF.InsBridge.ev-dat e db M 4 8 400 (omega n10) (omega l464)))
-        ∙ tl (setL M 7 Bf) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in rw q refl)))
+        ∙ tl (setL M 7 Bf) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in rw q refl) (rw q (fld-lt 8 db m 400))))
 
 -- ---- PART 4 (statements 38..39): the shares minted (first deposit: amount − DEAD; else amount · S / NAV),
 -- the new total, the minimum-shares bound
@@ -401,7 +404,7 @@ P4B = [ svm.sBPF.Examples.req (svm.sBPF.Ins.vne (loc 7) (lit 0)) 508, svm.sBPF.O
 -- the first deposit (S = 0)
 pub dep-p4z : (e : Env) (db : Db) (M : Loc) (nav amt minSh : ℕ) → M 7 ≡ nav → M 4 ≡ amt → M 13 ≡ minSh
   → nav < 18446744073709551616 → amt < 18446744073709551616 → (T : Res Db)
-  → ((M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ amt - 1000 → M4 11 ≡ nav + amt
+  → ((M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ amt - 1000 → M4 11 ≡ nav + amt → amt - 1000 < 18446744073709551616
        → resDb (exec e (svm.sBPF.Examples.seqs (drop 40 svm.sBPF.InsFull.depositL)) (db, M4)) ≡ T)
   → resDb (exec e (seq (svm.sBPF.Examples.seqs P4A) (svm.sBPF.Examples.seqs (drop 39 svm.sBPF.InsFull.depositL))) (db, M))
     ≡ cond (ltb 1000 amt) (cond (ltb (nav + amt) 18446744073709551616) (gK [ (leb minSh (amt - 1000), svm.sBPF.InsSpec.minSharesNotMet) ] T) (err svm.sBPF.Ins.E_OVERFLOW)) (err svm.sBPF.Ins.E_PARAMS)
@@ -420,12 +423,12 @@ dep-p4z e db M nav amt minSh m7 m4 m13 lN lA T kt =
       let sum : binop svm.sBPF.Prog.oadd (M10 7) (M10 4) ≡ nav + amt = unfold binop svm.sBPF.Isa.wadd setL in rw (m7, m4) (omega ((ltb-eq-true_iff _ _).0 hc)) in
       ap resDb (svm.sBPF.InsBridge.ex-set1 e db M10 11 _ (nav + amt) (R 39) (svm.sBPF.InsBridge.ev-bin e db M10 svm.sBPF.Prog.oadd _ _ _ _ (unfold ev in refl) (unfold ev in refl) ∙ ap ok sum))
       ∙ dep-t39 e db M11 (amt - 1000) minSh T (unfold setL in refl) (unfold setL in m13)
-          (kt M11 (unfold setL in refl) (unfold setL in m4) (unfold setL in m7) (unfold setL in refl) (unfold setL in refl))))
+          (kt M11 (unfold setL in refl) (unfold setL in m4) (unfold setL in m7) (unfold setL in refl) (unfold setL in refl) (omega lA))))
 
 -- a later deposit (S ≠ 0)
 pub dep-p4n : (e : Env) (db : Db) (M : Loc) (S nav amt minSh : ℕ) → M 6 ≡ S → M 7 ≡ nav → M 4 ≡ amt → M 13 ≡ minSh
   → S < 18446744073709551616 → nav < 18446744073709551616 → amt < 18446744073709551616 → (T : Res Db)
-  → ((M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ amt * S / nav → M4 11 ≡ S + amt * S / nav
+  → ((M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ amt * S / nav → M4 11 ≡ S + amt * S / nav → amt * S / nav < 18446744073709551616
        → resDb (exec e (svm.sBPF.Examples.seqs (drop 40 svm.sBPF.InsFull.depositL)) (db, M4)) ≡ T)
   → resDb (exec e (seq (svm.sBPF.Examples.seqs P4B) (svm.sBPF.Examples.seqs (drop 39 svm.sBPF.InsFull.depositL))) (db, M))
     ≡ cond (ltb 0 nav) (cond (ltb 0 nav && ltb (amt * S / nav) 18446744073709551616)
@@ -454,7 +457,7 @@ dep-p4n e db M S nav amt minSh m6 m7 m4 m13 lS lN lA T kt =
         ap resDb (svm.sBPF.InsBridge.ex-set1 e db L' 11 _ (S + qv) (R 39) (svm.sBPF.InsBridge.ev-bin e db L' svm.sBPF.Prog.oadd _ _ _ _ (unfold ev in refl) (unfold ev in refl) ∙ ap ok sum))
         ∙ dep-t39 e db M11 qv minSh T (unfold setL in l10) (unfold setL in fr 13 omega (λ z. absurd omega) ∙ m13)
             (kt M11 (unfold setL in fr 1 omega (λ z. absurd omega)) (unfold setL in fr 4 omega (λ z. absurd omega) ∙ m4)
-               (unfold setL in fr 7 omega (λ z. absurd omega) ∙ m7) (unfold setL in l10) (unfold setL in refl))))))
+               (unfold setL in fr 7 omega (λ z. absurd omega) ∙ m7) (unfold setL in l10) (unfold setL in refl) lq)))))
 
 pub C4-nz : (S nav amt minSh : ℕ) (T : Res Db) → eqb S 0 ≡ false
   → gK (C4 S nav amt minSh) T ≡ cond (ltb 0 nav) (cond (ltb 0 nav && ltb (amt * S / nav) 18446744073709551616)
@@ -465,7 +468,7 @@ C4-nz S nav amt minSh T q = rw q refl
 
 pub dep-p4 : (e : Env) (db : Db) (M : Loc) (S nav amt minSh : ℕ) → M 6 ≡ S → M 7 ≡ nav → M 4 ≡ amt → M 13 ≡ minSh
   → S < 18446744073709551616 → nav < 18446744073709551616 → amt < 18446744073709551616 → (T : Res Db)
-  → ((M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ svm.sBPF.InsSpec.minted S nav amt → M4 11 ≡ svm.sBPF.InsSpec.newTotal S nav amt
+  → ((M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ svm.sBPF.InsSpec.minted S nav amt → M4 11 ≡ svm.sBPF.InsSpec.newTotal S nav amt → svm.sBPF.InsSpec.minted S nav amt < 18446744073709551616
        → resDb (exec e (svm.sBPF.Examples.seqs (drop 40 svm.sBPF.InsFull.depositL)) (db, M4)) ≡ T)
   → resDb (exec e (svm.sBPF.Examples.seqs (drop 38 svm.sBPF.InsFull.depositL)) (db, M)) ≡ gK (C4 S nav amt minSh) T
 unfolding svm.sBPF.Examples.seqs
@@ -474,7 +477,7 @@ dep-p4 e db M S nav amt minSh m6 m7 m4 m13 lS lN lA T kt =
   let X = resDb (exec e (seq (svm.sBPF.Examples.seqs P4A) (R 39)) (db, M)) in
   let Y = resDb (exec e (seq (svm.sBPF.Examples.seqs P4B) (R 39)) (db, M)) in
   let KT : ℕ → Type 0 = λ S'. (M4 : Loc) → M4 1 ≡ M 1 → M4 4 ≡ amt → M4 7 ≡ nav → M4 10 ≡ svm.sBPF.InsSpec.minted S' nav amt → M4 11 ≡ svm.sBPF.InsSpec.newTotal S' nav amt
-       → resDb (exec e (R 40) (db, M4)) ≡ T in
+       → svm.sBPF.InsSpec.minted S' nav amt < 18446744073709551616 → resDb (exec e (R 40) (db, M4)) ≡ T in
   let ev6 : ev e db M (svm.sBPF.Ins.veq (loc 6) (lit 0)) ≡ ok (b2n (eqb S 0)) = svm.sBPF.InsBridge.ev-eqlit e db M (loc 6) (M 6) 0 (unfold ev in refl) ∙ rw m6 refl in
   ap resDb (ex-seq-ite e _ (svm.sBPF.Examples.seqs P4A) (svm.sBPF.Examples.seqs P4B) (R 39) db M (eqb S 0) ev6) ∙ svm.sBPF.InsBridge.resDb-cond (eqb S 0) _ _ ∙
   svm.sBPF.Tail.by-cases (eqb S 0)
@@ -484,7 +487,7 @@ dep-p4 e db M S nav amt minSh m6 m7 m4 m13 lS lN lA T kt =
     (λ q. let mnz : svm.sBPF.InsSpec.minted S nav amt ≡ amt * S / nav = unfold svm.sBPF.InsSpec.minted in rw q refl in
       let ntz : svm.sBPF.InsSpec.newTotal S nav amt ≡ S + amt * S / nav = unfold svm.sBPF.InsSpec.newTotal svm.sBPF.InsSpec.minted in rw q refl in
       svm.sBPF.MulDiv.cond-f (eqb S 0) X Y q
-      ∙ dep-p4n e db M S nav amt minSh m6 m7 m4 m13 lS lN lA T (λ M4 a1 a4 a7 a10 a11. kt M4 a1 a4 a7 (a10 ∙ sym mnz) (a11 ∙ sym ntz)) ∙ sym (C4-nz S nav amt minSh T q))
+      ∙ dep-p4n e db M S nav amt minSh m6 m7 m4 m13 lS lN lA T (λ M4 a1 a4 a7 a10 a11 lb. kt M4 a1 a4 a7 (a10 ∙ sym mnz) (a11 ∙ sym ntz) (rw mnz lb)) ∙ sym (C4-nz S nav amt minSh T q))
 
 -- ---- writes
 pub setL-ne : (L : Loc) (n v m : ℕ) → (m ≡ n → ⊥) → setL L n v m ≡ L m
@@ -737,3 +740,88 @@ dep-p6 e db M mn nt n10 lr lp cp cr m10 m11 lm T kt =
       ∙ svm.sBPF.MulDiv.ex-seq e _ _ (d5, L4) (d5, L5) (min-set e d5 L4 o om n (unfold setL in refl) (unfold setL in refl) (unfold setL in refl))
       ∙ svm.sBPF.InsBridge.ex-wfld e d5 L5 1 8 128 (loc 18) (minNew o om n) _ (omega n10) c5 (rw g5 omega) (unfold ev setL in refl))
     ∙ kt L5 (unfold setL in refl) (unfold setL in refl))
+
+-- ---- composition helpers
+-- the i-th test of a requires list (true past the end)
+unfoldable pub okAt : List (Bool × ℕ) → ℕ → Bool
+okAt [] i = true
+okAt ((b, c) ∷ cs) zero = b
+okAt ((b, c) ∷ cs) (suc i) = okAt cs i
+
+pub allOk-okAt : (cs : List (Bool × ℕ)) (i : ℕ) → svm.Account.allOk cs ≡ true → okAt cs i ≡ true
+unfolding okAt svm.Account.allOk
+allOk-okAt [] i h = refl
+allOk-okAt ((b, c) ∷ cs) zero h = and-l3 h
+allOk-okAt ((b, c) ∷ cs) (suc i) h = allOk-okAt cs i (and-r3 {x = b} h)
+
+pub apply-exec : (es : List svm.Contract.Eff) (db : Db) (k : ℕ) → (svm.Contract.apply es db k).executable ≡ (db k).executable
+unfolding svm.Contract.apply
+apply-exec [] db k = refl
+apply-exec (e ∷ es) db k = apply-exec es (svm.Contract.apply1 e db) k ∙ go e
+  where
+    go : (e : svm.Contract.Eff) → (svm.Contract.apply1 e db k).executable ≡ (db k).executable
+    go (svm.Contract.wfield w k' o v) = unfold svm.Contract.apply1 put svm.Account.setData svm.Account.upd in grind_qf
+    go (svm.Contract.wlam k' v) = unfold svm.Contract.apply1 svm.Account.upd in grind_qf
+    go (svm.Contract.wzero k') = unfold svm.Contract.apply1 svm.Account.setData svm.Account.upd in grind_qf
+
+pub canChange-apply : (e : Env) (es : List svm.Contract.Eff) (db : Db) (i k : ℕ)
+  → svm.sBPF.Prog.canChange e (svm.Contract.apply es db) i k ≡ svm.sBPF.Prog.canChange e db i k
+unfolding svm.sBPF.Prog.canChange
+canChange-apply e es db i k = rw (svm.Contract.apply-owner es db k, apply-exec es db k) refl
+
+-- the fresh-receipt writes leave the shares (8) and min-shares (128) fields zero
+pub e5-rd : (ix : Ix) (db : Db) (o : ℕ) → (o ≡ 8) ⊎ (o ≡ 128)
+  → fld 8 (svm.Contract.apply (E5 ix db) db) (key ix 1) o ≡ cond (freshR ix db) 0 (fld 8 db (key ix 1) o)
+unfolding svm.Contract.apply svm.Contract.missesAll svm.Contract.misses
+e5-rd ix db o ho = svm.sBPF.Tail.by-cases (freshR ix db)
+  (λ q. let r = key ix 1 in
+    rw q (svm.Contract.fld-apply-miss _ (svm.Contract.apply1 (svm.Contract.wzero r) db) r o 8
+            (rw (svm.Account.eqb-refl r) (case ho of { inl a → rw a refl ; inr a → rw a refl }))
+          ∙ svm.Contract.fld-apply1-wzero 8 r r o db ∙ rw (svm.Account.eqb-refl r) refl))
+  (λ q. rw q refl)
+
+abbrev pub oldSh : Ix → Db → ℕ
+oldSh ix db = cond (freshR ix db) 0 (fld 8 db (key ix 1) 8)
+
+abbrev pub minShOf : Ix → ℕ
+minShOf ix = cond (leb 17 (ixLen ix)) (svm.Bytes.rd 8 ix.ixd 9) 0
+
+abbrev pub C6 : ℕ → Ix → Db → List (Bool × ℕ)
+C6 k ix db = let S = fld 8 db (key ix 0) 16 in let nav = svm.sBPF.InsSpec.dNav k db (key ix 4) in
+  [ (ltb (oldSh ix db + svm.sBPF.InsSpec.minted S nav (svm.Bytes.rd 8 ix.ixd 1)) svm.sBPF.InsSpec.U64, svm.sBPF.InsSpec.arithmeticOverflow) ]
+
+-- the model's requires, cut where the Prog's parts end
+pub checks-split : (k : ℕ) (ix : Ix) (db : Db)
+  → svm.sBPF.InsSpec.depositChecks k ix db
+    ≡ C1 ix db ++ (C2 ix db ++ (C3 k ix db ++ (C4 (fld 8 db (key ix 0) 16) (svm.sBPF.InsSpec.dNav k db (key ix 4)) (svm.Bytes.rd 8 ix.ixd 1) (minShOf ix)
+         ++ (C5 ix db ++ C6 k ix db))))
+unfolding svm.sBPF.InsSpec.depositChecks svm.sBPF.InsSpec.nonDup svm.sBPF.InsSpec.poolChecks
+checks-split k ix db = refl
+
+pub L1-at : (L : Loc) (k j : ℕ) → (j ≡ 1 → ⊥) → setL L 1 k j ≡ L j
+L1-at L k j h = setL-ne L 1 k j h
+
+pub LQ-4 : (e : Env) (L : Loc) → LQ e L 4 ≡ svm.Bytes.rd 8 e.ix.ixd 1
+unfolding setL
+LQ-4 e L = svm.sBPF.Tail.by-cases (leb 17 (ixLen e.ix)) (λ q. rw q refl) (λ q. rw q refl)
+
+pub LQ-13 : (e : Env) (L : Loc) → L 13 ≡ 0 → LQ e L 13 ≡ minShOf e.ix
+unfolding setL
+LQ-13 e L h = svm.sBPF.Tail.by-cases (leb 17 (ixLen e.ix)) (λ q. rw q refl) (λ q. rw q h)
+
+pub LQ-1 : (e : Env) (L : Loc) → LQ e L 1 ≡ L 1
+unfolding setL
+LQ-1 e L = svm.sBPF.Tail.by-cases (leb 17 (ixLen e.ix)) (λ q. rw q refl) (λ q. rw q refl)
+
+pub peek0 : (e : Env) (db : Db) (R : Prog)
+  → exec e (seq svm.sBPF.InsFull.peekK R) (db, λ j. 0) ≡ exec e R (db, setL (λ j. 0) 1 (svm.sBPF.InsSpec.kindOf e.ix db))
+unfolding svm.sBPF.InsSpec.kindOf svm.sBPF.InsSpec.len
+peek0 e db R =
+  let L0 : Loc = λ j. 0 in
+  let z : setL L0 1 0 ≡ L0 = svm.sBPF.Opt.Frame.setL-self L0 1 in
+  svm.sBPF.Tail.by-cases (leb 1 (nAccs e.ix))
+    (λ q. peek-ex e db L0 R ((leb-eq-true_iff _ _).0 q)
+      ∙ ap (λ L. exec e R (db, L)) (rw q (svm.sBPF.Tail.by-cases (ltb 5 (length (db (key e.ix 0)).bytes)) (λ q2. rw q2 refl) (λ q2. rw q2 (sym z)))))
+    (λ q. svm.sBPF.MulDiv.ex-seq e _ R (db, L0) (db, L0)
+        (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.nacc) _ skip db L0 false (unfold ev binop in rw q refl) ∙ unfold exec in refl)
+      ∙ ap (λ L. exec e R (db, L)) (rw q (sym z)))
