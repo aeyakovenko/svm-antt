@@ -189,14 +189,17 @@ cpSeeds k n (sKey a ∷ sd) = accAddr a ++ (alu64 aadd 2 (imm 8) ∷ (stx 8 10 2
 cpSeeds k n (sFld a o w ∷ sd) = accAddr a ++ (alu64 aadd 2 (imm (88 + o)) ∷ (stx 8 10 2 (fo (SVB + 16 * k))
   ∷ (st 8 10 (fo (SVB + 16 * k + 8)) w ∷ cpSeeds (suc k) n sd)))
 
-unfoldable pub cpInvoke : ℕ → List (ℕ × ℕ × ℕ) → List DField → List Seed → List Insn
-cpInvoke pid ms ds sd = cpMetas 0 ms ++ (cpData 0 ds ++ (accAddr pid
+-- everything before the syscall: metas / infos, data, the SolInstruction, seeds, the signer slice, r1..r5
+abbrev pub cpPre : ℕ → List (ℕ × ℕ × ℕ) → List DField → List Seed → List Insn
+cpPre pid ms ds sd = cpMetas 0 ms ++ (cpData 0 ds ++ (accAddr pid
   ++ ([ alu64 aadd 2 (imm 8), stx 8 10 2 (fo CPIB) ] ++ (faddr 3 MTB ++ ([ stx 8 10 3 (fo (CPIB + 8)), st 8 10 (fo (CPIB + 16)) (length ms) ]
   ++ (faddr 3 DTB ++ ([ stx 8 10 3 (fo (CPIB + 24)), st 8 10 (fo (CPIB + 32)) (dataLen ds) ]
   ++ (cpSeeds 0 0 sd ++ (faddr 3 SVB ++ ([ stx 8 10 3 (fo SGB), st 8 10 (fo (SGB + 8)) (length sd) ]
   ++ (faddr 1 CPIB ++ (faddr 2 INB ++ ([ alu64 amov 3 (imm (length ms)) ]
-  ++ (cond (eqb (length sd) 0) [ alu64 amov 4 (imm 0), alu64 amov 5 (imm 0) ] (faddr 4 SGB ++ [ alu64 amov 5 (imm 1) ])
-  ++ [ syscall H_INVOKE ]))))))))))))))
+  ++ cond (eqb (length sd) 0) [ alu64 amov 4 (imm 0), alu64 amov 5 (imm 0) ] (faddr 4 SGB ++ [ alu64 amov 5 (imm 1) ]))))))))))))))
+
+unfoldable pub cpInvoke : ℕ → List (ℕ × ℕ × ℕ) → List DField → List Seed → List Insn
+cpInvoke pid ms ds sd = cpPre pid ms ds sd ++ [ syscall H_INVOKE ]
 
 -- a log argument into register r: a local (one load from the frame) or a literal below 2^31 (one move)
 unfoldable pub lgArg : ℕ → Val → Insn
