@@ -60,6 +60,18 @@ case("dep-e-rec-poolmm", D, dep(5), over={"receipt": {"data": patch(D["receipt"]
 case("dep-e-rec-ownermm", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 48, b"\x07" * 32)}})
 case("dep-e-rec-magic", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 0, b"\x09\x09\x09\x09")}})
 case("dep-e-funds", D, dep(10**15))
+# ---- 032604b: I + F past u64 (saturated NAV; the mint is priced on half the amount over ceil((I + F) / 2))
+def sat(st, I, Fr, S=None):
+    o = {"mkt": {"data": patch(patch(patch(st["mkt"]["data"], 184, u64(I)), 360, u64(Fr)), 6, (5000).to_bytes(2, "little"))}}
+    if S is not None: o["pool"] = {"data": patch(st["pool"]["data"], 16, u64(S))}
+    return o
+case("dep-sat", D, dep(1_000_000), over=sat(D, 2**64 - 10**7, 2 * 10**7, 2**62))
+case("dep-sat-odd", D, dep(1_000_001), over=sat(D, 2**64 - 10**7, 2 * 10**7 + 1, 2**62))
+case("dep-sat-edge", D, dep(1_000_000), over=sat(D, 2**64 - 2 * 10**7, 2 * 10**7, 2**62))
+case("dep-sat-below", D, dep(1_000_000), over=sat(D, 2**64 - 2 * 10**7 - 1, 2 * 10**7, 2**62))
+case("dep-sat-small-S", D, dep(1_000_000), over=sat(D, 2**64 - 10**7, 2 * 10**7))
+case("dep-sat-cap", D, dep(1_000_000), over=sat(D, 2**64 - 10**7, 2**63 + 10**7, 2**62))
+case("dep-sat-first", F, dep(100_000_000), rsig=True, over=sat(F, 2**64 - 10**7, 2 * 10**7))
 # ---- Withdraw (the receipt holds the first deposit's shares; cooldown 160 from the deposit slot)
 wd = lambda burn, mp=None: bytes([2]) + u64(burn) + (u64(mp) if mp is not None else b"")
 rsh = int.from_bytes(bytes.fromhex(D["receipt"]["data"])[8:16], "little")
@@ -102,6 +114,10 @@ def rq(name, st, data, sl):
               "metas": ["pool", "receipt", "owner", "mkt"], "programs": [], "clock": {"slot": sl, "unix_timestamp": 1700000000}})
 rq("var-req-buf", B1["deposited"], bytes([4]) + u64(1000), slot(B1))
 rq("var-req-ins", V0["deposited"], bytes([4]) + u64(12345), slot(V0))
+def satd(st, I, Fr):
+    d = dict(st); d["mkt"] = dict(st["mkt"], data=patch(patch(patch(st["mkt"]["data"], 184, u64(I)), 360, u64(Fr)), 6, (5000).to_bytes(2, "little"))); return d
+rq("var-req-sat", satd(V0["deposited"], 2**64 - 10**7, 2 * 10**7), bytes([4]) + u64(12345), slot(V0))
+rq("var-req-sat-edge", satd(V0["deposited"], 2**64 - 2 * 10**7, 2 * 10**7), bytes([4]) + u64(12345), slot(V0))
 def cx(name, st, sl):
     C.append({"name": name, "data": "05", "accounts": [acc(st, "receipt", writable=True), acc(st, "owner", signer=True)],
               "metas": ["receipt", "owner"], "programs": [], "clock": {"slot": sl, "unix_timestamp": 1700000000}})
