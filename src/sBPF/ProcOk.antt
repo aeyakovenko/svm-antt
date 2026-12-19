@@ -9,6 +9,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, some, none
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
 from svm.sBPF.Isa use Insn, Frame, Cfg, St, U64, FRAME, setR, fetch, run, step, exec
 from svm.sBPF.Sim use TOP
 from svm.sBPF.ProcC use siteC
@@ -100,3 +101,50 @@ ret-fail C o a s w h e r nz =
   let e1 : step C F ≡ F1 = svm.sBPF.Hoare.step-exec C F _ h.1 r (svm.sBPF.Hoare.in-at C o (siteC 10 a) 4 F h (ap (λ z. suc (suc (suc (suc z)))) e ∙ omega) omega) ∙ rw nz refl in
   let e2 : step C F1 ≡ retF s w = svm.sBPF.Hoare.step-exec C F1 _ h.1 r (svm.sBPF.Hoare.in-at C o (siteC 10 a) 5 F1 h (ap (λ z. suc (suc (suc (suc (suc z))))) e ∙ omega) omega) in
   ap (step C) e1 ∙ e2
+
+-- ---- THE SITE: a mark compiled as the call site to body j at a N does what body j's block does in its
+-- reference code (body j's bounded block spec there), within 7 more steps
+pub site-ok : (X : svm.sBPF.Sim.Ctx) (C : Cfg) (cs cref c : List Insn) (a : ℕ → ℕ) (N j : ℕ) (b : svm.sBPF.Prog.Prog) (bb o : ℕ)
+  → svm.sBPF.ProcRun.Lay cs cref c a N → ((p : ℕ) → p < a N + length c → fetch C.code p ≡ fetch cs p) → length C.code ≡ length cs
+  → svm.sBPF.Hoare.NT C → svm.sBPF.Proc.HI C (svm.sBPF.Isa.wadd TOP FRAME) → ((R : ℕ) → svm.sBPF.Proc.HI10 C R) → N + 2 < svm.sBPF.Isa.MAX_DEPTH
+  → svm.sBPF.Proc.isO svm.sBPF.Proc.isCallx (fetch cref (a N)) ≡ false
+  → fetch C.code (a N + length c) ≡ some (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0)) → fetch C.code (suc (a N + length c)) ≡ some svm.sBPF.Isa.exit
+  → a N < length C.code → 4294967296 + 8 * a N < U64
+  → ((db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) (cc : ℕ) → svm.sBPF.Prog.exec (svm.sBPF.Sim.envOf X) b (db, L) ≡ svm.Account.err cc → eqb cc 0 ≡ false)
+  → ((db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.StepB.SpecB (svm.sBPF.ProcRun.C0 C cref) (a N) c bb (svm.sBPF.Sim.Rep X db L)
+       (svm.sBPF.CorrectP.PostS X b db L) (svm.sBPF.CorrectP.FailS X b db L))
+  → svm.sBPF.Hoare.In C o (siteC 10 (a N))
+  → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.StepB.SpecB C o (siteC 10 (a N)) (bb + 7) (svm.sBPF.Sim.Rep X db L)
+       (svm.sBPF.CorrectP.PostS X (svm.sBPF.ProcC.mark j b) db L) (svm.sBPF.CorrectP.FailS X (svm.sBPF.ProcC.mark j b) db L)
+unfolding setR svm.sBPF.Proc.isCallx svm.sBPF.ProcRun.Pos
+site-ok X C cs cref c a N j b bb o Ly ag lb nt hi hi10 dp ent f0 f1 la lv nz hb hs db L s pe rp =
+  let E = a N + length c in
+  let u = u0 s (a N) in
+  let Z = hb db L u refl (rep-u0 X db L s (a N) rp) in
+  let V : svm.sBPF.ProcRun.Env svm.sBPF.Isa.One C cs cref c a N TOP FRAME (gF s ∷ []) =
+    record { L = Ly; ag = ag; lb = lb; nt = nt; hi = hi; hi10 = hi10; bl = omega; dp = omega dp } in
+  let nh : svm.sBPF.ProcRun.NH u = rw rp.0 refl in
+  let I : svm.sBPF.ProcRun.isRun u.stat ≡ true → svm.sBPF.ProcRun.Inv cref a N E TOP u =
+    λ q. (rp.0, refl, λ fq. svm.sBPF.CorrectI.ff (sym ent ∙ ap (svm.sBPF.Proc.isO svm.sBPF.Proc.isCallx) fq),
+      std.Path.subst (λ z. svm.sBPF.ProcRun.Pos cref a N E TOP u.regs u.pc z) (sym rp.1) (rp.2, omega, omega)) in
+  let si = site-in C o (a N) s hs pe rp.0 rp.2 rp.1 la lv in
+  elim Z.4
+    [ inl x ↦
+        let t = Z.0 in let post = x.1 in
+        let O = svm.sBPF.ProcRun.out-norm C cs cref c a N TOP FRAME (gF s ∷ []) V u nh I Z.1
+          (ap (λ z. z.stat) Z.3 ∙ post.2.0) (ap (λ z. z.pc) Z.3 ∙ x.0) (ap (λ z. z.frames) Z.3 ∙ post.2.1) in
+        let rn = svm.sBPF.Hoare.run-add C 3 (O.0 + 3) s ∙ ap (run C (O.0 + 3)) si ∙ svm.sBPF.Hoare.run-add C O.0 3 _
+          ∙ ap (run C 3) (O.2 ∙ ap (svm.sBPF.Proc.TR TOP FRAME (gF s ∷ [])) Z.3)
+          ∙ ret-norm C o (a N) E s t hs pe post.2.0 x.0 post.2.1 f0 f1 in
+        (retN s t, 3 + (O.0 + 3), omega (O.1, Z.2), rn,
+          inl (omega pe, (post.0, exec-mark (svm.sBPF.Sim.envOf X) j b (db, L) ∙ post.1,
+            (post.2.0, refl, svm.sBPF.ProcRun.rest-10 {H = svm.sBPF.Isa.One} (setR (svm.sBPF.Proc.trR TOP FRAME t.regs) 0 0) (gF s), post.2.3, post.2.4, post.2.5, post.2.6))))
+    | inr y ↦
+        let O = svm.sBPF.ProcRun.out-fail C cs cref c a N TOP FRAME (gF s ∷ []) V u nh I Z.1 (ap (λ z. z.stat) Z.3 ∙ y.0) in
+        let w = O.0 in
+        let tw : Z.0 ≡ record w { stat = svm.sBPF.Isa.halted } = sym Z.3 ∙ O.4 in
+        let nzw : eqb (w.regs 0) 0 ≡ false = sym (ap (λ z. eqb (z.regs 0) 0) tw) ∙ nz db L (Z.0.regs 0) y.1 in
+        let rn = svm.sBPF.Hoare.run-add C 3 (suc O.1 + 2) s ∙ ap (run C (suc O.1 + 2)) si ∙ svm.sBPF.Hoare.run-add C (suc O.1) 2 _
+          ∙ ap (run C 2) O.5 ∙ ret-fail C o (a N) s w hs pe O.3 nzw in
+        (retF s w, 3 + (suc O.1 + 2), omega (O.2, Z.2), rn,
+          inr (refl, exec-mark (svm.sBPF.Sim.envOf X) j b (db, L) ∙ y.1 ∙ ap (λ z. svm.Account.err (z.regs 0)) tw)) ]
