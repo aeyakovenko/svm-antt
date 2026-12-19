@@ -228,7 +228,7 @@ pc-ite-all cl v a b = svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (ite v a b
 
 -- ==== A CPI (no seeds) whose host stages pass at the meter it finds: never refused
 abbrev pub AccS : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → List ℕ → List ℕ → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → Db → svm.sBPF.Prog.Loc → Type 0
-AccS X S tx stack pid ms ds db L = (cu : ℕ) → svm.sBPF.CorrectI.CPI_COST ≤ cu
+AccS X S tx stack pid ms ds db L = svm.sBPF.Sim.Same X.db0 db → (cu : ℕ) → svm.sBPF.CorrectI.CPI_COST ≤ cu
   → (c3 : ℕ) × svm.Runtime.CpiImage.Stages S tx stack X.ix (λ k. length (X.db0 k).bytes) cu db (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds) [] c3
     × (cu - svm.sBPF.CorrectI.CPI_COST ≤ c3)
 
@@ -249,7 +249,7 @@ pub acc-of : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List �
          + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
   → AccS X S tx stack pid ms ds db L
 unfolding svm.Runtime.Invoke.cpiChecks svm.Runtime.Invoke.signPdas
-acc-of X S tx stack pid ms ds db L kn pv pk ps tr cb cu kc =
+acc-of X S tx stack pid ms ds db L kn pv pk ps tr cb sm0 cu kc =
   let mt = svm.sBPF.CpiDec.expMetas X.ix ms in
   let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf mt) in
   let a1 = svm.Runtime.Budget.INVOKE_UNITS in
@@ -290,12 +290,12 @@ pub acc-db0 : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List 
   → svm.Runtime.Budget.INVOKE_UNITS + (svm.sBPF.Compile.dataLen ds / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix ms) / 250)
       + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) / 250
          + svm.Runtime.CpiStep.accCost X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
-  → (db : Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.Sim.Same X.db0 db → AccS X S tx stack pid ms ds db L
+  → (db : Db) (L : svm.sBPF.Prog.Loc) → AccS X S tx stack pid ms ds db L
 acc-db0 X S tx stack pid ms ds kn pv pk ps tr cb db L sm =
   let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) in
   acc-of X S tx stack pid ms ds db L kn pv pk ps
     (tr.0, translate-same X.db0 db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) ks sm ∙ tr.1)
-    (rw (datB-len X db L ds, accCost-same X.db0 db ks sm) cb)
+    (rw (datB-len X db L ds, accCost-same X.db0 db ks sm) cb) sm
 
 pub sys-okS : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (q : ℕ) (db : Db) (L : svm.sBPF.Prog.Loc) (A : Db) (st0 : List ℕ)
@@ -314,7 +314,7 @@ sys-okS {K = K} S tx stack ro X code pid ms ds q db L A st0 wx nx wi ca ac kk h 
     let rep = z.0.0.0 in
     let cs = ca rep.5 in
     let ha : svm.sBPF.RtLift.AgB X.ix t.hs.acc db = std.Path.subst (λ a. svm.sBPF.RtLift.AgB X.ix a db) (sym z.1.2) z.0.1.0 in
-    let acc = ac t.hs.hs.cu (omega (kk, zz.1)) in
+    let acc = ac rep.5 t.hs.hs.cu (omega (kk, zz.1)) in
     (rep.0, go t e z zz.1 acc.0 acc.2 rep (svm.sBPF.CpiRun.cpi-stepS S tx stack ro X db L t pid ms ds st0 acc.0 wx wi rep z.1.1 ha z.1.0.0 z.0.0.1 z.0.0.2 z.0.1.1 z.0.0.3 cs.0 cs.1 acc.1)))
   where
     go : (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → t.pc ≡ q → svm.sBPF.CorrectI.MB X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) db L pid ms ds [] A st0 t
