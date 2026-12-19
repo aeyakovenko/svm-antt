@@ -154,3 +154,47 @@ peek-ex e db L R h1 =
               svm.sBPF.InsBridge.ev-dat e db L 0 1 5 h1 (omega ((ltb-eq-true_iff 5 _).0 q)), q) refl)
     (λ q. rw (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vlt (lit 5) (dlen 0)) (set 1 (dat 0 1 (lit 5))) skip db L false
                 (rw (svm.sBPF.InsBridge.accChk-ok e.ix 0 h1, q) refl), q) refl))
+
+-- ---- PART 1 (statements 1..21): the instruction / account requires
+abbrev pub C1 : Ix → Db → List (Bool × ℕ)
+C1 ix db = (leb 10 (nAccs ix) && (eqb (ixLen ix) 9 || leb 17 (ixLen ix)), svm.sBPF.InsSpec.invalidInstructionData)
+  ∷ (svm.sBPF.InsSpec.nonDup ix 0 10 ++
+  ([ (isWritable ix 0, svm.sBPF.InsSpec.invalidAccountData), (isWritable ix 1, svm.sBPF.InsSpec.invalidAccountData)
+   , (isSigner ix 2, svm.sBPF.InsSpec.missingRequiredSignature), (isWritable ix 3, svm.sBPF.InsSpec.invalidAccountData)
+   , (isWritable ix 4, svm.sBPF.InsSpec.invalidAccountData), (isWritable ix 5, svm.sBPF.InsSpec.invalidAccountData)
+   , (isWritable ix 7, svm.sBPF.InsSpec.invalidAccountData) ]
+  ++ (svm.sBPF.InsSpec.poolChecks ix db (key ix 0) ++ [ (svm.sBPF.InsSpec.tokProgOk (key ix 8), svm.sBPF.InsSpec.invalidTokenProg) ])))
+
+pub dep-p1 : (e : Env) (db : Db) (L : Loc) → ((i : ℕ) → i < nAccs e.ix → key e.ix i < W64 * W64 * W64 * W64)
+  → resDb (exec e (svm.sBPF.Examples.seqs (drop 1 svm.sBPF.InsFull.depositL)) (db, L))
+    ≡ gK (C1 e.ix db) (resDb (exec e (svm.sBPF.Examples.seqs (drop 22 svm.sBPF.InsFull.depositL)) (db, L)))
+unfolding svm.sBPF.Examples.seqs gK svm.sBPF.InsSpec.nonDup svm.sBPF.InsSpec.poolChecks svm.sBPF.InsSpec.tokProgOk svm.sBPF.InsSpec.len isDup svm.Account.mem chainV binop
+dep-p1 e db L kb =
+  let ix = e.ix in let p = key ix 0 in
+  let ps : List Prog = svm.sBPF.InsFull.depositL in
+  let R = λ (k : ℕ). svm.sBPF.Examples.seqs (drop k ps) in
+  let Q = λ (k : ℕ). resDb (exec e (R k) (db, L)) in
+  let rq = λ (k : ℕ) (v : Val) (c : ℕ) (b : Bool) (X : Res Db) (h : ev e db L v ≡ ok (b2n b)) (f : b ≡ true → Q (suc k) ≡ X).
+    svm.sBPF.InsBridge.ex-reqc e v c (R (suc k)) db L b X h f in
+  let e1 : ev e db L (svm.sBPF.Ins.vand (svm.sBPF.Ins.vle (lit 10) svm.sBPF.Prog.nacc) (svm.sBPF.Ins.vor (svm.sBPF.Ins.veq svm.sBPF.Prog.ixlen (lit 9)) (svm.sBPF.Ins.vle (lit 17) svm.sBPF.Prog.ixlen)))
+      ≡ ok (b2n (leb 10 (nAccs ix) && (eqb (ixLen ix) 9 || leb 17 (ixLen ix)))) =
+    unfold ev in rw (svm.sBPF.InsBridge.b2n-or, svm.sBPF.InsBridge.b2n-and) refl in
+  rq 1 _ _ _ _ e1 (λ h1.
+  let n10 : 10 ≤ nAccs ix = (leb-eq-true_iff _ _).0 (and-l3 h1) in
+  let D = λ (i : ℕ) (hi : 1 ≤ i) (hn : i < 10). ev-dup e db L i hi (omega (hn, n10)) in
+  rq 2 _ _ _ _ (D 1 omega omega) (λ h2. rq 3 _ _ _ _ (D 2 omega omega) (λ h3. rq 4 _ _ _ _ (D 3 omega omega) (λ h4.
+  rq 5 _ _ _ _ (D 4 omega omega) (λ h5. rq 6 _ _ _ _ (D 5 omega omega) (λ h6. rq 7 _ _ _ _ (D 6 omega omega) (λ h7.
+  rq 8 _ _ _ _ (D 7 omega omega) (λ h8. rq 9 _ _ _ _ (D 8 omega omega) (λ h9. rq 10 _ _ _ _ (D 9 omega omega) (λ h10.
+  rq 11 _ _ _ _ (svm.sBPF.InsBridge.ev-writable e db L 0 (omega n10)) (λ h11.
+  rq 12 _ _ _ _ (svm.sBPF.InsBridge.ev-writable e db L 1 (omega n10)) (λ h12.
+  rq 13 _ _ _ _ (svm.sBPF.InsBridge.ev-signer e db L 2 (omega n10)) (λ h13.
+  rq 14 _ _ _ _ (svm.sBPF.InsBridge.ev-writable e db L 3 (omega n10)) (λ h14.
+  rq 15 _ _ _ _ (svm.sBPF.InsBridge.ev-writable e db L 4 (omega n10)) (λ h15.
+  rq 16 _ _ _ _ (svm.sBPF.InsBridge.ev-writable e db L 5 (omega n10)) (λ h16.
+  rq 17 _ _ _ _ (svm.sBPF.InsBridge.ev-writable e db L 7 (omega n10)) (λ h17.
+  rq 18 _ _ _ _ (ev-keq e db L _ _ _ _ (svm.sBPF.InsBridge.kref-owner e db 0 (omega n10)) (svm.sBPF.InsBridge.kref-prog e db)) (λ h18.
+  rq 19 _ _ _ _ (svm.sBPF.InsBridge.ev-bin e db L svm.sBPF.Prog.cle (lit 168) (dlen 0) _ _ (unfold ev in refl) (svm.sBPF.InsBridge.ev-dlen e db L 0 (omega n10))) (λ h19.
+  let l168 : 168 ≤ length (db p).bytes = (leb-eq-true_iff _ _).0 h19 in
+  rq 20 _ _ _ _ (svm.sBPF.InsBridge.ev-eqlit e db L _ _ _ (svm.sBPF.InsBridge.ev-dat e db L 0 4 0 (omega n10) (omega l168))) (λ h20.
+  rq 21 _ _ _ _ (svm.sBPF.InsBridge.ev-bin e db L oor _ _ _ _ (ev-keyIs e db L 8 _ (omega n10) (kb 8 (omega n10)) omega) (ev-keyIs e db L 8 _ (omega n10) (kb 8 (omega n10)) omega)
+                 ∙ ap ok (b2n-or _ _)) (λ h21. refl)))))))))))))))))))))
