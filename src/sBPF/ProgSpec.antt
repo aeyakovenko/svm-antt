@@ -9,7 +9,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd
-from std.Option use Option
+from std.Option use Option, some, none
 from svm.sBPF.StepB use bcase
 from svm.Account use Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind, guard, allOk
 from svm.sBPF.Prog use Prog, Val, KRef, Env, PS, Loc, Op, setL, b2n, binop, fits, ev, kref, accChk, exec, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
@@ -366,3 +366,88 @@ ex-ok e p s t h = let r = gthen-ok (ex e p s).0 (ok (ex e p s).1) t (sym (exec-e
 pub ex-frame : (e : Env) (p : Prog) (s t : PS) (j : ℕ) → noCpi p ≡ true → exec e p s ≡ ok t
   → svm.Account.mem j (svm.Contract.foot (exE e p s)) ≡ false → t.0 j ≡ s.0 j
 ex-frame e p s t j nc h m = ap (λ z. z.0 j) (sym (ex-ok e p s t h).1) ∙ ap (λ d. d j) (db-ex e p s nc) ∙ svm.Contract.apply-frame (exE e p s) s.0 j m
+
+-- ---- error codes: every test's code is nonzero (so a run's error is never 0: a compiled call's nonzero return
+-- is exactly a failure)
+unfoldable pub allNZ : List (Bool × ℕ) → Bool
+allNZ [] = true
+allNZ ((b, c) ∷ cs) = not (eqb c 0) && allNZ cs
+
+pub allNZ-app : (cs ds : List (Bool × ℕ)) → allNZ cs ≡ true → allNZ ds ≡ true → allNZ (cs ++ ds) ≡ true
+unfolding allNZ
+allNZ-app [] ds h k = k
+allNZ-app ((b, c) ∷ cs) ds h k = rw (svm.sBPF.Correct.and-l {a = not (eqb c 0)} {b = allNZ cs} h, allNZ-app cs ds (svm.sBPF.CorrectS.and-r2 {a = not (eqb c 0)} h) k) refl
+
+pub gthen-nz : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) (c : ℕ) → allNZ cs ≡ true → gthen cs (ok a) ≡ err c → eqb c 0 ≡ false
+unfolding allNZ gthen
+gthen-nz [] a c h e = svm.sBPF.CorrectI.ff (ap (λ r. elim r [ ok z ↦ false | err z ↦ true ]) e)
+gthen-nz ((true, d) ∷ cs) a c h e = gthen-nz cs a c (svm.sBPF.CorrectS.and-r2 h) e
+gthen-nz ((false, d) ∷ cs) a c h e = std.Path.subst (λ z. eqb z 0 ≡ false) (ap (λ r. elim r [ ok z ↦ d | err z ↦ z ]) e) (nt-f2 (svm.sBPF.Correct.and-l {a = not (eqb d 0)} h))
+  where
+    nt-f2 : {b : Bool} → not b ≡ true → b ≡ false
+    nt-f2 {b = true} q = svm.sBPF.CorrectI.ff q
+    nt-f2 {b = false} q = refl
+
+pub kL-nz : (e : Env) (db : Db) (r : KRef) → allNZ (kL e db r).0 ≡ true
+unfolding kL allNZ
+kL-nz e db (svm.sBPF.Prog.kKey i) = refl
+kL-nz e db (svm.sBPF.Prog.kOwner i) = refl
+kL-nz e db svm.sBPF.Prog.kProg = refl
+kL-nz e db (svm.sBPF.Prog.kFld i o) = refl
+kL-nz e db (svm.sBPF.Prog.kIxd o) = refl
+
+pub evL-nz : (e : Env) (db : Db) (l : Loc) (v : Val) → allNZ (evL e db l v).0 ≡ true
+unfolding evL allNZ
+evL-nz e db l (svm.sBPF.Prog.ixd w o) = allNZ-app (evL e db l o).0 ((fits (evL e db l o).1 w (ixLen e.ix), E_IXDATA) ∷ []) (evL-nz e db l o) refl
+evL-nz e db l (svm.sBPF.Prog.dat i w o) = allNZ-app (evL e db l o).0 (accT e.ix i ++ ((fits (evL e db l o).1 w (length (db (key e.ix i)).bytes), E_SMALL) ∷ [])) (evL-nz e db l o) refl
+evL-nz e db l (svm.sBPF.Prog.keq a b) = allNZ-app (kL e db a).0 (kL e db b).0 (kL-nz e db a) (kL-nz e db b)
+evL-nz e db l (svm.sBPF.Prog.bin op a b) = allNZ-app (evL e db l a).0 (evL e db l b).0 (evL-nz e db l a) (evL-nz e db l b)
+evL-nz e db l v = refl
+
+-- programs whose fail codes are nonzero and that make no CPI (every well-formed CPI-free program: wf-nzP)
+unfoldable pub nzP : Prog → Bool
+nzP (svm.sBPF.Prog.seq p q) = nzP p && nzP q
+nzP (svm.sBPF.Prog.ite v p q) = nzP p && nzP q
+nzP (svm.sBPF.Prog.loop n k b) = nzP b
+nzP (svm.sBPF.Prog.fail c) = not (eqb c 0)
+nzP (svm.sBPF.Prog.invoke pid ms ds sd) = false
+nzP p = true
+
+pub fail-nz : (p : Prog) (c : ℕ) → failOf p ≡ some c → nzP p ≡ true → not (eqb c 0) ≡ true
+unfolding nzP
+fail-nz p c f h = std.Path.subst (λ z. nzP z ≡ true) (failOf-some p c f) h
+
+pub iter-nz : (f : PS → Lg PS) → ((t : PS) → allNZ (f t).0 ≡ true) → (n k fu : ℕ) (t : PS) → allNZ (iterLg f n k fu t).0 ≡ true
+unfolding iterLg allNZ
+iter-nz f h n k zero t = refl
+iter-nz f h n k (suc fu) t = bcase (ltb (t.1 k) n) (λ e. rw e (allNZ-app (f t).0 _ (h t) (iter-nz f h n k fu _))) (λ e. rw e refl)
+
+pub ex-nz : (e : Env) (p : Prog) (s : PS) → nzP p ≡ true → allNZ (ex e p s).0 ≡ true
+unfolding ex nzP allNZ wdataL
+ex-nz e svm.sBPF.Prog.skip s h = refl
+ex-nz e (svm.sBPF.Prog.seq p q) s h = allNZ-app (ex e p s).0 _ (ex-nz e p s (svm.sBPF.Correct.and-l h)) (ex-nz e q _ (svm.sBPF.CorrectS.and-r2 h))
+ex-nz e (svm.sBPF.Prog.set n v) s h = evL-nz e s.0 s.1 v
+ex-nz e (svm.sBPF.Prog.ite v p q) s h = go (failOf p) (failOf q) refl refl (ex-nz e p s (svm.sBPF.Correct.and-l h)) (ex-nz e q s (svm.sBPF.CorrectS.and-r2 h))
+  where
+    go : (fp fq : Option ℕ) → failOf p ≡ fp → failOf q ≡ fq → allNZ (ex e p s).0 ≡ true → allNZ (ex e q s).0 ≡ true
+      → allNZ (iteL (evL e s.0 s.1 v) (ex e p s) (ex e q s) fp fq).0 ≡ true
+    go fp (some c) ep eq hp hq = allNZ-app (evL e s.0 s.1 v).0 ((not (eqb (evL e s.0 s.1 v).1 0), c) ∷ (ex e p s).0) (evL-nz e s.0 s.1 v) (rw (fail-nz q c eq (svm.sBPF.CorrectS.and-r2 h), hp) refl)
+    go (some c) none ep eq hp hq = allNZ-app (evL e s.0 s.1 v).0 ((eqb (evL e s.0 s.1 v).1 0, c) ∷ (ex e q s).0) (evL-nz e s.0 s.1 v) (rw (fail-nz p c ep (svm.sBPF.Correct.and-l h), hq) refl)
+    go none none ep eq hp hq = allNZ-app (evL e s.0 s.1 v).0 _ (evL-nz e s.0 s.1 v) (cnd (eqb (evL e s.0 s.1 v).1 0) hp hq)
+      where
+        cnd : (b : Bool) → allNZ (ex e p s).0 ≡ true → allNZ (ex e q s).0 ≡ true → allNZ (cond b (ex e q s) (ex e p s)).0 ≡ true
+        cnd true hp hq = hq
+        cnd false hp hq = hp
+ex-nz e (svm.sBPF.Prog.fail c) s h = rw h refl
+ex-nz e (svm.sBPF.Prog.wfld i w o v) s h = allNZ-app (evL e s.0 s.1 o).0 ((evL e s.0 s.1 v).0 ++ (wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).0) (evL-nz e s.0 s.1 o)
+  (allNZ-app (evL e s.0 s.1 v).0 (wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).0 (evL-nz e s.0 s.1 v) refl)
+ex-nz e (svm.sBPF.Prog.wkey i o r) s h = allNZ-app (kL e s.0 r).0 (wdataL e s.0 i 32 o (kL e s.0 r).1).0 (kL-nz e s.0 r) refl
+ex-nz e (svm.sBPF.Prog.wlam i v) s h = allNZ-app (evL e s.0 s.1 v).0 (accT e.ix i) (evL-nz e s.0 s.1 v) refl
+ex-nz e (svm.sBPF.Prog.loop n k b) s h = iter-nz (λ t. ex e b t) (λ t. ex-nz e b t h) n k n _
+ex-nz e (svm.sBPF.Prog.clock a b) s h = refl
+ex-nz e (svm.sBPF.Prog.log5 a b c d f) s h = refl
+ex-nz e (svm.sBPF.Prog.invoke pid ms ds sd) s h = svm.sBPF.CorrectI.ff h
+
+-- a run's error is never 0
+pub exec-nz : (e : Env) (p : Prog) (s : PS) (c : ℕ) → nzP p ≡ true → exec e p s ≡ err c → eqb c 0 ≡ false
+exec-nz e p s c h r = gthen-nz (ex e p s).0 (ex e p s).1 c (ex-nz e p s h) (sym (exec-ex e p s) ∙ r)

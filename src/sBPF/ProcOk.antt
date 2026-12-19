@@ -148,3 +148,19 @@ site-ok X C cs cref c a N j b bb o Ly ag lb nt hi hi10 dp ent f0 f1 la lv nz hb 
           ∙ ap (run C 2) O.5 ∙ ret-fail C o (a N) s w hs pe O.3 nzw in
         (retF s w, 3 + (suc O.1 + 2), omega (O.2, Z.2), rn,
           inr (refl, exec-mark (svm.sBPF.Sim.envOf X) j b (db, L) ∙ y.1 ∙ ap (λ z. svm.Account.err (z.regs 0)) tw)) ]
+
+-- a well-formed program fails only with nonzero codes and makes no CPI
+pub wf-nzP : (p : svm.sBPF.Prog.Prog) → svm.sBPF.CorrectP.wfP p ≡ true → svm.sBPF.ProgSpec.nzP p ≡ true
+unfolding svm.sBPF.CorrectP.wfP svm.sBPF.ProgSpec.nzP
+wf-nzP (svm.sBPF.Prog.seq p q) h = rw (wf-nzP p (svm.sBPF.Correct.and-l h), wf-nzP q (svm.sBPF.CorrectS.and-r2 {a = svm.sBPF.CorrectP.wfP p} h)) refl
+wf-nzP (svm.sBPF.Prog.ite v p q) h = let w = svm.sBPF.CorrectP.wf-ite v p q h in rw (wf-nzP p w.0, wf-nzP q w.1) refl
+wf-nzP (svm.sBPF.Prog.loop n k b) h = wf-nzP b (svm.sBPF.CorrectP.wf-loop n k b h).4
+wf-nzP (svm.sBPF.Prog.fail c) h = rw ((native.Bool.eqb-eq-false_iff c 0).1 (let l = (native.Bool.ltb-eq-true_iff 0 c).0 (svm.sBPF.Correct.and-l h) in λ q. absurd (omega (l, q)))) refl
+wf-nzP (svm.sBPF.Prog.invoke pid ms ds sd) h = svm.sBPF.CorrectI.ff h
+wf-nzP svm.sBPF.Prog.skip h = refl
+wf-nzP (svm.sBPF.Prog.set n v) h = refl
+wf-nzP (svm.sBPF.Prog.wfld i w o v) h = refl
+wf-nzP (svm.sBPF.Prog.wkey i o r) h = refl
+wf-nzP (svm.sBPF.Prog.wlam i v) h = refl
+wf-nzP (svm.sBPF.Prog.clock a b) h = refl
+wf-nzP (svm.sBPF.Prog.log5 a b c d f) h = refl
