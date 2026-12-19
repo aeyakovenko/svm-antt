@@ -6,7 +6,8 @@
 --   * otherwise `cv`'s shape over the optimized operands;
 --   * a header field (data length, lamports, signer, writable) of an account known present, and
 --     account data at a literal offset known in bounds: r2 := table[i]; one load (no account-count
---     guard, no bounds test).
+--     guard, no bounds test);
+--   * 32-byte comparisons through `Opt.Keq` (known accounts' addresses without guards, early exit).
 -- The operands of a binary operation (`opnds`, ending with r1 = a, r2 = b) are a block of their
 -- own, so `Opt.Fast` can also branch on a comparison directly (compare-and-branch).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
@@ -63,6 +64,7 @@ cvO F (dlen i) d = cond (known F (fN (suc i))) (hdrF i 8 80) (cv (dlen i) d)
 cvO F (lam i) d = cond (known F (fN (suc i))) (hdrF i 8 72) (cv (lam i) d)
 cvO F (signer i) d = cond (known F (fN (suc i))) (hdrF i 1 1) (cv (signer i) d)
 cvO F (writable i) d = cond (known F (fN (suc i))) (hdrF i 1 2) (cv (writable i) d)
+cvO F (keq a b) d = svm.sBPF.Opt.Keq.keqO F a b d
 cvO F v d = cv v d
 
 -- the operands of `a op b`: r1 := a, r2 := b
@@ -299,5 +301,6 @@ cvO-ok X C F wx co f (writable i) d o wf h db L T =
     let fo = svm.sBPF.Layout.first-of X.ix i hi in
     unfold ev in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
       ∙ ap ok (sym (svm.sBPF.Layout.rd-writable X.ix db (svm.sBPF.Correct.fi X i) fo.0 fo.2 ∙ rw (svm.sBPF.Correct.isWritable-first X.ix i hi) (unfold svm.sBPF.Prog.b2n in refl))))
+cvO-ok X C F wx co f (keq a b) d o wf h db L T = svm.sBPF.Opt.Keq.keqO-ok X C F db L T a b d o wx co f wf h
 cvO-ok X C F wx co f v d o wf h db L T = cv-ok X C v d o wx co wf h db L T
 
