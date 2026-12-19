@@ -95,3 +95,38 @@ keeps-of-bl X callee me cix db d mts h hb hw sm =
       (λ mc. rw mc refl)),
    (λ k. ((bl k).1 ∙ (sm k).0, ap (λ a. a.owner) ((bl k).0) ∙ (sm k).1, ap (λ a. a.executable) ((bl k).0) ∙ (sm k).2,
           rw (ap (λ a. a.lamports) ((bl k).0)) (sm k).3)))
+
+-- ---- THE WHOLE MODULE ON A DEPOSIT INSTRUCTION (op byte 1): only Deposit's CPI is asked for
+pub ev-op : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (k c : ℕ) → L 0 ≡ c
+  → svm.sBPF.Prog.ev (svm.sBPF.Sim.envOf X) db L (svm.sBPF.Ins.veq (loc 0) (lit k)) ≡ ok (svm.sBPF.Prog.b2n (eqb c k))
+unfolding svm.sBPF.Prog.ev svm.sBPF.Prog.binop
+ev-op X db L k c e = rw e refl
+
+pub set-op : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (r : PS)
+  → exec (svm.sBPF.Sim.envOf X) (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) (db, L) ≡ ok r → r.1 0 ≡ svm.Bytes.rd 1 X.ix.ixd 0
+unfolding exec svm.sBPF.Prog.ev svm.sBPF.Prog.setL
+set-op X db L r h =
+  let r1 = bind-inv (svm.sBPF.Prog.ev (svm.sBPF.Sim.envOf X) db L (svm.sBPF.Prog.ixd 1 (lit 0))) (λ x. ok (db, svm.sBPF.Prog.setL L 0 x)) r h in
+  let v : r1.0 ≡ svm.Bytes.rd 1 X.ix.ixd 0 = sym (ok-inj _ _ (svm.sBPF.CpiDec.cond-inv _ _ _ r1.0 r1.1).1) in
+  ap (λ z. z.1 0) (sym (ok-inj _ _ r1.2)) ∙ svm.sBPF.Sim.setL-at L 0 r1.0 0 ∙ v
+
+pub insFull-callOk-dep : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → DepCall X S call tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack svm.sBPF.InsFull.insFull db L
+unfolding svm.sBPF.InsFull.insFull svm.sBPF.Examples.seqs CallOkI svm.sBPF.Opt.Fast.noInv svm.sBPF.Prog.b2n
+insFull-callOk-dep X S call tx stack op dc db L =
+  (callOk-noInv X S call tx stack (svm.sBPF.Examples.req (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.ixlen) svm.sBPF.Ins.E_IXDATA) refl db L,
+   λ r1 e1. (callOk-noInv X S call tx stack (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) refl r1.0 r1.1,
+   λ r2 e2. let o0 : r2.1 0 ≡ 1 = set-op X r1.0 r1.1 r2 e2 ∙ op in
+     let K : Prog → Type 0 = λ p. CallOkI X S call tx stack p r2.0 r2.1 in
+     let I = svm.sBPF.InsFull.insFull in
+     let D2 : Prog = ite (svm.sBPF.Ins.veq (loc 0) (lit 2)) svm.sBPF.InsFull.withdrawP (ite (svm.sBPF.Ins.veq (loc 0) (lit 3)) svm.sBPF.Ins.closeP
+       (ite (svm.sBPF.Ins.veq (loc 0) (lit 4)) svm.sBPF.Ins.requestP (ite (svm.sBPF.Ins.veq (loc 0) (lit 5)) svm.sBPF.Ins.cancelP (svm.sBPF.Prog.fail svm.sBPF.Ins.E_INSTR)))) in
+     (λ x ex. let x0 : x ≡ 0 = ok-inj _ _ (sym ex ∙ ev-op X r2.0 r2.1 0 1 o0) in
+        std.Path.subst (λ c. cond c (K (ite (svm.sBPF.Ins.veq (loc 0) (lit 1)) svm.sBPF.InsFull.depositP D2)) (K svm.sBPF.InsFull.initP)) (sym (ap (λ z. eqb z 0) x0))
+          (λ y ey. let y1 : y ≡ 1 = ok-inj _ _ (sym ey ∙ ev-op X r2.0 r2.1 1 1 o0) in
+             std.Path.subst (λ c. cond c (K D2) (K svm.sBPF.InsFull.depositP)) (sym (ap (λ z. eqb z 0) y1)) (depositP-callOk X S call tx stack dc r2.0 r2.1)),
+      λ r3 e3. svm.sBPF.Isa.u0)))
+
+-- a registry that runs the callee as is refines it
+pub callRef-lift : (callee : Ix → Db → Res Db) → svm.sBPF.CorrectI.CallRef (svm.Runtime.CpiStep.liftC callee) callee
+callRef-lift callee st c cix d r h = let b = bind-inv (callee cix d) _ r h in b.1 ∙ ap ok (ap (λ z. z.0) (ok-inj _ _ b.2))
