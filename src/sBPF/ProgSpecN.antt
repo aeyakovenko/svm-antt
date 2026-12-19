@@ -235,3 +235,34 @@ evN-eqt F e db l (svm.sBPF.Prog.kw i k) = acc-eqt F e db i
 evN-eqt F e db l (svm.sBPF.Prog.keq a b) = eqt-app F _ _ e db _ _ _ _ (kN-eqt F e db a) (kN-eqt _ e db b)
 evN-eqt F e db l (svm.sBPF.Prog.bin op a b) = eqt-app F _ _ e db _ _ _ _ (evN-eqt F e db l a) (evN-eqt (evN F e db l a).1 e db l b)
 evN-eqt F e db l v = eqt-refl F e db []
+
+-- ---- facts survive writes (lengths, owners, executable flags unchanged)
+pub holds-eq : (F : Fs) (e : Env) (db db' : Db) → ((k : ℕ) → length (db' k).bytes ≡ length (db k).bytes) → ((k : ℕ) → (db' k).owner ≡ (db k).owner)
+  → ((k : ℕ) → (db' k).executable ≡ (db k).executable) → Holds F e db → Holds F e db'
+unfolding svm.sBPF.Prog.canChange
+holds-eq F e db db' hl ho hx h = (h.0, h.1, λ i. rw (hl (key e.ix i)) (h.2 i), λ i c. rw (ho (key e.ix i), hx (key e.ix i)) (h.3 i c))
+
+pub holds-put : (F : Fs) (e : Env) (w : ℕ) (db : Db) (k o x : ℕ) → Holds F e db → Holds F e (put w db k o x)
+unfolding put svm.Account.setData upd
+holds-put F e w db k o x = holds-eq F e db (put w db k o x) (λ j. svm.Account.put-length w db k o x j) (λ j. svm.Account.put-owner w db k o x j)
+  (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) refl) (λ q. rw q refl))
+
+pub holds-lam : (F : Fs) (e : Env) (db : Db) (k x : ℕ) → Holds F e db → Holds F e (upd db k (record (db k) { lamports = x }))
+unfolding upd
+holds-lam F e db k x = holds-eq F e db _ (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) refl) (λ q. rw q refl))
+  (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) refl) (λ q. rw q refl))
+  (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) refl) (λ q. rw q refl))
+
+-- facts survive any CPI-free run
+pub holds-apply : (F : Fs) (e : Env) (es : List svm.Contract.Eff) (db : Db) → Holds F e db → Holds F e (svm.Contract.apply es db)
+unfolding svm.Contract.apply svm.Contract.apply1 svm.Account.setData upd
+holds-apply F e [] db h = h
+holds-apply F e (svm.Contract.wfield w k o v ∷ es) db h = holds-apply F e es _ (holds-put F e w db k o v h)
+holds-apply F e (svm.Contract.wlam k v ∷ es) db h = holds-apply F e es _ (holds-lam F e db k v h)
+holds-apply F e (svm.Contract.wzero k ∷ es) db h = holds-apply F e es _ (holds-eq F e db _
+  (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) (native.List.length-replicate _ 0)) (λ q. rw q refl))
+  (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) refl) (λ q. rw q refl))
+  (λ j. svm.sBPF.StepB.bcase (eqb j k) (λ q. rw (q, (native.Bool.eqb-eq-true_iff j k).0 q) refl) (λ q. rw q refl)) h)
+
+pub holds-run : (F : Fs) (e : Env) (p : Prog) (s t : PS) → svm.sBPF.ProgSpec.noCpi p ≡ true → exec e p s ≡ ok t → Holds F e s.0 → Holds F e t.0
+holds-run F e p s t nc r h = rw (sym (svm.sBPF.ProgSpec.ex-ok e p s t r).1) (rw (svm.sBPF.ProgSpec.db-ex e p s nc) (holds-apply F e _ s.0 h))
