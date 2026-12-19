@@ -418,3 +418,94 @@ wd-p5 e db M n10 lp lr cp cr m4 m6 m7 m9 m10 hb hs hq T kt =
     ∙ svm.sBPF.InsBridge.ex-wfld e d1 L17 1 8 128 (loc 17) mn _ (omega n10) c1 (rw g1 omega) (unfold ev setL in refl)
     ∙ svm.sBPF.InsBridge.ex-wfld e d2 L17 0 8 16 (loc 15) S' _ (omega n10) c2p (rw g2p (omega lp)) (unfold ev setL in refl))
   ∙ tail
+
+-- ---- PART 6 (statements 52..53): the paying branch's requires and the pool-signed Core CPI; the event
+pub mk-core0 : (ix : Ix) → 10 ≤ nAccs ix → svm.sBPF.Prog.metaKeys ix (svm.sBPF.InsFull.coreMetas 0) ≡ ok (svm.sBPF.CpiEnc.keysM ix (svm.sBPF.InsFull.coreMetas 0))
+unfolding svm.sBPF.Prog.metaKeys svm.sBPF.CpiEnc.keysM
+mk-core0 ix h = rw (svm.sBPF.InsBridge.accChk-ok ix 3 (omega h), svm.sBPF.InsBridge.accChk-ok ix 4 (omega h), svm.sBPF.InsBridge.accChk-ok ix 0 (omega h),
+  svm.sBPF.InsBridge.accChk-ok ix 5 (omega h), svm.sBPF.InsBridge.accChk-ok ix 6 (omega h), svm.sBPF.InsBridge.accChk-ok ix 7 (omega h), svm.sBPF.InsBridge.accChk-ok ix 8 (omega h)) refl
+
+abbrev pub wdCpi : Ix → ℕ → ℕ → Ix
+wdCpi ix op amt = svm.sBPF.InsSpec.coreIx ix (key ix 9) (key ix 3 ∷ key ix 4 ∷ key ix 0 ∷ key ix 5 ∷ key ix 6 ∷ key ix 7 ∷ key ix 8 ∷ [])
+  (key ix 3 ∷ key ix 4 ∷ key ix 5 ∷ key ix 7 ∷ []) (key ix 0 ∷ []) op amt
+
+pub cpi-wd : (ix : Ix) (op amt : ℕ)
+  → svm.sBPF.Prog.cpiIx ix (key ix 9) (svm.sBPF.InsFull.coreMetas 0) (svm.sBPF.CpiEnc.keysM ix (svm.sBPF.InsFull.coreMetas 0)) (svm.Bytes.le 1 op ++ (svm.Bytes.le 8 amt ++ []))
+    ≡ wdCpi ix op amt
+unfolding svm.sBPF.Prog.cpiIx svm.sBPF.Prog.pick svm.sBPF.CpiEnc.keysM svm.sBPF.InsSpec.coreIx
+cpi-wd ix op amt = rw (svm.sBPF.InsBridgeD.dat-dep op amt) refl
+
+-- every seed variant passes the seeds' checks, and the CPI is the model's
+pub inv-wd : (e : Env) (db : Db) (L : Loc) (tag : ℕ) (dl : Bool) (op amt : ℕ) → 10 ≤ nAccs e.ix → L 19 ≡ op → L 13 ≡ amt
+  → exec e (svm.sBPF.InsFull.wInvoke tag dl) (db, L) ≡ bind (svm.Cpi.invoke e.callee e.ix.prog (wdCpi e.ix op amt) db) (λ db'. ok (db', L))
+unfolding exec svm.sBPF.Prog.evData ev svm.sBPF.Prog.seedChk
+inv-wd e db L tag dl op amt n10 m19 m13 =
+  let ix = e.ix in
+  let s0 : svm.sBPF.Prog.seedChk e db L (std.Bool.cond dl [ svm.sBPF.Prog.sVal (lit tag), svm.sBPF.Prog.sKey 4, svm.sBPF.Prog.sFld 0 8 8, svm.sBPF.Prog.sFld 0 152 8, svm.sBPF.Prog.sFld 0 4 1 ]
+      [ svm.sBPF.Prog.sVal (lit tag), svm.sBPF.Prog.sKey 4, svm.sBPF.Prog.sFld 0 8 8, svm.sBPF.Prog.sFld 0 4 1 ]) ≡ ok 0 =
+    svm.sBPF.Tail.by-cases dl (λ q. rw (q, svm.sBPF.InsBridge.accChk-ok ix 4 (omega n10), svm.sBPF.InsBridge.accChk-ok ix 0 (omega n10)) refl)
+      (λ q. rw (q, svm.sBPF.InsBridge.accChk-ok ix 4 (omega n10), svm.sBPF.InsBridge.accChk-ok ix 0 (omega n10)) refl) in
+  rw (mk-core0 ix n10, svm.sBPF.InsBridge.accChk-ok ix 9 (omega n10), s0, m19, m13)
+    (ap (λ c. bind (svm.Cpi.invoke e.callee ix.prog c db) (λ db'. ok (db', L))) (cpi-wd ix op amt))
+
+pub cond-same : {A : Type 0} (b : Bool) (x : A) → cond b x x ≡ x
+cond-same true x = refl
+cond-same false x = refl
+
+abbrev pub logT : Prog
+logT = seq (svm.sBPF.Prog.log5 (lit 53) (loc 4) (loc 13) (loc 15) (loc 11)) skip
+
+pub inv-tail : (e : Env) (db : Db) (L : Loc) (tag : ℕ) (dl : Bool) (op amt : ℕ) → 10 ≤ nAccs e.ix → L 19 ≡ op → L 13 ≡ amt
+  → resDb (exec e (seq (svm.sBPF.InsFull.wInvoke tag dl) logT) (db, L)) ≡ svm.Cpi.invoke e.callee e.ix.prog (wdCpi e.ix op amt) db
+unfolding exec
+inv-tail e db L tag dl op amt n10 m19 m13 =
+  ap (λ r. resDb (bind r (λ t. exec e logT t))) (inv-wd e db L tag dl op amt n10 m19 m13)
+  ∙ svm.sBPF.InsBridgeD.res-tail e _ L (lit 53) (loc 4) (loc 13) (loc 15) (loc 11)
+
+-- the delay picks the seeds only: either way the CPI is the model's
+pub kind-tail : (e : Env) (db : Db) (L : Loc) (tag op amt : ℕ) → 10 ≤ nAccs e.ix → L 13 ≡ amt
+  → resDb (exec e (seq (svm.sBPF.Examples.seqs [ set 19 (lit op), ite (svm.sBPF.Ins.vne (loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke tag true) (svm.sBPF.InsFull.wInvoke tag false) ]) logT) (db, L))
+    ≡ svm.Cpi.invoke e.callee e.ix.prog (wdCpi e.ix op amt) db
+unfolding svm.sBPF.InsBridgeD.seqsR
+kind-tail e db L tag op amt n10 m13 =
+  let L19 = setL L 19 op in
+  ap resDb (svm.sBPF.InsBridgeD.ex-seqs e _ logT (db, L) ∙ svm.sBPF.InsBridge.ex-set1 e db L 19 _ op _ (unfold ev in refl)
+    ∙ svm.sBPF.InsBridgeD.ex-seq-ite e _ _ _ logT db L19 (ltb 0 (L19 9)) (svm.sBPF.InsBridge.ev-ne0 e db L19 (loc 9) (L19 9) (unfold ev in refl)))
+  ∙ svm.sBPF.InsBridge.resDb-cond (ltb 0 (L19 9)) _ _
+  ∙ ap (λ y. cond (ltb 0 (L19 9)) y (resDb (exec e (seq (svm.sBPF.InsFull.wInvoke tag false) logT) (db, L19)))) (inv-tail e db L19 tag true op amt n10 (unfold setL in refl) (unfold setL in m13))
+  ∙ ap (λ y. cond (ltb 0 (L19 9)) (svm.Cpi.invoke e.callee e.ix.prog (wdCpi e.ix op amt) db) y) (inv-tail e db L19 tag false op amt n10 (unfold setL in refl) (unfold setL in m13))
+  ∙ cond-same (ltb 0 (L19 9)) _
+
+pub wd-inv : (e : Env) (db : Db) (M : Loc) (k pay : ℕ) → 10 ≤ nAccs e.ix → ((i : ℕ) → i < nAccs e.ix → key e.ix i < svm.sBPF.InsBridgeD.W64 * svm.sBPF.InsBridgeD.W64 * svm.sBPF.InsBridgeD.W64 * svm.sBPF.InsBridgeD.W64)
+  → M 1 ≡ k → M 13 ≡ pay
+  → resDb (exec e (svm.sBPF.Examples.seqs (drop 52 svm.sBPF.InsFull.withdrawL)) (db, M))
+    ≡ cond (ltb 0 pay) (gK (svm.sBPF.InsSpec.payChecks e.ix) (svm.Cpi.invoke e.callee e.ix.prog (wdCpi e.ix (svm.sBPF.InsSpec.withdrawOp k) pay) db)) (ok db)
+unfolding svm.sBPF.Examples.seqs svm.sBPF.InsBridgeD.seqsR gK svm.sBPF.InsSpec.payChecks svm.sBPF.InsSpec.tokProgOk svm.sBPF.InsSpec.withdrawOp binop
+wd-inv e db M k pay n10 kb m1 m13 =
+  let ix = e.ix in
+  let X = svm.Cpi.invoke e.callee ix.prog (wdCpi ix (svm.sBPF.InsSpec.withdrawOp k) pay) db in
+  let Kp : Prog = ite (svm.sBPF.Ins.veq (loc 1) (lit 0))
+    (svm.sBPF.Examples.seqs [ set 19 (lit 9), ite (svm.sBPF.Ins.vne (loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_INS true) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_INS false) ])
+    (svm.sBPF.Examples.seqs [ set 19 (lit 25), ite (svm.sBPF.Ins.vne (loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_BUF true) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_BUF false) ]) in
+  let Pl : List Prog = [ svm.sBPF.Examples.req (svm.sBPF.Prog.writable 3) svm.sBPF.Ins.E_ACCDATA, svm.sBPF.Examples.req (svm.sBPF.Prog.writable 4) svm.sBPF.Ins.E_ACCDATA
+    , svm.sBPF.Examples.req (svm.sBPF.Prog.writable 5) svm.sBPF.Ins.E_ACCDATA, svm.sBPF.Examples.req (svm.sBPF.Prog.writable 7) svm.sBPF.Ins.E_ACCDATA
+    , svm.sBPF.Examples.req (svm.sBPF.Ins.vor (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN) (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN22)) 120, Kp ] in
+  let ek : ev e db M (svm.sBPF.Ins.veq (loc 1) (lit 0)) ≡ ok (b2n (eqb k 0)) = svm.sBPF.InsBridge.ev-eqlit e db M (loc 1) (M 1) 0 (unfold ev in refl) ∙ ap (λ v. ok (b2n (eqb v 0))) m1 in
+  let kt : resDb (exec e (seq Kp logT) (db, M)) ≡ X =
+    ap resDb (svm.sBPF.InsBridgeD.ex-seq-ite e _ _ _ logT db M (eqb k 0) ek) ∙ svm.sBPF.InsBridge.resDb-cond (eqb k 0) _ _
+    ∙ svm.sBPF.Tail.by-cases (eqb k 0)
+        (λ q. svm.sBPF.MulDiv.cond-t (eqb k 0) _ _ q ∙ kind-tail e db M svm.sBPF.InsFull.TAG_INS 9 pay n10 m13 ∙ rw q refl)
+        (λ q. svm.sBPF.MulDiv.cond-f (eqb k 0) _ _ q ∙ kind-tail e db M svm.sBPF.InsFull.TAG_BUF 25 pay n10 m13 ∙ rw q refl) in
+  ap resDb (svm.sBPF.InsBridgeD.ex-seq-ite e _ (svm.sBPF.Examples.seqs Pl) skip logT db M (ltb 0 pay)
+      (svm.sBPF.InsBridge.ev-ltlit e db M 0 (loc 13) pay (unfold ev in ap ok m13)))
+  ∙ svm.sBPF.InsBridge.resDb-cond (ltb 0 pay) _ _
+  ∙ ap (λ y. cond (ltb 0 pay) y (resDb (exec e (seq skip logT) (db, M))))
+      (ap resDb (svm.sBPF.InsBridgeD.ex-seqs e Pl logT (db, M))
+       ∙ svm.sBPF.InsBridge.ex-reqc e _ _ _ db M (isWritable ix 3) _ (svm.sBPF.InsBridge.ev-writable e db M 3 (omega n10)) (λ h3.
+         svm.sBPF.InsBridge.ex-reqc e _ _ _ db M (isWritable ix 4) _ (svm.sBPF.InsBridge.ev-writable e db M 4 (omega n10)) (λ h4.
+         svm.sBPF.InsBridge.ex-reqc e _ _ _ db M (isWritable ix 5) _ (svm.sBPF.InsBridge.ev-writable e db M 5 (omega n10)) (λ h5.
+         svm.sBPF.InsBridge.ex-reqc e _ _ _ db M (isWritable ix 7) _ (svm.sBPF.InsBridge.ev-writable e db M 7 (omega n10)) (λ h7.
+         svm.sBPF.InsBridge.ex-reqc e _ _ _ db M _ X
+           (svm.sBPF.InsBridge.ev-bin e db M oor _ _ _ _ (svm.sBPF.InsBridgeD.ev-keyIs e db M 8 _ (omega n10) (kb 8 (omega n10)) omega)
+              (svm.sBPF.InsBridgeD.ev-keyIs e db M 8 _ (omega n10) (kb 8 (omega n10)) omega) ∙ ap ok (b2n-or _ _)) (λ ht. kt))))))
+  ∙ ap (λ y. cond (ltb 0 pay) (gK (svm.sBPF.InsSpec.payChecks ix) X) y) (unfold exec in refl)
