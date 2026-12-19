@@ -499,3 +499,78 @@ cpI-ok S call tx stack ro X code (invoke pid ms ds sd) o cl db L wx nx hs ht cr 
     (inv-ok S call tx stack ro X code pid ms ds sd o db L wx nx hs ht w.0 w.1 cr ck h)
 cpI-ok S call tx stack ro X code p o cl db L wx nx hs ht cr ck okh h =
   leaf-ok S X code ro (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) p o cl db L wx hs ht okh refl h
+
+-- ==== THE THEOREM: compile-ok for programs with CPIs, on antt-rt's host (any compute budget, any
+-- rodata): from a host state whose region table is Load's, whose CPI is the runtime's sol_invoke for
+-- this instruction and whose table is the accounts, the compiled bytes halt with the program's
+-- result (accounts imaged in memory, r0 = 0) or its error code, or the transaction aborts (faulted).
+abbrev pub RtOutI : svm.sBPF.Sim.Ctx → Prog → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
+RtOutI X p t = ((t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0))))
+  ⊎ (t.stat ≡ svm.sBPF.Isa.faulted)
+
+abbrev pub CfgI : svm.Runtime.Pda.Sha → List ℕ → Prog → svm.sBPF.Isa.CfgH svm.Runtime.sBPFHost.RtH
+CfgI S ro p = svm.Runtime.sBPFHost.rtCfg S (svm.sBPF.Compile.compile p) ro
+
+pub epi-ok : (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (cp : CPT) (p : Prog) (s0 t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
+  → svm.sBPF.Hoare.Reach (CfgI S ro p) s0 t
+  → (((t.pc ≡ 38 + length (svm.sBPF.Compile.cp p)) × PostI X cp true p X.db0 (λ m. 0) t) ⊎ FailI X p X.db0 (λ m. 0) t)
+  → svm.sBPF.Hoare.In (CfgI S ro p) (38 + length (svm.sBPF.Compile.cp p)) [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ]
+  → (u : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.Hoare.Reach (CfgI S ro p) s0 u × RtOutI X p u
+unfolding svm.sBPF.Prog.runP svm.sBPF.Isa.fetch
+epi-ok S ro X cp p s0 t rt (inr (inl fl)) hE = (t, rt, inl (fl.0, inr (rw fl.1 refl)))
+epi-ok S ro X cp p s0 t rt (inr (inr f)) hE = (t, rt, inr f)
+epi-ok S ro X cp p s0 t rt (inl (pt, ps)) hE =
+  let C = CfgI S ro p in
+  let E : List svm.sBPF.Isa.Insn = [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ] in
+  let f0 : svm.sBPF.Isa.fetch C.code t.pc ≡ std.Option.some (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0)) = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) E 0 t hE (pt ∙ omega) omega in
+  let t1 = record t { pc = suc t.pc; regs = svm.sBPF.Isa.setR t.regs 0 0 } in
+  let a1 : svm.sBPF.Isa.step C t ≡ t1 = svm.sBPF.Hoare.step-exec C t _ ps.2.0 f0
+    ∙ svm.sBPF.Hoare.exec-alu64 C t svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0) 0 (unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in refl) in
+  let f1 : svm.sBPF.Isa.fetch C.code t1.pc ≡ std.Option.some svm.sBPF.Isa.exit = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) E 1 t1 hE (ap suc pt ∙ omega) omega in
+  let t2 = record t1 { stat = svm.sBPF.Isa.halted } in
+  let a2 : svm.sBPF.Isa.step C t1 ≡ t2 = svm.sBPF.Hoare.step-exec C t1 _ ps.2.0 f1 ∙ svm.sBPF.Hoare.exec-exit C t1 ps.2.1 in
+  (t2, svm.sBPF.Hoare.reach-trans C _ t t2 rt (2, unfold svm.sBPF.Isa.run in rw (a1, a2) refl),
+   inl (refl, inl (ps.0.0, rw ps.1 refl, unfold svm.sBPF.Isa.setR in refl, ps.2.3)))
+
+pub compile-ok-I : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog)
+  (h0 : svm.Runtime.sBPFHost.RtH)
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → CallRef call X.callee → CallOkI X S call tx stack p → okI true p ≡ true
+  → svm.sBPF.RtLift.RtIA X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) X.db0 h0
+  → (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.Hoare.Reach (CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOutI X p t
+unfolding svm.sBPF.Compile.compile svm.sBPF.Isa.fetch svm.sBPF.Isa.start svm.sBPF.Isa.startH
+compile-ok-I S call tx stack ro X p h0 wx lam nx hs ht cr ck okh i0 =
+  let CP = svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 in
+  let C1 = svm.sBPF.RtLift.refCfg X (svm.sBPF.Compile.compile p) ro in
+  let C2 = CfgI S ro p in
+  let P = svm.sBPF.Compile.prologue in
+  let B = svm.sBPF.Compile.cp p in
+  let E : List svm.sBPF.Isa.Insn = [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ] in
+  let h : svm.sBPF.Hoare.In C2 0 (P ++ (B ++ E)) = λ j jl. ap (svm.sBPF.Isa.fetch C2.code) (native.Nat.zero-add j) in
+  let sm : svm.sBPF.Sim.Same X.db0 X.db0 = λ k. (refl, refl, refl, lam k) in
+  let s0 = svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0) in
+  let pr = svm.sBPF.Prologue.prologue-ok X C1 wx (svm.sBPF.RtLift.refCfg-ok X (svm.sBPF.Compile.compile p) ro) sm (svm.sBPF.Hoare.in-l C2 0 P (B ++ E) h) s0 refl (svm.sBPF.Prologue.start-ok X) in
+  let hB : svm.sBPF.Hoare.In C2 38 B = svm.sBPF.Hoare.in-l C2 38 B E (svm.sBPF.Hoare.in-r C2 0 P (B ++ E) h) in
+  let hE : svm.sBPF.Hoare.In C2 (38 + length B) E = svm.sBPF.Hoare.in-r C2 38 B E (svm.sBPF.Hoare.in-r C2 0 P (B ++ E) h) in
+  let nf : (svm.sBPF.Isa.run C1 pr.1.0 s0).stat ≡ svm.sBPF.Isa.faulted → ⊥ = λ f. run-nf pr.0 pr.3.0 (ap (λ x. x.stat) (sym pr.1.1) ∙ f) in
+  go pr (svm.sBPF.Lift.run-u C1 C2 (svm.sBPF.RtLift.RtIA X CP X.db0) refl refl (svm.sBPF.RtLift.rt-iqA S X (svm.sBPF.Compile.compile p) ro CP X.db0) (svm.sBPF.RtLift.rt-hqA S X (svm.sBPF.Compile.compile p) ro CP X.db0 hs ht)
+         pr.1.0 s0 h0 i0 nf) hB hE
+  where
+    go : (pr : (t : svm.sBPF.Isa.St) × svm.sBPF.Hoare.Reach (svm.sBPF.RtLift.refCfg X (svm.sBPF.Compile.compile p) ro) (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) t
+              × (t.pc ≡ 38) × svm.sBPF.Sim.Rep X X.db0 (λ m. 0) t)
+      → svm.sBPF.Lift.OkN (svm.sBPF.RtLift.refCfg X (svm.sBPF.Compile.compile p) ro) (CfgI S ro p) (svm.sBPF.RtLift.RtIA X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) X.db0)
+           pr.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0
+      → svm.sBPF.Hoare.In (CfgI S ro p) 38 (svm.sBPF.Compile.cp p)
+      → svm.sBPF.Hoare.In (CfgI S ro p) (38 + length (svm.sBPF.Compile.cp p)) [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ]
+      → (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.Hoare.Reach (CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOutI X p t
+    go pr (inr f) hB hE = (_, (pr.1.0, refl), inr f)
+    go pr (inl r) hB hE =
+      let u1 = svm.sBPF.Lift.up pr.0 r.0 in
+      let reach1 : svm.sBPF.Hoare.Reach (CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) u1 = (pr.1.0, r.1 ∙ ap (λ x. svm.sBPF.Lift.up x r.0) pr.1.1) in
+      let pre : PreI X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) true X.db0 (λ m. 0) u1 =
+        (pr.3, r.2.0, r.2.1, λ e. std.Path.subst (λ a. svm.sBPF.RtLift.AgB X.ix a X.db0) (sym r.2.2) (svm.sBPF.RtLift.agb-refl X.ix X.db0)) in
+      let body = cpI-ok S call tx stack ro X (svm.sBPF.Compile.compile p) p 38 true X.db0 (λ m. 0) wx nx hs ht cr ck okh hB u1 pr.2 pre in
+      epi-ok S ro X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) p _ body.0
+        (svm.sBPF.Hoare.reach-trans (CfgI S ro p) _ u1 body.0 reach1 body.1) body.2 hE
