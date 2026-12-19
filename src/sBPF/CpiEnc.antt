@@ -4,7 +4,7 @@
 -- reference machine (lifted to the runtime host by svm.sBPF.Lift), stating the frame bytes written.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.List use length
-from std.Bool use Bool, true, false, cond
+from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
@@ -220,3 +220,214 @@ cpMeta-ok X C db L j i w g o st0 wx co hi hj hw hg h =
     (λ hb23. spec-cons C (((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 50))) B24 P23 P24 P24 R hb23
     (λ h1. spec-stw X C db L (((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 ((svm.sBPF.Compile.INB + 56 * j) + 50) P23 P24 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 1 ((svm.sBPF.Compile.INB + 56 * j) + 50) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
     (λ hb24. svm.sBPF.Hoare.spec-nil C ((((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) P24 R))))))))))))))))))))))))))
+
+-- ---- ALL METAS / INFOS (cpMetas): from meta j on
+unfoldable pub metasW : Ctx → Db → ℕ → List (ℕ × ℕ × ℕ) → List ℕ → List ℕ
+metasW X db j [] sk = sk
+metasW X db j ((i, w, g) ∷ ms) sk = metasW X db (suc j) ms (metaW X db j i w g sk)
+
+unfoldable pub keysM : Ix → List (ℕ × ℕ × ℕ) → List ℕ
+keysM ix [] = []
+keysM ix ((i, w, g) ∷ ms) = key ix i ∷ keysM ix ms
+
+-- account indices below 64, flags 0 / 1
+unfoldable pub wfMs : List (ℕ × ℕ × ℕ) → Bool
+wfMs [] = true
+wfMs ((i, w, g) ∷ ms) = native.Bool.ltb i 64 && (native.Bool.ltb w 2 && (native.Bool.ltb g 2 && wfMs ms))
+
+pub cpMetas-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) (o : ℕ) (st0 : List ℕ)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → wfMs ms ≡ true → j + length ms ≤ 8 → In C o (svm.sBPF.Compile.cpMetas j ms)
+  → Spec C o (svm.sBPF.Compile.cpMetas j ms) (λ s. Rep X db L s × (s.mem.stack ≡ st0))
+      (λ t. Rep X db L t × (svm.sBPF.Prog.metaKeys X.ix ms ≡ ok (keysM X.ix ms)) × (t.mem.stack ≡ metasW X db j ms st0))
+      (λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.metaKeys X.ix ms ≡ err (t.regs 0)))
+unfolding svm.sBPF.Compile.cpMetas metasW keysM wfMs svm.sBPF.Prog.metaKeys
+cpMetas-ok X C db L j [] o st0 wx co wf hl h =
+  spec-mono C o [] (λ s. Rep X db L s × (s.mem.stack ≡ st0)) (λ s. Rep X db L s × (s.mem.stack ≡ st0)) (λ s. Rep X db L s × (s.mem.stack ≡ st0))
+    (λ t. Rep X db L t × (svm.sBPF.Prog.metaKeys X.ix [] ≡ ok []) × (t.mem.stack ≡ st0)) _ _
+    (λ s p. p) (λ t z. (z.0, refl, z.1)) (λ t z. z) (svm.sBPF.Hoare.spec-nil C o _ _)
+cpMetas-ok X C db L j ((i, w, g) ∷ ms) o st0 wx co wf hl h =
+  let A : List Insn = svm.sBPF.Compile.cpMeta j i w g in
+  let Bm : List Insn = svm.sBPF.Compile.cpMetas (suc j) ms in
+  let st1 = metaW X db j i w g st0 in
+  let F = svm.sBPF.Prog.accChk X.ix i ≡ ok (key X.ix i) in
+  let hi : i < 64 = (native.Bool.ltb-eq-true_iff i 64).0 (svm.sBPF.Correct.and-l wf) in
+  let hw : w < 2 = (native.Bool.ltb-eq-true_iff w 2).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-r wf)) in
+  let hg : g < 2 = (native.Bool.ltb-eq-true_iff g 2).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-r (svm.sBPF.Correct.and-r wf))) in
+  let wr' : wfMs ms ≡ true = svm.sBPF.Correct.and-r {a = native.Bool.ltb g 2} (svm.sBPF.Correct.and-r {a = native.Bool.ltb w 2} (svm.sBPF.Correct.and-r {a = native.Bool.ltb i 64} wf)) in
+  let M : St → Type 0 = λ t. (Rep X db L t × (t.mem.stack ≡ st1)) × F in
+  let Post : St → Type 0 = λ t. Rep X db L t × (svm.sBPF.Prog.metaKeys X.ix ((i, w, g) ∷ ms) ≡ ok (keysM X.ix ((i, w, g) ∷ ms))) × (t.mem.stack ≡ metasW X db j ((i, w, g) ∷ ms) st0) in
+  let R : St → Type 0 = λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.metaKeys X.ix ((i, w, g) ∷ ms) ≡ err (t.regs 0)) in
+  spec-seq C o A Bm _ M Post R
+    (spec-mono C o A _ _ _ M _ R (λ s p. p) (λ t z. ((z.0, z.2), z.1)) (λ t z. (z.0, rw z.1 refl))
+      (cpMeta-ok X C db L j i w g o st0 wx co hi (omega hl) (omega hw) (omega hg) (in-l C o A Bm h)))
+    (spec-mono C (o + length A) Bm M M _ Post _ R (λ s p. p) (λ t z. (z.0.0, rw (z.1, z.0.1) refl, z.0.2)) (λ t z. (z.0.0, rw (z.1, z.0.1) refl))
+      (svm.sBPF.Hoare.spec-hyp C (o + length A) Bm _ _ _ F (λ ha.
+        cpMetas-ok X C db L (suc j) ms (o + length A) st1 wx co wr' (omega hl) (in-r C o A Bm h))))
+
+-- ---- simple values (a local or a literal): one load, the stack untouched
+unfoldable pub simpleV : svm.sBPF.Prog.Val → Bool
+simpleV (svm.sBPF.Prog.lit n) = native.Bool.ltb n U64
+simpleV (svm.sBPF.Prog.loc n) = native.Bool.ltb n 192
+simpleV v = false
+
+unfoldable pub svv : svm.sBPF.Prog.Loc → svm.sBPF.Prog.Val → ℕ
+svv L (svm.sBPF.Prog.lit n) = n
+svv L (svm.sBPF.Prog.loc n) = L n
+svv L v = 0
+
+pub ev-sv : (X : Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (v : svm.sBPF.Prog.Val) → simpleV v ≡ true
+  → svm.sBPF.Prog.ev (svm.sBPF.Sim.envOf X) db L v ≡ ok (svv L v)
+unfolding simpleV svv svm.sBPF.Prog.ev
+ev-sv X db L (svm.sBPF.Prog.lit n) h = refl
+ev-sv X db L (svm.sBPF.Prog.loc n) h = refl
+ev-sv X db L svm.sBPF.Prog.nacc h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L svm.sBPF.Prog.ixlen h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.ixd w o) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.dat i w o) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.dlen i) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.lam i) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.signer i) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.writable i) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.keq a b) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.bin op a b) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+ev-sv X db L (svm.sBPF.Prog.kw i k) h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+
+pub spec-sv : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (v : svm.sBPF.Prog.Val) (o : ℕ) (st0 : List ℕ) (R : St → Type 0) → simpleV v ≡ true
+  → In C o (svm.sBPF.Compile.cv v 0)
+  → Spec C o (svm.sBPF.Compile.cv v 0) (λ s. Rep X db L s × (s.mem.stack ≡ st0)) (λ t. Rep X db L t × (t.mem.stack ≡ st0) × (t.regs 1 ≡ svv L v)) R
+unfolding simpleV svv svm.sBPF.Compile.cv svm.sBPF.Isa.fetch
+spec-sv X C db L (svm.sBPF.Prog.lit n) o st0 R hv h =
+  spec-one C o [ svm.sBPF.Isa.lddw 1 n, svm.sBPF.Isa.lddw2 (n / 4294967296) ] (svm.sBPF.Isa.lddw 1 n) _ _ _ h omega refl (λ s e p.
+    let ex = svm.sBPF.Hoare.exec-lddw C s 1 n in
+    (p.0.0, rw ex (rw e omega), rw ex (rep-reg X db L s (suc (suc s.pc)) 1 (n % U64) (λ z. absurd omega) p.0, p.1,
+      setR-same s.regs 1 _ ∙ omega ((native.Bool.ltb-eq-true_iff n U64).0 hv))))
+spec-sv X C db L (svm.sBPF.Prog.loc n) o st0 R hv h =
+  svm.sBPF.Correct.spec-ldf X C db L o 1 (8 * n) _ _ R (omega ((native.Bool.ltb-eq-true_iff n 192).0 hv)) h (λ s p.
+    (p.0, (rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.stack (8 * n)) (λ z. absurd omega) p.0, p.1,
+      setR-same s.regs 1 _ ∙ p.0.4.1 n ((native.Bool.ltb-eq-true_iff n 192).0 hv))))
+spec-sv X C db L svm.sBPF.Prog.nacc o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L svm.sBPF.Prog.ixlen o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.ixd w a) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.dat i w a) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.dlen i) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.lam i) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.signer i) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.writable i) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.keq a b) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.bin op a b) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+spec-sv X C db L (svm.sBPF.Prog.kw i k) o st0 R hv h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) hv svm.sBPF.Isa.u0)
+
+-- ---- THE INSTRUCTION DATA (cpData): each field at DTB + off
+unfoldable pub okv : Res ℕ → ℕ
+okv (ok x) = x
+okv (err c) = 0
+
+abbrev pub wd : ℕ → ℕ → ℕ
+wd x k = x / 2 ^ (64 * k) % 18446744073709551616
+
+unfoldable pub datW : Ctx → Db → svm.sBPF.Prog.Loc → ℕ → List svm.sBPF.Prog.DField → List ℕ → List ℕ
+datW X db L off [] sk = sk
+datW X db L off (svm.sBPF.Prog.dv w v ∷ ds) sk = datW X db L (off + w) ds (wr w sk (svm.sBPF.Compile.DTB + off) (svv L v))
+datW X db L off (svm.sBPF.Prog.dk r ∷ ds) sk =
+  let x = okv (svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r) in let b = svm.sBPF.Compile.DTB + off in
+  datW X db L (off + 32) ds (wr 8 (wr 8 (wr 8 (wr 8 sk b (wd x 0)) (b + 8) (wd x 1)) (b + 16) (wd x 2)) (b + 24) (wd x 3))
+
+unfoldable pub datB : Ctx → Db → svm.sBPF.Prog.Loc → List svm.sBPF.Prog.DField → List ℕ
+datB X db L [] = []
+datB X db L (svm.sBPF.Prog.dv w v ∷ ds) = svm.Bytes.le w (svv L v) ++ datB X db L ds
+datB X db L (svm.sBPF.Prog.dk r ∷ ds) = svm.Bytes.le 32 (okv (svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r)) ++ datB X db L ds
+
+-- widths 1 / 2 / 4 / 8, simple values, well-formed 32-byte references
+unfoldable pub wfDs : List svm.sBPF.Prog.DField → Bool
+wfDs [] = true
+wfDs (svm.sBPF.Prog.dv w v ∷ ds) = svm.sBPF.Correct.isW w && (simpleV v && wfDs ds)
+wfDs (svm.sBPF.Prog.dk r ∷ ds) = svm.sBPF.Correct.wfK r && wfDs ds
+
+-- one word of a 32-byte value (r2 = its address) into the frame
+pub kword-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (r : svm.sBPF.Prog.KRef) (k b q : ℕ) (S : List ℕ) (R : St → Type 0)
+  → svm.sBPF.Correct.CfgOk X C → k < 4 → 2336 ≤ b → b + 8 ≤ 4096
+  → In C q [ ldx 8 3 2 (8 * k), stx 8 10 3 (61440 + b) ]
+  → Spec C q [ ldx 8 3 2 (8 * k), stx 8 10 3 (61440 + b) ]
+      (λ t. Rep X db L t × svm.sBPF.Correct.KAt X db r (t.regs 2) × (t.mem.stack ≡ S))
+      (λ t. Rep X db L t × svm.sBPF.Correct.KAt X db r (t.regs 2) × (t.mem.stack ≡ wr 8 S b (wd (okv (svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r)) k))) R
+unfolding okv
+kword-ok X C db L r k b q S R co kl lb ub h =
+  let c1 : List Insn = [ ldx 8 3 2 (8 * k) ] in let c2 : List Insn = [ stx 8 10 3 (61440 + b) ] in
+  let M : St → Type 0 = λ t. Rep X db L t × svm.sBPF.Correct.KAt X db r (t.regs 2) × (t.mem.stack ≡ S)
+    × (t.regs 3 ≡ wd (okv (svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r)) k) in
+  spec-seq C q c1 c2 _ M _ R
+    (svm.sBPF.Correct.spec-ldin C q 8 3 2 (8 * k) _ M R (in-l C q c1 c2 h) (λ s z.
+      (z.0.0, z.1.0, z.1.1, omega, omega (z.1.3.2), rw (z.0.3, svm.sBPF.Correct.len-image-eq X db z.0.5) (omega (z.1.3.1)),
+       co _ 8 false ∙ z.1.3.0 k kl,
+       (rep-reg X db L s (suc s.pc) 3 (rd 8 s.mem.input (z.1.0 + 8 * k)) (λ e. absurd omega) z.0,
+        rw (setR-other s.regs 3 (rd 8 s.mem.input (z.1.0 + 8 * k)) 2 (λ e. absurd omega)) z.1, z.2,
+        setR-same s.regs 3 _ ∙ rw (z.0.3, z.1.2) (sym (svm.sBPF.Correct.kw-word k (rd 32 (image X.ix db) z.1.0) (image X.ix db) z.1.0 kl refl))))))
+    (spec-stw X C db L (q + 1) 8 3 b M _ R ub (omega ub) (in-r C q c1 c2 h) (λ s z.
+      (z.0, (rep-stk X db L s (suc s.pc) 8 b (s.regs 3) lb z.0, z.1, rw (z.2, z.3) refl))))
+
+pub cpData-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (off : ℕ) (ds : List svm.sBPF.Prog.DField) (o : ℕ) (st0 : List ℕ)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → wfDs ds ≡ true → off + svm.sBPF.Compile.dataLen ds ≤ 64 → In C o (svm.sBPF.Compile.cpData off ds)
+  → Spec C o (svm.sBPF.Compile.cpData off ds) (λ s. Rep X db L s × (s.mem.stack ≡ st0))
+      (λ t. Rep X db L t × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L ds ≡ ok (datB X db L ds)) × (t.mem.stack ≡ datW X db L off ds st0))
+      (λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L ds ≡ err (t.regs 0)))
+unfolding svm.sBPF.Compile.cpData svm.sBPF.Compile.dataLen datW datB wfDs svm.sBPF.Prog.evData okv
+cpData-ok X C db L off [] o st0 wx co wf hl h =
+  spec-mono C o [] (λ s. Rep X db L s × (s.mem.stack ≡ st0)) (λ s. Rep X db L s × (s.mem.stack ≡ st0)) (λ s. Rep X db L s × (s.mem.stack ≡ st0))
+    (λ t. Rep X db L t × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L [] ≡ ok []) × (t.mem.stack ≡ st0)) _ _
+    (λ s p. p) (λ t z. (z.0, refl, z.1)) (λ t z. z) (svm.sBPF.Hoare.spec-nil C o _ _)
+cpData-ok X C db L off (svm.sBPF.Prog.dv w v ∷ ds) o st0 wx co wf hl h =
+  let hv : simpleV v ≡ true = svm.sBPF.Correct.and-l {b = wfDs ds} (svm.sBPF.Correct.and-r {a = svm.sBPF.Correct.isW w} wf) in
+  let wr' : wfDs ds ≡ true = svm.sBPF.Correct.and-r {a = simpleV v} (svm.sBPF.Correct.and-r {a = svm.sBPF.Correct.isW w} wf) in
+  let b = svm.sBPF.Compile.DTB + off in
+  let A : List Insn = svm.sBPF.Compile.cv v 0 in
+  let rest : List Insn = svm.sBPF.Compile.cpData (off + w) ds in
+  let st1 = wr w st0 b (svv L v) in
+  let M1 : St → Type 0 = λ t. Rep X db L t × (t.mem.stack ≡ st0) × (t.regs 1 ≡ svv L v) in
+  let M2 : St → Type 0 = λ t. Rep X db L t × (t.mem.stack ≡ st1) in
+  let Post : St → Type 0 = λ t. Rep X db L t × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L (svm.sBPF.Prog.dv w v ∷ ds) ≡ ok (datB X db L (svm.sBPF.Prog.dv w v ∷ ds)))
+    × (t.mem.stack ≡ datW X db L off (svm.sBPF.Prog.dv w v ∷ ds) st0) in
+  let R : St → Type 0 = λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L (svm.sBPF.Prog.dv w v ∷ ds) ≡ err (t.regs 0)) in
+  let h2 = in-r C o A (stx w 10 1 (61440 + b) ∷ rest) h in
+  spec-seq C o A (stx w 10 1 (61440 + b) ∷ rest) _ M1 Post R
+    (spec-sv X C db L v o st0 R hv (in-l C o A (stx w 10 1 (61440 + b) ∷ rest) h))
+    (spec-cons C (o + length A) (stx w 10 1 (61440 + b)) rest M1 M2 Post R h2
+      (λ h1. spec-stw X C db L (o + length A) w 1 b M1 M2 R (omega hl) (omega hl) h1 (λ s z.
+         (z.0, (rep-stk X db L s (suc s.pc) w b (s.regs 1) omega z.0, rw (z.1, z.2) refl))))
+      (λ h3. spec-mono C (o + length A + 1) rest M2 M2 _ Post _ R (λ s p. p)
+         (λ t z. (z.0, rw (ev-sv X db L v hv, z.1) refl, z.2)) (λ t z. (z.0, rw (ev-sv X db L v hv, z.1) refl))
+         (cpData-ok X C db L (off + w) ds (o + length A + 1) st1 wx co wr' (omega hl) h3)))
+cpData-ok X C db L off (svm.sBPF.Prog.dk r ∷ ds) o st0 wx co wf hl h =
+  let hk : svm.sBPF.Correct.wfK r ≡ true = svm.sBPF.Correct.and-l {b = wfDs ds} wf in
+  let wr' : wfDs ds ≡ true = svm.sBPF.Correct.and-r {a = svm.sBPF.Correct.wfK r} wf in
+  let x = okv (svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r) in
+  let b = svm.sBPF.Compile.DTB + off in
+  let A : List Insn = svm.sBPF.Compile.kaddr r in
+  let w0 : List Insn = [ ldx 8 3 2 (8 * 0), stx 8 10 3 (61440 + b) ] in
+  let w1 : List Insn = [ ldx 8 3 2 (8 * 1), stx 8 10 3 (61440 + (b + 8)) ] in
+  let w2 : List Insn = [ ldx 8 3 2 (8 * 2), stx 8 10 3 (61440 + (b + 16)) ] in
+  let w3 : List Insn = [ ldx 8 3 2 (8 * 3), stx 8 10 3 (61440 + (b + 24)) ] in
+  let rest : List Insn = svm.sBPF.Compile.cpData (off + 32) ds in
+  let S1 = wr 8 st0 b (wd x 0) in let S2 = wr 8 S1 (b + 8) (wd x 1) in let S3 = wr 8 S2 (b + 16) (wd x 2) in let S4 = wr 8 S3 (b + 24) (wd x 3) in
+  let K : List ℕ → St → Type 0 = λ S t. Rep X db L t × svm.sBPF.Correct.KAt X db r (t.regs 2) × (t.mem.stack ≡ S) in
+  let F = svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r ≡ ok x in
+  let Post : St → Type 0 = λ t. Rep X db L t × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L (svm.sBPF.Prog.dk r ∷ ds) ≡ ok (datB X db L (svm.sBPF.Prog.dk r ∷ ds)))
+    × (t.mem.stack ≡ datW X db L off (svm.sBPF.Prog.dk r ∷ ds) st0) in
+  let R : St → Type 0 = λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L (svm.sBPF.Prog.dk r ∷ ds) ≡ err (t.regs 0)) in
+  let W : List Insn = w0 ++ (w1 ++ (w2 ++ w3)) in
+  let hW = in-r C o A (W ++ rest) h in
+  let q = o + length A in
+  spec-seq C o A (W ++ rest) _ (K st0) Post R
+    (spec-mono C o A (λ s. Rep X db L s × (s.mem.stack ≡ st0)) _
+       (λ t. Rep X db L t × (t.mem.stack ≡ st0) × svm.sBPF.Correct.KAt X db r (t.regs 2)) (K st0)
+       (λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.kref (svm.sBPF.Sim.envOf X) db r ≡ err (t.regs 0)) × (t.mem.stack ≡ st0)) R
+       (λ s p. p) (λ t z. (z.0, z.2, z.1)) (λ t z. (z.0, rw z.1 refl))
+       (svm.sBPF.Correct.kaddr-ok X C db L (λ s. s.mem.stack ≡ st0) r o wx co hk ((λ s p r' v c e. e), (λ s p e. e), (λ s p v e. e)) (in-l C o A (W ++ rest) h)))
+    (spec-seq C q W rest (K st0) (K S4) Post R
+      (spec-seq C q w0 (w1 ++ (w2 ++ w3)) _ (K S1) _ R (kword-ok X C db L r 0 b q st0 R co omega omega (omega hl) (in-l C q w0 _ (in-l C q W rest hW)))
+       (spec-seq C (q + 2) w1 (w2 ++ w3) _ (K S2) _ R (kword-ok X C db L r 1 (b + 8) (q + 2) S1 R co omega omega (omega hl) (in-l C (q + 2) w1 _ (in-r C q w0 _ (in-l C q W rest hW))))
+        (spec-seq C (q + 2 + 2) w2 w3 _ (K S3) _ R (kword-ok X C db L r 2 (b + 16) (q + 2 + 2) S2 R co omega omega (omega hl) (in-l C (q + 2 + 2) w2 w3 (in-r C (q + 2) w1 _ (in-r C q w0 _ (in-l C q W rest hW)))))
+          (kword-ok X C db L r 3 (b + 24) (q + 2 + 2 + 2) S3 R co omega omega (omega hl) (in-r C (q + 2 + 2) w2 w3 (in-r C (q + 2) w1 _ (in-r C q w0 _ (in-l C q W rest hW))))))))
+      (spec-mono C (q + length W) rest (λ s. (Rep X db L s × (s.mem.stack ≡ S4)) × F) (K S4) _ Post _ R
+         (λ s z. ((z.0, z.2), rw z.1.2 refl)) (λ t z. (z.0.0, rw (z.1, z.0.1) refl, z.0.2)) (λ t z. (z.0.0, rw (z.1, z.0.1) refl))
+         (svm.sBPF.Hoare.spec-hyp C (q + length W) rest _ _ _ F (λ ha.
+           cpData-ok X C db L (off + 32) ds (q + length W) S4 wx co wr' (omega hl) (in-r C q W rest hW)))))
