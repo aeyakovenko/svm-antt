@@ -11,7 +11,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
 from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌
-from svm.Sbf.Isa use Insn, Src, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
+from svm.Sbf.Isa use Insn, Src, Cnd, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
 from svm.Sbf.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
 from svm.Sbf.Host use H_CLOCK
@@ -52,17 +52,21 @@ ldi r v = [ lddw r v, lddw2 (v / 4294967296) ]
 abbrev pub failS : ℕ → List Insn
 failS c = ldi 0 c ++ [ exit ]
 
+-- continue if `cnd k (r d) src` holds, else return c (the one shape of every check)
+abbrev pub guard : Cnd → ℕ → Src → ℕ → List Insn
+guard k d src c = jmp k d src 3 ∷ failS c
+
 -- r2 := the slot address of account i, or fail NOT_ENOUGH_ACCOUNT_KEYS
 abbrev pub accAddr : ℕ → List Insn
-accAddr i = [ ldx 8 2 10 (fo NACCB), jmp jgt 2 (imm i) 3 ] ++ failS E_KEYS ++ [ ldx 8 2 10 (offTbl i) ]
+accAddr i = ldx 8 2 10 (fo NACCB) ∷ (guard jgt 2 (imm i) E_KEYS ++ [ ldx 8 2 10 (offTbl i) ])
 
 -- r2 := the VM address of a 32-byte value (checks as `kref`); uses r3
 unfoldable pub kaddr : KRef → List Insn
 kaddr (kKey i) = accAddr i ++ [ alu64 aadd 2 (imm 8) ]
 kaddr (kOwner i) = accAddr i ++ [ alu64 aadd 2 (imm 40) ]
 kaddr kProg = [ ldx 8 2 10 (fo PIDB) ]
-kaddr (kFld i o) = accAddr i ++ [ ldx 8 3 2 80, jmp jlt 3 (imm (o + 32)) 2, alu64 aadd 2 (imm (88 + o)), ja 3 ] ++ failS E_SMALL
-kaddr (kIxd o) = [ ldx 8 3 10 (fo IXLENB), jmp jlt 3 (imm (o + 32)) 3, ldx 8 2 10 (fo IXDB), alu64 aadd 2 (imm o), ja 3 ] ++ failS E_IXDATA
+kaddr (kFld i o) = accAddr i ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm (o + 32)) E_SMALL ++ [ alu64 aadd 2 (imm (88 + o)) ]))
+kaddr (kIxd o) = ldx 8 3 10 (fo IXLENB) ∷ (guard jge 3 (imm (o + 32)) E_IXDATA ++ [ ldx 8 2 10 (fo IXDB), alu64 aadd 2 (imm o) ])
 
 -- r1 := op r1 r2
 unfoldable pub opc : Op → List Insn
@@ -81,52 +85,53 @@ opc cne = [ alu64 amov 3 (imm 1), jmp jne 1 (reg 2) 1, alu64 amov 3 (imm 0), alu
 opc clt = [ alu64 amov 3 (imm 1), jmp jlt 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
 opc cle = [ alu64 amov 3 (imm 1), jmp jle 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
 
+-- r1 := 1 if the 32 bytes at r3 and r2 are equal, else 0; uses r4 r5
+abbrev pub cmp32 : List Insn
+cmp32 = [ alu64 amov 1 (imm 0)
+  , ldx 8 4 3 0, ldx 8 5 2 0, jmp jne 4 (reg 5) 10
+  , ldx 8 4 3 8, ldx 8 5 2 8, jmp jne 4 (reg 5) 7
+  , ldx 8 4 3 16, ldx 8 5 2 16, jmp jne 4 (reg 5) 4
+  , ldx 8 4 3 24, ldx 8 5 2 24, jmp jne 4 (reg 5) 1
+  , alu64 amov 1 (imm 1) ]
+
 -- r1 := value of v; temporaries d.. are scratch
 unfoldable pub cv : Val → ℕ → List Insn
 cv (lit n) d = ldi 1 n
 cv (loc n) d = [ ldx 8 1 10 (offL n) ]
 cv nacc d = [ ldx 8 1 10 (fo NACCB) ]
 cv ixlen d = [ ldx 8 1 10 (fo IXLENB) ]
-cv (ixd w o) d = cv o d ++ ([ ldx 8 2 10 (fo IXLENB), jmp jlt 2 (imm w) 6, alu64 asub 2 (imm w), jmp jgt 1 (reg 2) 4
-  , ldx 8 2 10 (fo IXDB), alu64 aadd 1 (reg 2), ldx w 1 1 0, ja 3 ] ++ failS E_IXDATA)
-cv (dat i w o) d = cv o d ++ (accAddr i ++ ([ ldx 8 3 2 80, jmp jlt 3 (imm w) 5, alu64 asub 3 (imm w), jmp jgt 1 (reg 3) 3
-  , alu64 aadd 1 (reg 2), ldx w 1 1 88, ja 3 ] ++ failS E_SMALL))
+cv (ixd w o) d = cv o d ++ (ldx 8 2 10 (fo IXLENB) ∷ (guard jge 2 (imm w) E_IXDATA ++ (alu64 asub 2 (imm w)
+  ∷ (guard jle 1 (reg 2) E_IXDATA ++ [ ldx 8 2 10 (fo IXDB), alu64 aadd 1 (reg 2), ldx w 1 1 0 ]))))
+cv (dat i w o) d = cv o d ++ (accAddr i ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm w) E_SMALL ++ (alu64 asub 3 (imm w)
+  ∷ (guard jle 1 (reg 3) E_SMALL ++ [ alu64 aadd 1 (reg 2), ldx w 1 1 88 ])))))
 cv (dlen i) d = accAddr i ++ [ ldx 8 1 2 80 ]
 cv (lam i) d = accAddr i ++ [ ldx 8 1 2 72 ]
 cv (signer i) d = accAddr i ++ [ ldx 1 1 2 1 ]
 cv (writable i) d = accAddr i ++ [ ldx 1 1 2 2 ]
-cv (keq a b) d = kaddr a ++ ([ stx 8 10 2 (offT d) ] ++ (kaddr b ++
-  [ ldx 8 3 10 (offT d), alu64 amov 1 (imm 0)
-  , ldx 8 4 3 0, ldx 8 5 2 0, jmp jne 4 (reg 5) 10
-  , ldx 8 4 3 8, ldx 8 5 2 8, jmp jne 4 (reg 5) 7
-  , ldx 8 4 3 16, ldx 8 5 2 16, jmp jne 4 (reg 5) 4
-  , ldx 8 4 3 24, ldx 8 5 2 24, jmp jne 4 (reg 5) 1
-  , alu64 amov 1 (imm 1) ]))
-cv (bin op a b) d = cv a d ++ ([ stx 8 10 1 (offT d) ] ++ (cv b (suc d) ++ ([ alu64 amov 2 (reg 1), ldx 8 1 10 (offT d) ] ++ opc op)))
+cv (keq a b) d = kaddr a ++ (stx 8 10 2 (offT d) ∷ (kaddr b ++ (ldx 8 3 10 (offT d) ∷ cmp32)))
+cv (bin op a b) d = cv a d ++ (stx 8 10 1 (offT d) ∷ (cv b (suc d) ++ (alu64 amov 2 (reg 1) ∷ (ldx 8 1 10 (offT d) ∷ opc op))))
 
--- the changeability check of the slot at r2 (writable flag, not executable, owner = program id);
--- jumps to block index t (the IMMUTABLE stub) on failure; uses r0 r3 r4
-abbrev pub chg : ℕ → List Insn
-chg t = [ ldx 1 3 2 2, jmp jne 3 (imm 1) (t - 2), ldx 1 3 2 3, jmp jne 3 (imm 0) (t - 4)
-  , ldx 8 4 10 (fo PIDB)
-  , ldx 8 3 2 40, ldx 8 0 4 0, jmp jne 3 (reg 0) (t - 8)
-  , ldx 8 3 2 48, ldx 8 0 4 8, jmp jne 3 (reg 0) (t - 11)
-  , ldx 8 3 2 56, ldx 8 0 4 16, jmp jne 3 (reg 0) (t - 14)
-  , ldx 8 3 2 64, ldx 8 0 4 24, jmp jne 3 (reg 0) (t - 17) ]
+-- the changeability check of the slot at r2: writable flag, not executable, owner = program id;
+-- else IMMUTABLE. Uses r0 r3 r4
+abbrev pub chgWord : ℕ → List Insn
+chgWord k = ldx 8 3 2 (40 + 8 * k) ∷ (ldx 8 0 4 (8 * k) ∷ guard jeq 3 (reg 0) E_IMMUTABLE)
+
+abbrev pub chg : List Insn
+chg = ldx 1 3 2 2 ∷ (guard jeq 3 (imm 1) E_IMMUTABLE ++ (ldx 1 3 2 3 ∷ (guard jeq 3 (imm 0) E_IMMUTABLE
+  ++ (ldx 8 4 10 (fo PIDB) ∷ (chgWord 0 ++ (chgWord 1 ++ (chgWord 2 ++ chgWord 3)))))))
 
 unfoldable pub cp : Prog → List Insn
 cp skip = []
 cp (seq p q) = cp p ++ cp q
 cp (set n v) = cv v 0 ++ [ stx 8 10 1 (offL n) ]
-cp (ite v p q) = cv v 0 ++ ([ jmp jeq 1 (imm 0) (suc (length (cp p))) ] ++ (cp p ++ ([ ja (length (cp q)) ] ++ cp q)))
+cp (ite v p q) = cv v 0 ++ (jmp jeq 1 (imm 0) (suc (length (cp p))) ∷ (cp p ++ (ja (length (cp q)) ∷ cp q)))
 cp (fail c) = failS c
-cp (wfld i w o v) = cv o 0 ++ ([ stx 8 10 1 (offT 0) ] ++ (cv v 1 ++ ([ alu64 amov 5 (reg 1), ldx 8 1 10 (offT 0) ] ++ (accAddr i ++
-  (chg 24 ++ ([ ldx 8 3 2 80, jmp jlt 3 (imm w) 8, alu64 asub 3 (imm w), jmp jgt 1 (reg 3) 6, alu64 aadd 1 (reg 2), stx w 1 5 88, ja 6 ]
-    ++ (failS E_IMMUTABLE ++ failS E_SMALL)))))))
-cp (wkey i o r) = kaddr r ++ ([ alu64 amov 5 (reg 2) ] ++ (accAddr i ++ (chg 28 ++
-  ([ ldx 8 3 2 80, jmp jlt 3 (imm (o + 32)) 12, ldx 8 1 5 0, ldx 8 3 5 8, ldx 8 4 5 16, ldx 8 0 5 24
-   , stx 8 2 1 (88 + o), stx 8 2 3 (96 + o), stx 8 2 4 (104 + o), stx 8 2 0 (112 + o), ja 6 ]
-    ++ (failS E_IMMUTABLE ++ failS E_SMALL)))))
+cp (wfld i w o v) = cv o 0 ++ (stx 8 10 1 (offT 0) ∷ (cv v 1 ++ (alu64 amov 5 (reg 1) ∷ (ldx 8 1 10 (offT 0) ∷ (accAddr i ++ (chg
+  ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm w) E_SMALL ++ (alu64 asub 3 (imm w) ∷ (guard jle 1 (reg 3) E_SMALL
+  ++ [ alu64 aadd 1 (reg 2), stx w 1 5 88 ]))))))))))
+cp (wkey i o r) = kaddr r ++ (alu64 amov 5 (reg 2) ∷ (accAddr i ++ (chg ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm (o + 32)) E_SMALL
+  ++ [ ldx 8 1 5 0, ldx 8 3 5 8, ldx 8 4 5 16, ldx 8 0 5 24
+     , stx 8 2 1 (88 + o), stx 8 2 3 (96 + o), stx 8 2 4 (104 + o), stx 8 2 0 (112 + o) ])))))
 cp (wlam i v) = cv v 0 ++ (accAddr i ++ [ stx 8 2 1 72 ])
 cp (loop n k body) = [ st 8 10 (offL k) 0, ldx 8 1 10 (offL k), jmp jge 1 (imm n) (length (cp body) + 4) ]
   ++ (cp body ++ [ ldx 8 1 10 (offL k), alu64 aadd 1 (imm 1), stx 8 10 1 (offL k), ja (65536 - (length (cp body) + 6)) ])
