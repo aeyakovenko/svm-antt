@@ -247,3 +247,59 @@ dup-first X j d h =
   let lt = firstIdx-lt X.ix.accs (key X.ix j) j (unfold isDup in d) in
   let fk = svm.Serial.firstIdx-key X.ix (key X.ix j) (unfold key in svm.Serial.mem-get X.ix.accs j h) in
   (lt, rw fk.1 refl)
+
+abbrev pub D0 : svm.Sbf.Sim.Ctx → ℕ → St → Type 0
+D0 X j s = (s.regs 3 ≡ svm.Sbf.Sim.MMI + sa X j) × (s.regs 4 ≡ j) × (j < nAccs X.ix) × (isDup X.ix j ≡ true)
+
+pub w8-ok : (X : svm.Sbf.Sim.Ctx) (C : Cfg) (j o : ℕ) (R : St → Type 0) → svm.Sbf.Correct.WfX X → j < 64
+  → svm.Sbf.Hoare.In C o W8c
+  → svm.Sbf.Hoare.Spec C o W8c (λ s. Wk X j s × Dp X j s) (λ t. Wk X (suc j) t × D0 X j t) R
+unfolding setR
+w8-ok X C j o R wx jl h =
+  let m = firstIdx (key X.ix j) X.ix.accs in
+  let c0 : List Insn = [ alu64 amov 0 (reg 5) ] in let c1 : List Insn = [ alu64 svm.Sbf.Isa.alsh 0 (imm 3) ] in
+  let c2 : List Insn = [ alu64 aadd 0 (reg 10) ] in let c3 : List Insn = [ ldx 8 0 0 (61440 + svm.Sbf.Compile.TBLB) ] in
+  let c4 : List Insn = [ alu64 amov 5 (reg 4) ] in let c5 : List Insn = [ alu64 svm.Sbf.Isa.alsh 5 (imm 3) ] in
+  let c6 : List Insn = [ alu64 aadd 5 (reg 10) ] in let c7 : List Insn = [ stx 8 5 0 (61440 + svm.Sbf.Compile.TBLB) ] in
+  let r6 : List Insn = c6 ++ c7 in let r5 : List Insn = c5 ++ r6 in let r4 : List Insn = c4 ++ r5 in let r3 : List Insn = c3 ++ r4 in
+  let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = c1 ++ r2 in
+  let h1 = svm.Sbf.Hoare.in-r C o c0 r1 h in let h2 = svm.Sbf.Hoare.in-r C (o + 1) c1 r2 h1 in let h3 = svm.Sbf.Hoare.in-r C (o + 1 + 1) c2 r3 h2 in
+  let h4 = svm.Sbf.Hoare.in-r C (o + 1 + 1 + 1) c3 r4 h3 in let h5 = svm.Sbf.Hoare.in-r C (o + 1 + 1 + 1 + 1) c4 r5 h4 in
+  let h6 = svm.Sbf.Hoare.in-r C (o + 1 + 1 + 1 + 1 + 1) c5 r6 h5 in
+  let G : ℕ → St → Type 0 = λ v t. D0 X j t × (t.regs 0 ≡ v) in
+  let H : ℕ → St → Type 0 = λ v t. D0 X j t × (t.regs 0 ≡ svm.Sbf.Sim.tblv X j) × (t.regs 5 ≡ v) in
+  let mfirst = λ (d : isDup X.ix j ≡ true) (hj : j < nAccs X.ix). dup-first X j d hj in
+  svm.Sbf.Hoare.spec-seq C o c0 r1 _ (λ t. Wk X j t × G m t) _ _
+    (spec-wk-alu X C j o amov 0 (reg 5) (Dp X j) _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C o c0 r1 h) (λ s w d.
+       let df = mfirst d.3 d.2 in
+       (m, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in rw d.4 (ap some (native.Nat.mod-eq_of_lt (omega (df.0, jl)))), ((d.0, d.1, d.2, d.3), refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1) c1 r2 _ (λ t. Wk X j t × G (8 * m) t) _ _
+    (spec-wk-alu X C j (o + 1) svm.Sbf.Isa.alsh 0 (imm 3) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1) c1 r2 h1) (λ s w g.
+       let df = mfirst g.0.3 g.0.2 in
+       (8 * m, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.wmul in rw g.1 (ap some (omega (df.0, jl))), (g.0, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1) c2 r3 _ (λ t. Wk X j t × G (svm.Sbf.Sim.TOP + 8 * m) t) _ _
+    (spec-wk-alu X C j (o + 1 + 1) aadd 0 (reg 10) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1) c2 r3 h2) (λ s w g.
+       let df = mfirst g.0.3 g.0.2 in
+       (svm.Sbf.Sim.TOP + 8 * m, unfold svm.Sbf.Isa.operand in rw (g.1, w.2) (svm.Sbf.Correct.alu-add-lt (8 * m) svm.Sbf.Sim.TOP (omega (df.0, jl)) ∙ ap some omega), (g.0, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1 + 1) c3 r4 _ (λ t. Wk X j t × G (svm.Sbf.Sim.tblv X j) t) _ _
+    (spec-ldg C (o + 1 + 1 + 1) 8 0 0 (61440 + svm.Sbf.Compile.TBLB) _ _ R (svm.Sbf.Hoare.in-l C (o + 1 + 1 + 1) c3 r4 h3) (λ s z.
+       let df = mfirst z.1.0.3 z.1.0.2 in
+       (z.0.0, svm.Sbf.Sim.tblv X j,
+        rw (z.1.1, tbl-addr m (omega (df.0, jl))) (svm.Sbf.Hoare.load-stack C s.mem 8 (svm.Sbf.Compile.TBLB + 8 * m) (rw z.0.4 omega) omega
+          ∙ ap some (z.0.7 m (omega (df.0, jl)) df.0 ∙ df.1)),
+        (wk-reg X j s (suc s.pc) 0 (svm.Sbf.Sim.tblv X j) (λ q. absurd omega) (λ q. absurd omega) z.0, (z.1.0, refl)))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1 + 1 + 1) c4 r5 _ (λ t. Wk X j t × H j t) _ _
+    (spec-wk-alu X C j (o + 1 + 1 + 1 + 1) amov 5 (reg 4) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1 + 1 + 1) c4 r5 h4) (λ s w g.
+       (j, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in rw g.0.1 (ap some (native.Nat.mod-eq_of_lt (omega jl))), (g.0, g.1, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1 + 1 + 1 + 1) c5 r6 _ (λ t. Wk X j t × H (8 * j) t) _ _
+    (spec-wk-alu X C j (o + 1 + 1 + 1 + 1 + 1) svm.Sbf.Isa.alsh 5 (imm 3) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1 + 1 + 1 + 1) c5 r6 h5) (λ s w g.
+       (8 * j, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.wmul in rw g.2 (ap some (omega jl)), (g.0, g.1, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1 + 1 + 1 + 1 + 1) c6 c7 _ (λ t. Wk X j t × H (svm.Sbf.Sim.TOP + 8 * j) t) _ _
+    (spec-wk-alu X C j (o + 1 + 1 + 1 + 1 + 1 + 1) aadd 5 (reg 10) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1 + 1 + 1 + 1 + 1) c6 c7 h6) (λ s w g.
+       (svm.Sbf.Sim.TOP + 8 * j, unfold svm.Sbf.Isa.operand in rw (g.2, w.2) (svm.Sbf.Correct.alu-add-lt (8 * j) svm.Sbf.Sim.TOP (omega jl) ∙ ap some omega), (g.0, g.1, refl))))
+    (spec-stg C (o + 1 + 1 + 1 + 1 + 1 + 1 + 1) 8 5 0 (61440 + svm.Sbf.Compile.TBLB) _ _ R (svm.Sbf.Hoare.in-r C (o + 1 + 1 + 1 + 1 + 1 + 1) c6 c7 h6) (λ s z.
+       let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+       (z.0.0, record s.mem { stack = wr 8 s.mem.stack (svm.Sbf.Compile.TBLB + 8 * j) (s.regs 0) },
+        rw (z.1.2, tbl-addr j jl) (svm.Sbf.Hoare.store-stack C s.mem 8 (svm.Sbf.Compile.TBLB + 8 * j) (s.regs 0) (rw z.0.4 omega) omega),
+        (wk-tbl X j s (suc s.pc) (s.regs 0) jl z.1.1 (rw z.1.1 (omega (li, wx.1, svm.Sbf.Layout.slot-in X.ix X.db0 (firstIdx (key X.ix j) X.ix.accs)
+            (svm.Sbf.Layout.first-of X.ix j z.1.0.2).0 (svm.Sbf.Layout.first-of X.ix j z.1.0.2).2))) z.0, z.1.0))))))))))
