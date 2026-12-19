@@ -273,3 +273,71 @@ pub seedB-wd : (X : svm.sBPF.Sim.Ctx) (d : Db) (L : Loc) (tag : ℕ) (dl : Bool)
 unfolding svm.sBPF.CpiSeeds.seedB svm.sBPF.CpiEnc.svv
 seedB-wd X d L tag true k = rw (k.0, k.1, k.2) refl
 seedB-wd X d L tag false k = rw (k.0, k.1) refl
+
+pub withDb-loc : (L : Loc) (rd : Res Db) (s : PS) → svm.sBPF.Prog.withDb L rd ≡ ok s → s ≡ (s.0, L)
+unfolding svm.sBPF.Prog.withDb
+withDb-loc L (ok d) s h = sym (svm.sBPF.CpiDec.ok-inj _ _ h) ∙ ap (λ t. (t.0, L)) (svm.sBPF.CpiDec.ok-inj _ _ h)
+withDb-loc L (err c) s h = absurd (svm.sBPF.CpiDec.err-ok c s h)
+
+-- ---- locals a program never sets
+unfoldable pub noSet : ℕ → Prog → Bool
+noSet j skip = true
+noSet j (seq a b) = noSet j a && noSet j b
+noSet j (set n v) = not (eqb n j)
+noSet j (ite v a b) = noSet j a && noSet j b
+noSet j (fail c) = true
+noSet j (wfld i w o v) = true
+noSet j (wkey i o r) = true
+noSet j (wlam i v) = true
+noSet j (loop n k b) = not (eqb k j) && noSet j b
+noSet j (clock a b) = not (eqb a j) && not (eqb b j)
+noSet j (log5 a b c d f) = true
+noSet j (invoke pid ms ds sd) = false
+
+pub setL-ne' : (L : Loc) (n v j : ℕ) → not (eqb n j) ≡ true → svm.sBPF.Prog.setL L n v j ≡ L j
+setL-ne' L n v j h = let hn : eqb n j ≡ false = svm.sBPF.InsBridgeD.not-true _ h in
+  svm.sBPF.Opt.Frame.setL-K L n v j ((eqb-eq-false_iff j n).1 (λ z. (eqb-eq-false_iff n j).0 hn (sym z)))
+
+pub loc-iter : (e : Env) (j : ℕ) (b : Prog) (n k : ℕ) → not (eqb k j) ≡ true → ((d : Db) (L : Loc) (r : PS) → exec e b (d, L) ≡ ok r → r.1 j ≡ L j)
+  → (f : ℕ) (t r : PS) → svm.sBPF.Prog.iterL (λ u. exec e b u) n k f t ≡ ok r → r.1 j ≡ t.1 j
+unfolding svm.sBPF.Prog.iterL
+loc-iter e j b n k hk kb zero t r x = ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+loc-iter e j b n k hk kb (suc f) t r x = svm.sBPF.Tail.by-cases (ltb (t.1 k) n)
+  (λ c. let x2 = sym (svm.sBPF.MulDiv.cond-t (ltb (t.1 k) n) _ _ c) ∙ x in
+    let q = svm.Account.bind-ok (exec e b t) (λ u. svm.sBPF.Prog.iterL (λ u. exec e b u) n k f (u.0, svm.sBPF.Prog.setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1))) r x2 in
+    loc-iter e j b n k hk kb f _ r q.2 ∙ setL-ne' q.0.1 k _ j hk ∙ kb t.0 t.1 q.0 q.1)
+  (λ c. ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ (sym (svm.sBPF.MulDiv.cond-f (ltb (t.1 k) n) _ _ c) ∙ x))))
+
+pub loc-exec : (e : Env) (j : ℕ) (p : Prog) (d : Db) (L : Loc) (r : PS) → noSet j p ≡ true → exec e p (d, L) ≡ ok r → r.1 j ≡ L j
+unfolding noSet exec
+loc-exec e j skip d L r h x = ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+loc-exec e j (seq a b) d L r h x =
+  let q = svm.Account.bind-ok (exec e a (d, L)) (λ t. exec e b t) r x in
+  loc-exec e j b q.0.0 q.0.1 r (and-r {a = noSet j a} h) q.2 ∙ loc-exec e j a d L q.0 (and-l h) q.1
+loc-exec e j (set m v) d L r h x =
+  let q = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. ok (d, svm.sBPF.Prog.setL L m y)) r x in
+  ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ q.2)) ∙ setL-ne' L m q.0 j h
+loc-exec e j (ite v a b) d L r h x =
+  let q = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. cond (eqb y 0) (exec e b (d, L)) (exec e a (d, L))) r x in
+  svm.sBPF.Tail.by-cases (eqb q.0 0)
+    (λ c. loc-exec e j b d L r (and-r {a = noSet j a} h) (sym (svm.sBPF.MulDiv.cond-t (eqb q.0 0) _ _ c) ∙ q.2))
+    (λ c. loc-exec e j a d L r (and-l h) (sym (svm.sBPF.MulDiv.cond-f (eqb q.0 0) _ _ c) ∙ q.2))
+loc-exec e j (fail c) d L r h x = absurd (svm.sBPF.CpiDec.err-ok c r x)
+loc-exec e j (wfld i w2 ov v) d L r h x =
+  let q1 = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L ov) (λ off. bind (svm.sBPF.Prog.ev e d L v) (λ y. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e d i w2 off y))) r x in
+  let q2 = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e d i w2 q1.0 y)) r q1.2 in
+  ap (λ s. s.1 j) (withDb-loc L _ r q2.2)
+loc-exec e j (wkey i o2 kr) d L r h x =
+  let q1 = svm.Account.bind-ok (svm.sBPF.Prog.kref e d kr) (λ y. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e d i 32 o2 y)) r x in
+  ap (λ s. s.1 j) (withDb-loc L _ r q1.2)
+loc-exec e j (wlam i v) d L r h x =
+  let q1 = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. bind (svm.sBPF.Prog.accChk e.ix i) (λ k. ok (svm.Account.upd d k (record (d k) { lamports = y }), L))) r x in
+  let q2 = svm.Account.bind-ok (svm.sBPF.Prog.accChk e.ix i) (λ k. ok (svm.Account.upd d k (record (d k) { lamports = q1.0 }), L)) r q1.2 in
+  ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ q2.2))
+loc-exec e j (loop m k b) d L r h x =
+  loc-iter e j b m k (and-l h) (λ d1 L1 r1 x1. loc-exec e j b d1 L1 r1 (and-r {a = not (eqb k j)} h) x1) m (d, svm.sBPF.Prog.setL L k 0) r x
+  ∙ setL-ne' L k 0 j (and-l h)
+loc-exec e j (clock a b) d L r h x =
+  ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ x)) ∙ setL-ne' _ b _ j (and-r {a = not (eqb a j)} h) ∙ setL-ne' L a _ j (and-l h)
+loc-exec e j (log5 a b c dd f) d L r h x = ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+loc-exec e j (invoke pid ms ds sd) d L r h x = absurd (svm.sBPF.CpiSeeds.ffs h)
