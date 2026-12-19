@@ -331,3 +331,14 @@ spec-ite C o k d src Pc Qc P0 P1 P2 Q R lt1 lt2 h hp hq stq runq ob s e p = go (
           let u2 = record u { pc = suc u.pc + length Qc } in
           let st2 : step C u ≡ u2 = step-exec C u _ (runq u q) fj ∙ exec-ja C u (length Qc) _ (jtgt-fwd u.pc (length Qc) lt2) in
           (u2, reach-trans C s u u2 ru (1, unfold run in st2), inl (rw (a, length-iteB k d src Pc Qc) omega, stq u _ q))
+
+-- ghost values: a precondition that holds for some x
+pub spec-ex : (C : Cfg) (o : ℕ) (c : List Insn) (P : ℕ → St → Type 0) (Q R : St → Type 0)
+  → ((x : ℕ) → Spec C o c (P x) Q R) → Spec C o c (λ s. (x : ℕ) × P x s) Q R
+spec-ex C o c P Q R h s e p = h p.0 s e p.1
+
+pub in-eq : (C : Cfg) (a b : ℕ) (c : List Insn) → In C a c → a ≡ b → In C b c
+in-eq C a b c h e = rw (sym e) h
+
+pub spec-eq : (C : Cfg) (a b : ℕ) (c : List Insn) (P Q R : St → Type 0) → Spec C a c P Q R → b ≡ a → Spec C b c P Q R
+spec-eq C a b c P Q R h e = rw e h
