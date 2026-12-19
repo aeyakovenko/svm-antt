@@ -328,7 +328,7 @@ isO f o = elim o [ std.Option.some i ↦ f i | std.Option.none ↦ false ]
 
 -- the constant a site's lddw r1 loads
 unfoldable pub ldV : std.Option.Option Insn → std.Option.Option ℕ
-ldV (std.Option.some (lddw d v)) = std.Option.some (v % svm.sBPF.Isa.U64)
+ldV (std.Option.some (lddw d v)) = cond (eqb d 1) (std.Option.some (v % svm.sBPF.Isa.U64)) std.Option.none
 ldV o = std.Option.none
 
 -- a jump target in [a, b) (or exactly the exit point x), never inside a site's lddw / lddw2 / callx
@@ -367,8 +367,14 @@ allP f a zero = true
 allP f a (suc n) = f a && allP f (suc a) n
 
 -- the lower area [P, Q) of the bytes cs: closed
-abbrev pub chkLow : List Insn → ℕ → ℕ → Bool
-chkLow cs P Q = allP (λ p. elim (fetch cs p) [ std.Option.some i ↦ stepOk cls9 9 cs cs P Q P P Q p i | std.Option.none ↦ false ]) P (Q - P)
+abbrev pub chkSeg : List Insn → ℕ → ℕ → ℕ → Bool
+chkSeg cs P a b = allP (λ p. elim (fetch cs p) [ std.Option.some i ↦ stepOk cls9 9 cs cs a b a P a p i | std.Option.none ↦ false ]) a (b - a)
+
+-- the lower area as the bodies [a_k, a_{k+1}) of the start list: each stays in itself (its exit point its own
+-- start: no fall-through out) and calls only below itself, into [P, a_k) (the call depth is at most the index)
+unfoldable pub chkLow : List Insn → ℕ → List ℕ → Bool
+chkLow cs P (a ∷ b ∷ r) = chkSeg cs P a b && chkLow cs P (b ∷ r)
+chkLow cs P l = true
 
 -- body j's base-10 code c at s in the bytes cs (which hold map rn c there), calls into [P, s)
 abbrev pub chkBody : List Insn → List Insn → ℕ → ℕ → Bool
@@ -676,3 +682,25 @@ mod _ {H : Type 0} where
     svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr
       ∙ rw fe (ap (λ z. record (TR B D G s) { pc = f.ret; frames = std.List.◌++◌ (std.List.map (shF D) fs) G; regs = z }) (sym (trR-ret B D s.regs f h)))
       ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec (record Cr { code = cref }) s _ nt r fc))
+
+-- ---- non-vacuity of the checker: main [0, 2), body 0 [2, 4), body 1 [4, 12) calling body 0, and body 2
+-- (checked from its base-10 code) at 12 calling body 1
+abbrev pub tSite : ℕ → ℕ → List Insn
+tSite b t = alu64 svm.sBPF.Isa.amov 9 (reg b) ∷ lddw 1 (4294967296 + 8 * t) ∷ lddw2 0 ∷ callx 1
+  ∷ jmp svm.sBPF.Isa.jeq 0 (imm 0) 1 ∷ exit ∷ alu64 svm.sBPF.Isa.amov 0 (imm 0) ∷ exit ∷ []
+
+abbrev pub tBody : List Insn
+tBody = tSite 10 4
+
+abbrev pub tCode : List Insn
+tCode = std.List.◌++◌ (alu64 svm.sBPF.Isa.amov 0 (imm 0) ∷ exit ∷ alu64 svm.sBPF.Isa.amov 0 (imm 5) ∷ exit ∷ [])
+  (std.List.◌++◌ (tSite 9 2) (std.List.map rn tBody))
+
+pub chk-witness : (chkLow tCode 2 (2 ∷ 4 ∷ 12 ∷ []) && chkBody tCode tBody 2 12) ≡ true
+unfolding chkLow allP fetch stepOk no10 okS10 noW9 ok9 okS9 isSite isMovI native.List.replicate ldV svm.sBPF.Isa.xtgt svm.sBPF.Isa.wsub svm.sBPF.Isa.jtgt isCallx isL2 rn
+chk-witness = refl
+
+-- and it refuses recursion (body 1 calling itself)
+pub chk-rec : chkSeg (std.List.◌++◌ (alu64 svm.sBPF.Isa.amov 0 (imm 0) ∷ exit ∷ alu64 svm.sBPF.Isa.amov 0 (imm 5) ∷ exit ∷ []) (tSite 9 4)) 2 4 12 ≡ false
+unfolding allP fetch stepOk no10 okS10 noW9 isSite isMovI ldV svm.sBPF.Isa.xtgt svm.sBPF.Isa.wsub svm.sBPF.Isa.jtgt isCallx isL2
+chk-rec = refl
