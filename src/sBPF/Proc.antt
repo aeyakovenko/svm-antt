@@ -1,7 +1,7 @@
 -- B2 PROCEDURES. A procedure's body is compiled with base register r9 (= frame 0) instead of r10 and run
 -- under an internal call (its own frame: r10 moved by FRAME; tools/sbpf/call-test). The transfer: the
 -- body, renamed, runs as the depth-0 body (`exec-ren`), so its existing Spec carries over.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use eqb
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from native.List use length
@@ -340,6 +340,17 @@ stepOk cls b cs ds a e x P Q p (call k) = isSiteO b (fetch ds (p - 1)) && native
 stepOk cls b cs ds a e x P Q p exit = true
 stepOk cls b cs ds a e x P Q p i = (cls i || isSite b i) && (inR a e (suc p) || eqb (suc p) x) && not (isCallO (fetch cs (suc p)) && not (isSite b i))
 
+-- callee code writes no r9 (the base stays the frame-0 r10)
+unfoldable pub noW9 : Insn → Bool
+noW9 (alu64 op d src) = not (eqb d 9)
+noW9 (alu32 op d src) = not (eqb d 9)
+noW9 (lddw d v) = not (eqb d 9)
+noW9 (ldx w d b off) = not (eqb d 9)
+noW9 i = true
+
+abbrev pub cls9 : Insn → Bool
+cls9 i = no10 i && noW9 i
+
 -- every pc of [a, a + n)
 unfoldable pub allP : (ℕ → Bool) → ℕ → ℕ → Bool
 allP f a zero = true
@@ -347,7 +358,7 @@ allP f a (suc n) = f a && allP f (suc a) n
 
 -- the lower area [P, Q) of the bytes cs: closed
 abbrev pub chkLow : List Insn → ℕ → ℕ → Bool
-chkLow cs P Q = allP (λ p. elim (fetch cs p) [ std.Option.some i ↦ stepOk no10 9 cs cs P Q Q P Q p i | std.Option.none ↦ false ]) P (Q - P)
+chkLow cs P Q = allP (λ p. elim (fetch cs p) [ std.Option.some i ↦ stepOk cls9 9 cs cs P Q Q P Q p i | std.Option.none ↦ false ]) P (Q - P)
 
 -- body j's base-10 code c at s in the bytes cs (which hold map rn c there), calls into [P, s)
 abbrev pub chkBody : List Insn → List Insn → ℕ → ℕ → Bool
@@ -384,3 +395,124 @@ mod _ {H : Type 0} where
     (λ e. (0, omega, run-fix C s (fx s e) (suc m), e, λ i l. absurd (omega l)))
     (λ e. let r = first-stop C stop fx m (svm.sBPF.Isa.step C s) h in
       (suc r.0, omega r.1, r.2, r.3, stop-suc C stop s r.0 e r.4))
+
+-- ---- the relation of the reference run to the real one (Half 2a2)
+pub waddC : (x a b : ℕ) → svm.sBPF.Isa.wadd (svm.sBPF.Isa.wadd x a) b ≡ svm.sBPF.Isa.wadd (svm.sBPF.Isa.wadd x b) a
+unfolding svm.sBPF.Isa.wadd
+waddC x a b = native.Nat.mod-add-mod (x + a) svm.sBPF.Isa.U64 b ∙ ap (λ z. z % svm.sBPF.Isa.U64) (let e : x + a + b ≡ x + b + a = omega in e)
+  ∙ sym (native.Nat.mod-add-mod (x + b) svm.sBPF.Isa.U64 a)
+
+abbrev pub shF : ℕ → Frame → Frame
+shF D fr = record fr { r10 = svm.sBPF.Isa.wadd fr.r10 D }
+
+abbrev pub trR : ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ)
+trR B D rs j = cond (eqb j 9) B (cond (eqb j 10) (svm.sBPF.Isa.wadd (rs 10) D) (rs j))
+
+mod _ {H : Type 0} where
+  -- the real state of the reference state s: r9 the frame-0 base B, r10 shifted by D, frames shifted over G
+  abbrev pub TR : ℕ → ℕ → List Frame → StH H → StH H
+  TR B D G s = record s { regs = trR B D s.regs; frames = std.List.◌++◌ (std.List.map (shF D) s.frames) G }
+
+  -- at depth 0 (r10 = B): the body's renamed state
+  pub TR-sw : (B D : ℕ) (G : List Frame) (s : StH H) → s.frames ≡ [] → s.regs 10 ≡ B → TR B D G s ≡ sw (svm.sBPF.Isa.wadd B D) G s
+  TR-sw B D G s f r = rw f (ap (λ z. record s { regs = z; frames = G }) (funext _ _ (λ j. svm.sBPF.StepB.bcase (eqb j 9)
+    (λ e. rw (e, r) refl) (λ e. rw (e, r) refl))))
+
+  -- below (r9 = B): callee code's state at another r10
+  pub TR-sh : (B D : ℕ) (G : List Frame) (s : StH H) → s.regs 9 ≡ B
+    → TR B D G s ≡ Sg (s10 (svm.sBPF.Isa.wadd (s.regs 10) D)) (std.List.◌++◌ (std.List.map (shF D) s.frames) G) s
+  TR-sh B D G s r = ap (λ z. record s { regs = z; frames = std.List.◌++◌ (std.List.map (shF D) s.frames) G }) (funext _ _ (λ j. svm.sBPF.StepB.bcase (eqb j 9)
+    (λ e. let q : j ≡ 9 = (native.Bool.eqb-eq-true_iff j 9).0 e in rw (e, q, r) refl) (λ e. rw e refl)))
+
+-- an instruction that writes no r10 and makes no call / exit
+unfoldable pub noD10 : Insn → Bool
+noD10 (alu64 op d src) = not (eqb d 10)
+noD10 (lddw d v) = not (eqb d 10)
+noD10 (lddw2 v) = true
+noD10 (ldx w d b off) = not (eqb d 10)
+noD10 (stx w b r off) = true
+noD10 (st w b off i) = true
+noD10 (ja off) = true
+noD10 (jmp k d src off) = true
+noD10 (syscall h) = true
+noD10 i = false
+
+pub setR-other : (rs : ℕ → ℕ) (d v j : ℕ) → eqb j d ≡ false → setR rs d v j ≡ rs j
+unfolding setR
+setR-other rs d v j h = rw h refl
+
+pub eqb-sym-f : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
+eqb-sym-f a b h = svm.sBPF.StepB.bcase (eqb b a) (λ e. absurd (ne-of a b h (sym ((native.Bool.eqb-eq-true_iff b a).0 e)))) (λ e. e)
+
+mod _ {H : Type 0} where
+  abbrev pub Keep : StH H → StH H → ℕ → Type 0
+  Keep s t r = (t.frames ≡ s.frames) × (t.regs r ≡ s.regs r)
+
+  pub keep-setOpt : (s : StH H) (d r : ℕ) (x : std.Option.Option ℕ) → eqb r d ≡ false → Keep s (svm.sBPF.Isa.setOpt s d x) r
+  unfolding svm.sBPF.Isa.setOpt
+  keep-setOpt s d r (std.Option.some v) h = (refl, setR-other s.regs d v r h)
+  keep-setOpt s d r std.Option.none h = (refl, refl)
+
+  pub keep-setOptE : (s : StH H) (d e r : ℕ) (x : std.Option.Option ℕ) → eqb r d ≡ false → Keep s (svm.sBPF.Isa.setOptE s d e x) r
+  unfolding svm.sBPF.Isa.setOptE
+  keep-setOptE s d e r (std.Option.some v) h = (refl, setR-other s.regs d v r h)
+  keep-setOptE s d e r std.Option.none h = (refl, refl)
+
+  pub keep-memOptE : (s : StH H) (e r : ℕ) (x : std.Option.Option svm.sBPF.Isa.Mem) → Keep s (svm.sBPF.Isa.memOptE s e x) r
+  unfolding svm.sBPF.Isa.memOptE
+  keep-memOptE s e r (std.Option.some m) = (refl, refl)
+  keep-memOptE s e r std.Option.none = (refl, refl)
+
+  pub keep-goto : (s : StH H) (r : ℕ) (x : std.Option.Option ℕ) → Keep s (svm.sBPF.Isa.goto s x) r
+  unfolding svm.sBPF.Isa.goto
+  keep-goto s r (std.Option.some t) = (refl, refl)
+  keep-goto s r std.Option.none = (refl, refl)
+
+  pub keep-branch : (s : StH H) (r : ℕ) (b : Bool) (off : ℕ) → Keep s (svm.sBPF.Isa.branch s b off) r
+  unfolding svm.sBPF.Isa.branch
+  keep-branch s r true off = keep-goto s r _
+  keep-branch s r false off = (refl, refl)
+
+  pub keep-sysRet : (s : StH H) (r : ℕ) (x : SysRes H) → eqb r 0 ≡ false → Keep s (svm.sBPF.Isa.sysRet s x) r
+  unfolding svm.sBPF.Isa.sysRet
+  keep-sysRet s r (sysOk v m h) e = (refl, setR-other s.regs 0 v r e)
+  keep-sysRet s r (sysErr c) e = (refl, refl)
+
+  -- an instruction writing no r10 and making no call / exit keeps the frames and r10
+  pub exec-keep10 : (C : CfgH H) (s : StH H) (i : Insn) → noD10 i ≡ true → Keep s (exec C s i) 10
+  unfolding exec noD10 svm.sBPF.Isa.fault
+  exec-keep10 C s (alu64 op d src) h = keep-setOpt s d 10 _ (eqb-sym-f d 10 (ne10 d h))
+  exec-keep10 C s (lddw d v) h = (refl, setR-other s.regs d _ 10 (eqb-sym-f d 10 (ne10 d h)))
+  exec-keep10 C s (lddw2 v) h = (refl, refl)
+  exec-keep10 C s (ldx w d b off) h = keep-setOptE s d _ 10 _ (eqb-sym-f d 10 (ne10 d h))
+  exec-keep10 C s (stx w b r off) h = keep-memOptE s _ 10 _
+  exec-keep10 C s (st w b off i) h = keep-memOptE s _ 10 _
+  exec-keep10 C s (ja off) h = keep-goto s 10 _
+  exec-keep10 C s (jmp k d src off) h = keep-branch s 10 _ off
+  exec-keep10 C s (syscall n) h = keep-sysRet s 10 _ refl
+  exec-keep10 C s (alu32 op d src) h = svm.sBPF.CorrectI.ff h
+  exec-keep10 C s (jmp32 k d src off) h = svm.sBPF.CorrectI.ff h
+  exec-keep10 C s (call n) h = svm.sBPF.CorrectI.ff h
+  exec-keep10 C s (callx d) h = svm.sBPF.CorrectI.ff h
+  exec-keep10 C s exit h = svm.sBPF.CorrectI.ff h
+
+  pub ne9 : (r : ℕ) → not (eqb r 9) ≡ true → eqb r 9 ≡ false
+  ne9 r h = svm.sBPF.StepB.bcase (eqb r 9) (λ e. svm.sBPF.CorrectI.ff (rw e at h)) (λ e. e)
+
+  -- callee code keeps the frames and r9
+  pub exec-keep9 : (C : CfgH H) (s : StH H) (i : Insn) → cls9 i ≡ true → Keep s (exec C s i) 9
+  unfolding exec no10 noW9 svm.sBPF.Isa.fault
+  exec-keep9 C s (alu64 op d src) h = keep-setOpt s d 9 _ (eqb-sym-f d 9 (ne9 d (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 10) && okS10 src} h)))
+  exec-keep9 C s (lddw d v) h = (refl, setR-other s.regs d _ 9 (eqb-sym-f d 9 (ne9 d (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 10)} h))))
+  exec-keep9 C s (lddw2 v) h = (refl, refl)
+  exec-keep9 C s (ldx w d b off) h = keep-setOptE s d _ 9 _ (eqb-sym-f d 9 (ne9 d (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 10) && not (eqb b 10)} h)))
+  exec-keep9 C s (stx w b r off) h = keep-memOptE s _ 9 _
+  exec-keep9 C s (st w b off i) h = keep-memOptE s _ 9 _
+  exec-keep9 C s (ja off) h = keep-goto s 9 _
+  exec-keep9 C s (jmp k d src off) h = keep-branch s 9 _ off
+  exec-keep9 C s (syscall n) h = keep-sysRet s 9 _ refl
+  exec-keep9 C s (alu32 op d src) h = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s (jmp32 k d src off) h = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s (call n) h = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s (callx d) h = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s exit h = svm.sBPF.CorrectI.ff h
