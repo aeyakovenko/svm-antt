@@ -389,7 +389,7 @@ Non-vacuity: `deposit-reach` takes a funded Deposit of 2000 (pool, receipt, Core
 Open:
 - the fault branch. It covers the CU budget and every host refusal (PDA derivation under `S`, privilege checks, `syncOut`), so removing it needs a CU bound plus a host-accepts lemma;
 - InitPool. Its System Allocate / Assign grow the pool and change its owner, then the program writes into it. The host keeps db0's layout (`ImgOk ix db0`, `regions ix db0 live`), so this needs a two-db `Rep` (layout from `X.db0`, contents and headers from the current db) and a stateful region table in the reference machine. It does not work as a re-base on the post-CPI db, because `image ix db'` shifts every later slot;
-- the bridges from `insFull` to percolator-antt's Deposit / Withdraw / InitPool models.
+- the bridges from `insFull` to percolator-antt's Withdraw / InitPool models (Deposit: `deposit-bytes-world`, below).
 
 ## No abort (strict mode): ops 3-5 halt (CorrectS)
 
@@ -428,4 +428,11 @@ Open:
 - `Bin.Ins.world-ins345`: the world's run of the module = `insModel` on op ≥ 3;
 - `CorrectS.insFull-runCode-S`.
 
-Deposit: `InsSpec.deposit` is a verbatim copy, refl-linked by `Bin.Ins.deposit-same`. Bytes-Prog and world agree on 13 evaluated variants, error codes included. The step-by-step bridge is in progress.
+`perc.Bin.InsCall.deposit-bytes-world`: on Deposit (op byte 1), under `deposit-runCode-S`'s premises, the shipped bytes halt with exactly what the world runs for the module (its Deposit, with the CPI to the world's Core) or its error, and abort only where the world errs. The chain:
+- `InsBridgeD.deposit-bridge`: `depositL` from any locals with 1 / 13 zero = `InsSpec.deposit e.callee` (`InsBridgeD.insFull-deposit`: through the dispatcher). It is composed from parts `dep-p1` .. `dep-p6` and `dep-inv`, each a statement range proved equal to the model's requires (`gK cs r`, r behind the requires cs) in CPS form; every require is checked in the model's order, the effects are the model's (`checks-split`, `E5` / `E6`, `e5-rd`), and the CPI instruction is the model's `coreIx` (`cpi-dep`). Premises: program-owned accounts are not executable, keys < 2^256 (both in `WfX` / `NX`);
+- `InsS.deposit-bytes`: the strict run transported to `InsSpec.deposit X.callee` (`OutG`, `out-to`);
+- `Bin.Ins.world-ins1` + `deposit-same`: the world's run of the module on op 1 is that Deposit with `X.callee` = the world's Core callee.
+
+Witness: `Bin.InsCall.deposit-world-witness`, where the world's run succeeds with `gDp` and the bytes meet every premise.
+
+Open: the Withdraw bridge (after the model's withdraw check order follows 677ca71) and InitPool.
