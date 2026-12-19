@@ -356,7 +356,7 @@ compile-ok is stated on a reference machine (host state `One`). `Lift.spec-u`/`r
 
 ## CPIs (invoke): the full InsuranceModule on the runtime's host (fd48a6e)
 
-`CorrectI.runCode-I` holds for any Prog meeting `okI` (ops 0-2 make CPIs to Core, SPL Token, System): on `svm.Runtime.Machine.runCode`, for all fuel past some N, the compiled bytes end with the program's result (its accounts imaged, r0 = 0), with its error code, or faulted (the transaction aborts). `insFull-runCode` instantiates it for the whole module. Its `CallOkI` premise includes InitPool's System CreateAccount, where `Keeps` is false whenever the create succeeds (the length changes). So the whole-module statement is vacuous until InitPool's allocating CPI is handled (re-based `Rep`). The theorem is meaningful for the Deposit / Withdraw handlers, whose callees keep lengths. The chain:
+`CorrectI.runCode-I` holds for any Prog meeting `okI` (ops 0-2 make CPIs to Core, SPL Token, System): on `svm.Runtime.Machine.runCode`, for all fuel past some N, the compiled bytes end with the program's result (its accounts imaged, r0 = 0), with its error code, or faulted (the transaction aborts). `insFull-runCode` instantiates it for the whole module (the shipped `insFullElf`). Its `CallOkI` premise follows the program's own path: after `seq a b`, only for `a`'s result; at an `ite`, only the branch taken. So an instruction for ops 1-5 needs the premises of its own CPIs only. An InitPool instruction (op 0) needs its System CreateAccount's `Keeps`, which is false whenever the create succeeds (the length changes). That case waits for the re-based `Rep`. The chain:
 - `CpiEnc.cpPre-ok`: the code before `sol_invoke_signed_c`. It makes Prog's invoke checks in order (metas, data, program account, seeds) and writes lean-svm's SolInstruction / SolAccountMeta / SolAccountInfo / data / seed slices into the frame below SLB, with r1..r5 the syscall's arguments.
 - `CpiDec.dec-ok`: when antt-rt's `decodeC` succeeds on that memory, the request's program, metas, data and infos are the invoke's, with InfOk, PtrOk and one info per meta. The seeds are abstract.
 - `CpiRun.cpi-step`: the syscall on `rtCfg` uses `RtLift.rtCpi-acc` (the host's stale account table), antt-rt's `rtCpi-cpiDb` / `rtCpi-image` / `cpiDb-invoke-ref`, and `cix-eq`. The host refuses, or the image of `svm.Cpi.invoke`'s result is left in memory.
@@ -367,10 +367,10 @@ Well-formedness, `okI`, checked by refl for insFull:
 - at most 8 metas, 64 data bytes and 8 seeds;
 - data fields and value seeds are locals or literals.
 
-Premises, per call, quantified over all accounts within compile-ok's Same:
+Premises, at the accounts the program actually reaches (path-sensitive `CallOkI`):
 - `CallRef`: the registry runner refines `X.callee` on its accounts;
 - `CallOkI`, at each invoke: the callee's `okAll` / `restrict`, i.e. `svm.Cpi.invoke`'s boundary;
-- `CallOkI`, at each invoke: `Keeps` (the callee keeps the lengths and executable flags of what it got writable and leaves the instruction's other accounts alone).
+- `CallOkI`, at each invoke: `Keeps`, stated on `svm.Cpi.invoke`'s result. The callee keeps the lengths and executable flags of what it got writable and leaves the instruction's other accounts alone.
 
 Open:
 - discharging `CallOkI` for Core 8/9/24/25, SPL Token transfer and System (InitPool reallocates: re-base `Rep` on the post-CPI db);
