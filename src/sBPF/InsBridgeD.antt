@@ -198,3 +198,63 @@ dep-p1 e db L kb =
   rq 20 _ _ _ _ (svm.sBPF.InsBridge.ev-eqlit e db L _ _ _ (svm.sBPF.InsBridge.ev-dat e db L 0 4 0 (omega n10) (omega l168))) (λ h20.
   rq 21 _ _ _ _ (svm.sBPF.InsBridge.ev-bin e db L oor _ _ _ _ (ev-keyIs e db L 8 _ (omega n10) (kb 8 (omega n10)) omega) (ev-keyIs e db L 8 _ (omega n10) (kb 8 (omega n10)) omega)
                  ∙ ap ok (b2n-or _ _)) (λ h21. refl)))))))))))))))))))))
+
+pub gK-cong : {A : Type 0} (cs : List (Bool × ℕ)) (r s : Res A) → (svm.Account.allOk cs ≡ true → r ≡ s) → gK cs r ≡ gK cs s
+unfolding gK svm.Account.allOk
+gK-cong [] r s h = h refl
+gK-cong ((true, c) ∷ cs) r s h = gK-cong cs r s h
+gK-cong ((false, c) ∷ cs) r s h = refl
+
+-- ---- PART 2 (statements 22..33): the amount, the minimum shares, the pool's bindings, the market
+abbrev pub LQ : Env → Loc → Loc
+LQ e L = cond (leb 17 (ixLen e.ix)) (setL (setL L 4 (svm.Bytes.rd 8 e.ix.ixd 1)) 13 (svm.Bytes.rd 8 e.ix.ixd 9)) (setL L 4 (svm.Bytes.rd 8 e.ix.ixd 1))
+
+abbrev pub C2 : Ix → Db → List (Bool × ℕ)
+C2 ix db = let p = key ix 0 in let m = key ix 4 in
+  [ (ltb 0 (svm.Bytes.rd 8 ix.ixd 1), svm.sBPF.InsSpec.invalidParams)
+  , (eqb (key ix 9) (fld 32 db p svm.sBPF.InsSpec.P_percolatorProg), svm.sBPF.InsSpec.progMismatch)
+  , (eqb (key ix 3) (fld 32 db p svm.sBPF.InsSpec.P_dex), svm.sBPF.InsSpec.dexMismatchI)
+  , (eqb m (fld 32 db p svm.sBPF.InsSpec.P_market), svm.sBPF.InsSpec.mktMismatch)
+  , (eqb (key ix 6) (fld 32 db p svm.sBPF.InsSpec.P_quoteMint), svm.sBPF.InsSpec.mintMismatchI)
+  , (eqb (db m).owner (key ix 9), svm.sBPF.InsSpec.illegalOwner)
+  , (leb svm.sBPF.InsSpec.MKT_SIZE (svm.sBPF.InsSpec.len db m), svm.sBPF.InsSpec.invalidAccountData)
+  , (eqb (fld 4 db m svm.sBPF.InsSpec.M_magic) svm.sBPF.InsSpec.MAGIC_MARKET, svm.sBPF.InsSpec.invalidMagic)
+  , (eqb (fld 8 db p svm.sBPF.InsSpec.P_marketId) (fld 8 db m svm.sBPF.InsSpec.M_marketId), svm.sBPF.InsSpec.marketMismatch)
+  , (eqb (fld 1 db m svm.sBPF.InsSpec.M_status) svm.sBPF.InsSpec.STATUS_ACTIVE, svm.sBPF.InsSpec.invalidStatus) ]
+
+pub dep-p2 : (e : Env) (db : Db) (L : Loc) → 10 ≤ nAccs e.ix → 9 ≤ ixLen e.ix → 168 ≤ length (db (key e.ix 0)).bytes
+  → resDb (exec e (svm.sBPF.Examples.seqs (drop 22 svm.sBPF.InsFull.depositL)) (db, L))
+    ≡ gK (C2 e.ix db) (resDb (exec e (svm.sBPF.Examples.seqs (drop 34 svm.sBPF.InsFull.depositL)) (db, LQ e L)))
+unfolding svm.sBPF.Examples.seqs gK svm.sBPF.InsSpec.len binop
+dep-p2 e db L n10 l9 l168 =
+  let ix = e.ix in let p = key ix 0 in let m = key ix 4 in
+  let ps : List Prog = svm.sBPF.InsFull.depositL in
+  let R = λ (k : ℕ). svm.sBPF.Examples.seqs (drop k ps) in
+  let amt = svm.Bytes.rd 8 ix.ixd 1 in
+  let L4 = setL L 4 amt in
+  let rq = λ (k : ℕ) (M : Loc) (v : Val) (c : ℕ) (b : Bool) (X : Res Db) (h : ev e db M v ≡ ok (b2n b)) (f : b ≡ true → resDb (exec e (R (suc k)) (db, M)) ≡ X).
+    svm.sBPF.InsBridge.ex-reqc e v c (R (suc k)) db M b X h f in
+  let s22 : exec e (R 22) (db, L) ≡ exec e (R 23) (db, L4) = svm.sBPF.InsBridge.ex-set1 e db L 4 _ amt (R 23) (svm.sBPF.InsBridge.ev-ixd e db L 8 1 (omega l9)) in
+  ap resDb s22 ∙
+  rq 23 L4 _ _ _ _ (svm.sBPF.InsBridge.ev-ne0 e db L4 (loc 4) amt (unfold ev setL in refl)) (λ h23.
+  let s24 : resDb (exec e (R 24) (db, L4)) ≡ resDb (exec e (R 25) (db, LQ e L)) =
+    svm.sBPF.Tail.by-cases (leb 17 (ixLen ix))
+      (λ q. ap resDb (svm.sBPF.MulDiv.ex-seq e _ (R 25) (db, L4) (db, setL L4 13 (svm.Bytes.rd 8 ix.ixd 9))
+               (svm.sBPF.MulDiv.ex-ite e _ _ skip db L4 true (unfold ev binop in rw q refl)
+                ∙ svm.sBPF.MulDiv.ex-set e 13 _ db L4 _ (svm.sBPF.InsBridge.ev-ixd e db L4 8 9 (omega ((leb-eq-true_iff _ _).0 q)))))
+             ∙ rw q refl)
+      (λ q. ap resDb (svm.sBPF.MulDiv.ex-seq e _ (R 25) (db, L4) (db, L4)
+               (svm.sBPF.MulDiv.ex-ite e _ _ skip db L4 false (unfold ev binop in rw q refl) ∙ unfold exec in refl))
+             ∙ rw q refl) in
+  let M = LQ e L in
+  s24 ∙
+  rq 25 M _ _ _ _ (ev-keq e db M _ _ _ _ (kref-key e db 9 (omega n10)) (svm.sBPF.InsBridge.kref-fld e db 0 24 (omega n10) (omega l168))) (λ h25.
+  rq 26 M _ _ _ _ (ev-keq e db M _ _ _ _ (kref-key e db 3 (omega n10)) (svm.sBPF.InsBridge.kref-fld e db 0 56 (omega n10) (omega l168))) (λ h26.
+  rq 27 M _ _ _ _ (ev-keq e db M _ _ _ _ (kref-key e db 4 (omega n10)) (svm.sBPF.InsBridge.kref-fld e db 0 88 (omega n10) (omega l168))) (λ h27.
+  rq 28 M _ _ _ _ (ev-keq e db M _ _ _ _ (kref-key e db 6 (omega n10)) (svm.sBPF.InsBridge.kref-fld e db 0 120 (omega n10) (omega l168))) (λ h28.
+  rq 29 M _ _ _ _ (ev-keq e db M _ _ _ _ (svm.sBPF.InsBridge.kref-owner e db 4 (omega n10)) (kref-key e db 9 (omega n10))) (λ h29.
+  rq 30 M _ _ _ _ (svm.sBPF.InsBridge.ev-bin e db M svm.sBPF.Prog.cle (lit 464) (dlen 4) _ _ (unfold ev in refl) (svm.sBPF.InsBridge.ev-dlen e db M 4 (omega n10))) (λ h30.
+  let l464 : 464 ≤ length (db m).bytes = (leb-eq-true_iff _ _).0 h30 in
+  rq 31 M _ _ _ _ (svm.sBPF.InsBridge.ev-eqlit e db M _ _ _ (svm.sBPF.InsBridge.ev-dat e db M 4 4 0 (omega n10) (omega l464))) (λ h31.
+  rq 32 M _ _ _ _ (svm.sBPF.InsBridge.ev-bin e db M ceq _ _ _ _ (svm.sBPF.InsBridge.ev-dat e db M 0 8 160 (omega n10) (omega l168)) (svm.sBPF.InsBridge.ev-dat e db M 4 8 8 (omega n10) (omega l464))) (λ h32.
+  rq 33 M _ _ _ _ (svm.sBPF.InsBridge.ev-eqlit e db M _ _ _ (svm.sBPF.InsBridge.ev-dat e db M 4 1 4 (omega n10) (omega l464))) (λ h33. refl))))))))))
