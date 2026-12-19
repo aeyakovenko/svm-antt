@@ -2,7 +2,8 @@
 -- `Prologue.compile-ok`'s statement about the SOURCE program p: the binary halts, and r0 / the
 -- committed input are those of `runP p` (same result, same commit, same error code).
 from Prim.Native.Nat use ℕ, ◌<◌
-from std.Bool use true
+from std.Bool use true, false
+from std.Option use Option, none
 from std.List use List, [], ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
@@ -14,19 +15,43 @@ from svm.sBPF.Prog use Prog, runP
 from svm.sBPF.Correct use WfX, CfgOk
 from svm.sBPF.CorrectP use wfP, HostOk
 from svm.sBPF.Opt.Unroll use unrollP, runP-unrollP
-from svm.sBPF.Opt.Fast use compileO, compileO-ok, wfO
+from svm.sBPF.Opt.Fast use compileO, compileO-ok, wfO, cpO
+from svm.sBPF.Opt.Frame use mentP
+from svm.sBPF.Opt.Outline use KR, Blk, outP, runP-outP, layOk
+from native.List use length
+from Prim.Native.Nat use ◌+◌
 
-unfoldable pub optP : Prog → Prog
-optP p = unrollP p
+-- unroll, then mark the call sites `sel` picks (KR := id; stmt; KR := 0); the generator compiles a
+-- marked site as a jump to the shared block `id` of the table T
+unfoldable pub optP : (Prog → Option ℕ) → Prog → Prog
+optP sel p = outP sel (unrollP p)
+
+unfoldable pub compileOptT : List Blk → (Prog → Option ℕ) → Prog → List Insn
+compileOptT T sel p = compileO T (optP sel p)
+
+-- no sharing
+abbrev pub noSel : Prog → Option ℕ
+noSel q = none
 
 unfoldable pub compileOpt : Prog → List Insn
-compileOpt p = compileO (optP p)
+compileOpt p = compileOptT [] noSel p
 
-pub compileOpt-ok : (X : Ctx) (C : Cfg) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
-  → CfgOk X C → HostOk X C → wfP p ≡ true → wfO [] (optP p) ≡ true → C.code ≡ compileOpt p
+pub compileOptT-ok : (X : Ctx) (C : Cfg) (T : List Blk) (sel : Prog → Option ℕ) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → CfgOk X C → HostOk X C → wfP p ≡ true → mentP KR (unrollP p) ≡ false → wfO T 38 [] (optP sel p) ≡ true
+  → layOk (38 + length (cpO T 38 [] (optP sel p)) + 2) T ≡ true → C.code ≡ compileOptT T sel p
   → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t × (t.stat ≡ halted)
     × (((db' : Db) × (runP (envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
        ⊎ (runP (envOf X) p X.db0 ≡ err (t.regs 0)))
-unfolding optP compileOpt
-compileOpt-ok X C p wx lam co ho wp wo ec =
-  rw (sym (runP-unrollP (envOf X) p X.db0 wp)) (compileO-ok X C (unrollP p) wx lam co ho wo ec)
+unfolding optP compileOptT
+compileOptT-ok X C T sel p wx lam co ho wp mk wo lay ec =
+  rw (sym (runP-outP (envOf X) sel (unrollP p) mk X.db0 ∙ runP-unrollP (envOf X) p X.db0 wp))
+    (compileO-ok X C (outP sel (unrollP p)) wx lam co ho T wo lay ec)
+
+-- without sharing
+pub compileOpt-ok : (X : Ctx) (C : Cfg) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → CfgOk X C → HostOk X C → wfP p ≡ true → mentP KR (unrollP p) ≡ false → wfO [] 38 [] (optP noSel p) ≡ true → C.code ≡ compileOpt p
+  → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t × (t.stat ≡ halted)
+    × (((db' : Db) × (runP (envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
+       ⊎ (runP (envOf X) p X.db0 ≡ err (t.regs 0)))
+unfolding compileOpt layOk
+compileOpt-ok X C p wx lam co ho wp mk wo ec = compileOptT-ok X C [] noSel p wx lam co ho wp mk wo refl ec
