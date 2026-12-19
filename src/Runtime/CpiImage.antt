@@ -392,19 +392,6 @@ unfolding svm.Runtime.CpiStep.cpiDb svm.Runtime.CpiStep.cpiStep
 cpiDb-call S call tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st =
   rw (st.1, st.3, st.5, st.6, st.8, svm.Runtime.CpiStep.syncIn-id ix.prog ix.writable db (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms)), st.10) refl
 
--- syncOut succeeds when no length grew past the realloc allowance
-pub syncOut-ok : (n0 : ℕ → ℕ) (ws : List ℕ) (db : Db) (v : View) (ks : List ℕ)
-  → ((k : ℕ) → mem k ks ≡ true → mem k ws ≡ true → length (db k).bytes ≤ n0 k + svm.Runtime.Ixn.MAX_INCREASE)
-  → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db v ks ≡ svm.Account.ok v')
-unfolding svm.Runtime.CpiStep.syncOut mem
-syncOut-ok n0 ws db v [] h = (v, refl)
-syncOut-ok n0 ws db v (k ∷ ks) h = go (mem k ws) refl (λ u. syncOut-ok n0 ws db u ks (λ j m w. h j (rw m (std.Bool.or-true _)) w))
-  where
-    go : (t : Bool) → mem k ws ≡ t → ((u : View) → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db u ks ≡ svm.Account.ok v'))
-      → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db v (k ∷ ks) ≡ svm.Account.ok v')
-    go false t ih = rw t (ih v)
-    go true t ih = rw (t, (leb-eq-true_iff _ _).1 (h k (rw (eqb-refl k) refl) t)) (ih _)
-
 -- THE BRIDGE FOR ANY CALLEE RUNNER that refines a Db-level callee (a registry call: machine code,
 -- models): when cpiDb with `call` succeeds, svm.Cpi.invoke callee gives the same accounts
 pub cpiDb-invoke-ref : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))

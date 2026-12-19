@@ -68,18 +68,3 @@ runCodeM S clock c fuel call tx stack cu ix db =
     ; fault = rtFaultCode ix db } in
   endM ix db (svm.sBPF.Isa.run (rtCfgM S c.code c.ro) fuel (record (svm.sBPF.Isa.startH rt0 (svm.Serial.image ix db)) { pc = c.entry }))
 
--- the registry run: sBPF programs on the machine (`reg`); other programs by a model (`models`:
--- the handler and its CU charge, e.g. System 150, or `svm.Spl.tokenProgram` for SPL Token)
-unfoldable pub runOn : Sha → List ℕ → (ℕ → Option Code) → (ℕ → Option ((Ix → Db → Res Db) × ℕ)) → ℕ → List ℕ → ℕ → List ℕ → ℕ → Ix → Db
-  → Res (Db × ℕ × List ℕ × ℕ)
-runOn S clock reg models fuel tx zero stack cu ix db = err CALL_DEPTH
-runOn S clock reg models fuel tx (suc dep) stack cu ix db = elim (reg ix.prog)
-  [ some c ↦ runCodeM S clock c fuel (runOn S clock reg models fuel tx dep) tx stack cu ix db
-  | none ↦ elim (models ix.prog)
-      [ some hm ↦ bind (charge cu hm.1) (λ m. bind (hm.0 ix db) (λ d. ok (d, 0, [], m)))
-      | none ↦ err UNSUPPORTED_PROGRAM_ID ] ]
-
--- the System program as a model (150 CU)
-abbrev pub systemModel : ℕ → Option ((Ix → Db → Res Db) × ℕ)
-systemModel p = cond (eqb p 0) (some (svm.Runtime.System.run, 150)) none
-

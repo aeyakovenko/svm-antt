@@ -28,10 +28,6 @@ mod _ {H : Type 0} where
   pub reach-trans : (C : CfgH H) (s t u : StH H) → Reach C s t → Reach C t u → Reach C s u
   reach-trans C s t u a b = (a.0 + b.0, run-add C a.0 b.0 s ∙ ap (run C b.0) a.1 ∙ b.1)
 
-  pub reach-step : (C : CfgH H) (s : StH H) → Reach C s (step C s)
-  unfolding run
-  reach-step C s = (1, refl)
-
   -- block spec
   abbrev pub Spec : CfgH H → ℕ → List Insn → (StH H → Type 0) → (StH H → Type 0) → (StH H → Type 0) → Type 0
   Spec C o c P Q R = (s : StH H) → s.pc ≡ o → P s → (t : StH H) × Reach C s t × (((t.pc ≡ o + length c) × Q t) ⊎ R t)
@@ -75,7 +71,6 @@ mod _ {H : Type 0} where
   abbrev pub In : CfgH H → ℕ → List Insn → Type 0
   In C o c = InF C o c × NT C
 
-
 pub fetch-app-l : (xs ys : List Insn) (j : ℕ) → j < length xs → fetch (xs ++ ys) j ≡ fetch xs j
 unfolding fetch
 fetch-app-l [] ys j h = absurd omega
@@ -109,12 +104,6 @@ mod _ {H : Type 0} where
   pub step-exec : (C : CfgH H) (s : StH H) (i : Insn) → NT C → s.stat ≡ running → fetch C.code s.pc ≡ some i → step C s ≡ svm.sBPF.Isa.exec C s i
   unfolding step
   step-exec C s i nt r f = rw (r, f, nt s.hs) refl
-
-  -- with a meter: the charge, then the instruction
-  pub step-tick : (C : CfgH H) (s : StH H) (i : Insn) (h : H) → C.tick s.hs ≡ some h → s.stat ≡ running → fetch C.code s.pc ≡ some i
-    → step C s ≡ svm.sBPF.Isa.exec C (record s { hs = h }) i
-  unfolding step
-  step-tick C s i h tk r f = rw (r, f, tk) refl
 
   -- a block run in one step
   pub spec-one : (C : CfgH H) (o : ℕ) (c : List Insn) (i : Insn) (P Q R : StH H → Type 0) → In C o c → 0 < length c → fetch c 0 ≡ some i
@@ -175,7 +164,6 @@ mod _ {H : Type 0} where
   unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.branch
   exec-jmp-f C s k d src off h = rw h refl
 
-
 -- a forward jump
 pub jtgt-fwd : (pc off : ℕ) → off < 32768 → svm.sBPF.Isa.jtgt pc off ≡ some (suc pc + off)
 unfolding svm.sBPF.Isa.jtgt
@@ -228,7 +216,6 @@ mod _ {H : Type 0} where
   store-input C m w o v h1 h2 h3 =
     rw (let e : (17179869184 + o) / 4294967296 ≡ 4 = omega in e, let e2 : (17179869184 + o) % 4294967296 ≡ o = omega in e2,
         (native.Bool.leb-eq-true_iff (o + w) (length m.input)).1 h1, h3) refl
-
 
 -- an input address plus a small positive offset
 pub input-addr : (x off : ℕ) → off < 32768 → x + off < 4294967296
@@ -304,7 +291,6 @@ mod _ {H : Type 0} where
           fix : (u : StH H) → (((u.pc ≡ suc o + length Pc) × Q u) ⊎ R u) → ((u.pc ≡ o + length (svm.sBPF.Isa.jmp k d src (length Pc) ∷ Pc)) × Q u) ⊎ R u
           fix u (inl (a, b)) = inl (a ∙ omega, b)
           fix u (inr b) = inr b
-
 
 -- `jmp k d src (|P| + 1)`, P, `ja |Q|`, Q: the test picks Q, else P
 abbrev pub iteB : svm.sBPF.Isa.Cnd → ℕ → svm.sBPF.Isa.Src → List Insn → List Insn → List Insn
@@ -390,7 +376,6 @@ mod _ {H : Type 0} where
     → ((x : A) → Spec C o c (P x) Q R) → Spec C o c (λ s. (x : A) × P x s) Q R
   spec-exT A C o c P Q R h s e p = h p.0 s e p.1
 
-
 -- `return c`
 abbrev pub fblk : ℕ → List Insn
 fblk c = svm.sBPF.Isa.lddw 0 c ∷ (svm.sBPF.Isa.lddw2 (c / 4294967296) ∷ (svm.sBPF.Isa.exit ∷ []))
@@ -426,7 +411,6 @@ mod _ {H : Type 0} where
   spec-sysH C o n P Q R hh k =
     spec-one C o [ svm.sBPF.Isa.syscall n ] (svm.sBPF.Isa.syscall n) _ _ _ hh omega refl (λ s e p.
       let q = k s p in let ex = exec-sysH C s n q.1 q.2 q.3 q.4 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.5))
-
 
 pub exec-sys : (C : svm.sBPF.Isa.Cfg) (s : svm.sBPF.Isa.St) (h r : ℕ) (m : svm.sBPF.Isa.Mem) → C.host h s.regs s.mem svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk r m svm.sBPF.Isa.u0
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.syscall h) ≡ record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs 0 r; mem = m }

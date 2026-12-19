@@ -611,7 +611,6 @@ reapWs-live ws db k h = go (mem k ws) (eqb (db k).lamports 0) refl
     go true false e = refl
     go false b e = refl
 
-
 -- ---- CPIs into ANY non-registry program (third-party callees)
 
 -- every key of `ks` passes `f`
@@ -1015,7 +1014,6 @@ unfoldable pub sumV : (Db → ℕ → ℕ) → Db → List ℕ → ℕ
 sumV v db [] = 0
 sumV v db (s ∷ ss) = v db s + sumV v db ss
 
-
 -- a sum over accounts whose field is unchanged is unchanged
 pub sumv-frame : (v : Db → ℕ → ℕ) (db db' : Db) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → v db' s ≡ v db s) → sumV v db' S ≡ sumV v db S
 unfolding sumV mem
@@ -1073,19 +1071,3 @@ sumv-none v db (s ∷ ss) h = absurd (h s (grind_qf (eqb-refl s)))
 abbrev pub sumAt : Db → List ℕ → ℕ → ℕ
 sumAt db S o = sumV (λ d k. fld 8 d k o) db S
 
-pub sum-frame : (db db' : Db) (o : ℕ) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → fld 8 db' s o ≡ fld 8 db s o) → sumAt db' S o ≡ sumAt db S o
-sum-frame db db' o S h = sumv-frame (λ d k. fld 8 d k o) db db' S h
-
-pub sum-one : (db db' : Db) (o m : ℕ) (S : List ℕ) → nodupL S ≡ true → mem m S ≡ true
-  → ((s : ℕ) → mem s S ≡ true → (s ≡ m → ⊥) → fld 8 db' s o ≡ fld 8 db s o)
-  → sumAt db' S o + fld 8 db m o ≡ sumAt db S o + fld 8 db' m o
-sum-one db db' o m S nd mm h = sumv-one (λ d k. fld 8 d k o) db db' m S nd mm h
-
-pub sum-snoc : (db : Db) (o m : ℕ) (S : List ℕ) → sumAt db (std.List.◌++◌ S [ m ]) o ≡ sumAt db S o + fld 8 db m o
-sum-snoc db o m S = sumv-snoc (λ d k. fld 8 d k o) db m S
-
-pub sum-single : (db : Db) (o c : ℕ) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → s ≡ c) → nodupL S ≡ true → sumAt db S o ≤ fld 8 db c o
-sum-single db o c S h n = sumv-single (λ d k. fld 8 d k o) db c S h n
-
-pub sum-none : (db : Db) (o : ℕ) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → ⊥) → sumAt db S o ≡ 0
-sum-none db o S h = sumv-none (λ d k. fld 8 d k o) db S h

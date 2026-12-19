@@ -59,7 +59,6 @@ mod _ {H : Type 0} where
   Rep X db L s = (s.stat ≡ running) × (s.frames ≡ []) × (s.regs 10 ≡ TOP) × (s.mem.input ≡ image X.ix db)
     × Frm X L s.mem.stack × Same X.db0 db × ((n : ℕ) → L n < 18446744073709551616)
 
-
 -- expression temporaries below depth d hold T
 abbrev pub Tmp : (ℕ → ℕ) → ℕ → List ℕ → Type 0
 Tmp T d st = (t : ℕ) → t < d → rd 8 st (TMPB + 8 * t) ≡ T t
@@ -78,11 +77,6 @@ mod _ {H : Type 0} where
   pub rep-reg : (X : Ctx) (db : Db) (L : Loc) (s : StH H) (p r v : ℕ) → (r ≡ 10 → ⊥) → Rep X db L s
     → Rep X db L (record s { pc = p; regs = setR s.regs r v })
   rep-reg X db L s p r v ne h = (h.0, h.1, setR-other s.regs r v 10 (λ e. ne (sym e)) ∙ h.2, h.3, h.4, h.5, h.6)
-
-  -- a pc change keeps it
-  pub rep-pc : (X : Ctx) (db : Db) (L : Loc) (s : StH H) (p : ℕ) → Rep X db L s → Rep X db L (record s { pc = p })
-  rep-pc X db L s p h = h
-
 
 -- a stack write outside the frame's facts (temporaries, scratch) keeps Frm
 abbrev pub Free : ℕ → ℕ → Type 0
@@ -127,12 +121,6 @@ tmp-push T d x st a b l h t c = rw (setL-at T d x t) (go (eqb t d) refl)
     go true e = rw ((eqb-eq-true_iff t d).0 e) (rd-wr_same 8 st (TMPB + 8 * d) x (rw l omega) b)
     go false e = rd-wr_other 8 8 st (TMPB + 8 * d) x (TMPB + 8 * t) (let ne = (eqb-eq-false_iff t d).0 e in omega) ∙ h t (let ne = (eqb-eq-false_iff t d).0 e in omega)
 
--- a write at or above temporary d (or outside the temporaries) keeps those below d
-pub tmp-wr : (T : ℕ → ℕ) (d : ℕ) (st : List ℕ) (w o v : ℕ) → ((TMPB + 8 * d ≤ o) ⊎ (o + w ≤ TMPB)) → Tmp T d st → Tmp T d (wr w st o v)
-tmp-wr T d st w o v f h t c = rd-wr_other 8 w st o v (TMPB + 8 * t) omega ∙ h t c
-
-pub tmp-mono : (T : ℕ → ℕ) (d e : ℕ) (st : List ℕ) → e ≤ d → Tmp T d st → Tmp T e st
-tmp-mono T d e st a h t c = h t omega
 mod _ {H : Type 0} where
 
   -- ---- machine steps on represented states
@@ -166,7 +154,6 @@ mod _ {H : Type 0} where
     → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = record s.mem { input = wr w s.mem.input (x + off) (s.regs r) } }
   st-input C s w b r off x e a c l k =
     svm.sBPF.Hoare.exec-stx C s w b r off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.store-input C s.mem w (x + off) (s.regs r) l c k))
-
 
 -- the temporaries below d of an extended frame
 pub tmp-pop : (T : ℕ → ℕ) (d x : ℕ) (st : List ℕ) → Tmp (svm.sBPF.Prog.setL T d x) (suc d) st → Tmp T d st

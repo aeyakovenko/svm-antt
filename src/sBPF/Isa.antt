@@ -24,8 +24,6 @@ U64 = 18446744073709551616
 -- the fixed virtual bases (`ebpf::MM_*`, region size 2^32)
 abbrev pub MM_STACK : ℕ
 MM_STACK = 8589934592
-abbrev pub MM_HEAP : ℕ
-MM_HEAP = 12884901888
 abbrev pub MM_INPUT : ℕ
 MM_INPUT = 17179869184
 abbrev pub FRAME : ℕ
@@ -255,7 +253,6 @@ mod _ {H : Type 0} where
       storeAt c h m w (suc (suc (suc (suc zero)))) o v = cond (inside m.input o w && c.inOk h o w true) (some (record m { input = wr w m.input o v })) none
       storeAt c h m w k o v = none
 
-
   unfoldable pub fault : StH H → StH H
   fault s = record s { stat = faulted }
 
@@ -302,7 +299,6 @@ mod _ {H : Type 0} where
     (record s { pc = t; regs = setR s.regs 10 (wadd (s.regs 10) FRAME)
       ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })
 
-
   unfoldable pub exec : CfgH H → StH H → Insn → StH H
   exec c s (alu64 op d src) = setOpt s d (alu op (s.regs d) (operand s.regs src))
   exec c s (alu32 op d src) = setOpt s d (alu32f op (s.regs d) (cond (isImm src) (sext32 (immOf src)) (s.regs (regOf src))))
@@ -334,7 +330,6 @@ mod _ {H : Type 0} where
   exec c s (callx d) = callTo s (xtgt (length c.code) (s.regs d))
   exec c s exit = ret s s.frames
 
-
   unfoldable pub step : CfgH H → StH H → StH H
   step c s = go s.stat (fetch c.code s.pc)
     where
@@ -348,7 +343,6 @@ mod _ {H : Type 0} where
   unfoldable pub run : CfgH H → ℕ → StH H → StH H
   run c zero s = s
   run c (suc n) s = run c n (step c s)
-
 
 -- ---- the entry state: r1 = MM_INPUT, r10 = top of frame 0, the stack zeroed
 abbrev pub STACK_SIZE : ℕ

@@ -55,33 +55,6 @@ apply-frame [] db j h = refl
 apply-frame (e ∷ es) db j h =
   apply-frame es (apply1 e db) j (unfold mem in grind_qf) ∙ apply1-frame e db j (unfold mem in grind_qf)
 
--- does effect `e` touch byte `i` of account `k`?
-unfoldable pub touches : Eff → ℕ → ℕ → Bool
-touches (wfield w k' o v) k i = eqb k k' && leb o i && ltb i (o + w)
-touches (wlam k' v) k i = false
-touches (wzero k') k i = eqb k k'
-
-unfoldable pub touchesAny : List Eff → ℕ → ℕ → Bool
-touchesAny [] k i = false
-touchesAny (e ∷ es) k i = touches e k i || touchesAny es k i
-
-pub apply1-byte : (e : Eff) (db : Db) (k i : ℕ) → touches e k i ≡ false → byte (apply1 e db k).bytes i ≡ byte (db k).bytes i
-unfolding apply1 touches put setData upd
-apply1-byte (wfield w k' o v) db k i h = go (eqb k k') refl
-  where
-    go : (b : Bool) → eqb k k' ≡ b → byte (put w db k' o v k).bytes i ≡ byte (db k).bytes i
-    go true e = let q : (k ≡ k') × ((i < o) ⊎ (o + w ≤ i)) = grind in
-      rw (q.0, put-same w db k' o v, byte-wr_out w (db k').bytes o v i q.1) refl
-    go false e = unfold upd in grind_qf
-apply1-byte (wlam k' v) db k i h = grind_qf
-apply1-byte (wzero k') db k i h = grind_qf
-
--- FRAME (bytes): a byte that no effect touches is unchanged
-pub apply-byte : (es : List Eff) (db : Db) (k i : ℕ) → touchesAny es k i ≡ false → byte (apply es db k).bytes i ≡ byte (db k).bytes i
-unfolding apply touchesAny
-apply-byte [] db k i h = refl
-apply-byte (e ∷ es) db k i h = apply-byte es (apply1 e db) k i grind_qf ∙ apply1-byte e db k i grind_qf
-
 -- effects never reassign an account's owner
 pub apply-owner : (es : List Eff) (db : Db) (k : ℕ) → (apply es db k).owner ≡ (db k).owner
 unfolding apply
@@ -108,13 +81,6 @@ step-ok cs es db db' h = guard-ok cs (apply es db) db' h
 pub step-pass : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ true → step cs es db ≡ ok (apply es db)
 unfolding step
 step-pass cs es db h = svm.Account.guard-pass cs (apply es db) h
-
--- a failed require: the handler fails with that require's code and no effect
-pub step-err : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ false → (e : ℕ) × (step cs es db ≡ err e)
-unfolding step guard allOk
-step-err [] es db h = absurd cc
-step-err ((true, c) ∷ cs) es db h = step-err cs es db h
-step-err ((false, c) ∷ cs) es db h = (c, refl)
 
 -- The contract of one instruction handler: what success implies of the pre state (Enabled), how
 -- post relates to pre (Spec), and the footprint outside of which nothing changes (frame).

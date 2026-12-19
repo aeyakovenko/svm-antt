@@ -353,18 +353,6 @@ pub ex-limbs : (e : Env) (db : Db) (L : Loc) → exec e limbsP (db, L) ≡ ok (d
 unfolding exec ev seqs
 ex-limbs e db L = refl
 
-pub lb-29 : (L : Loc) → LB L 29 ≡ LOf (L 37) (L 38)
-unfolding setL
-lb-29 L = refl
-
-pub lb-30 : (L : Loc) → LB L 30 ≡ HIf (L 37) (L 38)
-unfolding setL
-lb-30 L = refl
-
-pub lb-39 : (L : Loc) → LB L 39 ≡ L 39
-unfolding setL
-lb-39 L = refl
-
 pub ne20 : (m n : ℕ) → m < 20 → 20 ≤ n → eqb m n ≡ false
 ne20 m n a b = (eqb-eq-false_iff m n).1 (λ e. absurd omega)
 

@@ -11,9 +11,6 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
 from native.Bool use leb, ltb, eqb
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 
-abbrev pub Bytes : Type 0
-Bytes = List ℕ
-
 -- byte `i` of `d` (0 outside; every list of numbers is a byte string, mod 256)
 unfoldable pub byte : List ℕ → ℕ → ℕ
 byte d i = get_or d i 0 % 256

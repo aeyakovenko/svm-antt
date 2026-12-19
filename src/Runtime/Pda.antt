@@ -30,10 +30,6 @@ pub record Sha : Type 0 where
 pub sha-inhabited : Sha
 sha-inhabited = record { h = λ a. 0; onCurve = λ k. false; lt = λ a. omega }
 
--- TRUST ASSUMPTION, per use: the inputs `a` and `b` do not collide under SHA-256
-abbrev pub NoCollision : Sha → List ℕ → List ℕ → Type 0
-NoCollision S a b = S.h a ≡ S.h b → a ≡ b
-
 -- "ProgramDerivedAddress"
 abbrev pub MARKER : List ℕ
 MARKER = [ 80, 114, 111, 103, 114, 97, 109, 68, 101, 114, 105, 118, 101, 100, 65, 100, 100, 114, 101, 115, 115 ]
@@ -60,39 +56,5 @@ seedsOk ss = leb (length ss) 16 && go ss
 unfoldable pub create : Sha → List (List ℕ) → ℕ → Option ℕ
 create S ss p = cond (seedsOk ss && not (S.onCurve (pda S ss p))) (some (pda S ss p)) none
 
--- try_find_program_address: bumps b, b-1, …, 1
-unfoldable pub findFrom : Sha → List (List ℕ) → ℕ → ℕ → Option (ℕ × ℕ)
-findFrom S ss p zero = none
-findFrom S ss p (suc b) = elim (create S (ss ++ ((suc b) ∷ []) ∷ []) p)
-  [ some a ↦ some (a, suc b) | none ↦ findFrom S ss p b ]
-
-unfoldable pub find : Sha → List (List ℕ) → ℕ → Option (ℕ × ℕ)
-find S ss p = findFrom S ss p 255
-
 -- ---- a PDA determines its program
 
-pub dropLen : (x y : List ℕ) → drop (length x) (x ++ y) ≡ y
-dropLen x y = let t : drop (length x + 0) (x ++ y) ≡ drop 0 y = drop-app x y 0 in
-  let t2 : drop (length x) (x ++ y) ≡ drop 0 y = rw (add-zero (length x)) at t in t2
-
--- equal concatenations with equally long tails have equal tails
-pub app-tail : (x y x' y' : List ℕ) → x ++ y ≡ x' ++ y' → length y ≡ length y' → y ≡ y'
-app-tail x y x' y' e l =
-  let lx : length x ≡ length x' = let t = ap length e in omega (rw (length-append x y, length-append x' y') at t, l) in
-  sym (dropLen x y) ∙ ap (drop (length x)) e ∙ rw lx (dropLen x' y')
-
--- the first 32 bytes of `le 32 p ++ t`
-pub take-le : (p : ℕ) (t : List ℕ) → take 32 (le 32 p ++ t) ≡ le 32 p
-take-le p t = rw (length-le 32 p) at (take_left (le 32 p) t)
-
--- A PDA DETERMINES ITS PROGRAM: equal addresses derived for programs p and p' (any seeds) mean
--- p = p', unless SHA-256 collides on the two preimages
-pub pda-prog : (S : Sha) (ss ss' : List (List ℕ)) (p p' : ℕ) → NoCollision S (pdaBytes ss p) (pdaBytes ss' p')
-  → p < 2 ^ 256 → p' < 2 ^ 256 → pda S ss p ≡ pda S ss' p' → p ≡ p'
-unfolding pda pdaBytes
-pda-prog S ss ss' p p' nc hp hp' h =
-  let e : cat ss ++ (le 32 p ++ MARKER) ≡ cat ss' ++ (le 32 p' ++ MARKER) = nc h in
-  let t : le 32 p ++ MARKER ≡ le 32 p' ++ MARKER =
-    app-tail (cat ss) (le 32 p ++ MARKER) (cat ss') (le 32 p' ++ MARKER) e (rw (length-append (le 32 p) MARKER, length-append (le 32 p') MARKER, length-le 32 p, length-le 32 p') refl) in
-  let u : le 32 p ≡ le 32 p' = sym (take-le p MARKER) ∙ ap (take 32) t ∙ take-le p' MARKER in
-  sym (rd-le 32 p hp) ∙ ap (λ l. rd 32 l 0) u ∙ rd-le 32 p' hp'

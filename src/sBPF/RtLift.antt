@@ -263,17 +263,6 @@ cert-rt S X p code ro h0 ce hs ht i0 =
     (svm.sBPF.Lift.run-u C1 (rtCfg S code ro) (RtI X) One refl refl (λ u. refl) (λ u. refl) (rt-iq S X code ro) (rt-hq S X code ro hs ht)
       r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0 i0 nf)
 
--- ---- THE THEOREM: compile-ok on the runtime's host. From any host state h0 whose region table is
--- svm.sBPF.Load's and whose Clock is (slot, ts), the compiled bytes of an invoke-free program halt
--- with compile-ok's outcome (Prog's result, the image of its accounts, or its error code), or the
--- host refuses a syscall (the transaction aborts). Any compute budget, any rodata.
-pub compile-ok-rt : (S : Sha) (X : Ctx) (p : svm.sBPF.Prog.Prog) (ro : List ℕ) (h0 : RtH) → svm.sBPF.Correct.WfX X
-  → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.CorrectP.wfP p ≡ true
-  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → RtI X h0
-  → (t : svm.sBPF.Isa.StH RtH) × svm.sBPF.Hoare.Reach (rtCfg S (svm.sBPF.Compile.compile p) ro) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOut X p t
-compile-ok-rt S X p ro h0 wx lam wf hs ht i0 =
-  cert-rt S X p (svm.sBPF.Compile.compile p) ro h0 (λ C co ho ec. svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf ec) hs ht i0
-
 pub out-stop : (X : Ctx) (p : svm.sBPF.Prog.Prog) (t : svm.sBPF.Isa.StH RtH) → RtOut X p t → svm.sBPF.Lift.isRunning t.stat ≡ false
 unfolding svm.sBPF.Lift.isRunning
 out-stop X p t (inl h) = rw h.0 refl
@@ -298,16 +287,6 @@ runCode-cert S clock c call tx stack cu X p ce ee ek nx hs ht =
   let r = cert-rt S X p c.code c.ro h0 ce hs ht i0 in
   (r.1.0, r.0, r.2, λ m. rw ee (ap (svm.Runtime.Machine.endM X.ix X.db0)
      (svm.sBPF.Lift.run-past (rtCfg S c.code c.ro) r.1.0 m _ (rw (r.1.1) (out-stop X p r.0 r.2)) ∙ r.1.1)))
-
-pub runCode-ok : (S : Sha) (clock : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))
-  (tx stack : List ℕ) (cu : ℕ) (X : Ctx) (p : svm.sBPF.Prog.Prog)
-  → c.code ≡ svm.sBPF.Compile.compile p → c.entry ≡ 0 → clock ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ []) → NX X.db0 X.ix.prog
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.CorrectP.wfP p ≡ true
-  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → (N : ℕ) × (t : svm.sBPF.Isa.StH RtH) × RtOut X p t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clock c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-runCode-ok S clock c call tx stack cu X p ec ee ek nx wx lam wf hs ht =
-  runCode-cert S clock c call tx stack cu X p (λ C co ho e. svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf (e ∙ ec)) ee ek nx hs ht
 
 -- ---- a stale host account table: the host's `acc` is the db at entry or at the last CPI; the program
 -- has since written account data only. It agrees with the Prog db except the bytes of the

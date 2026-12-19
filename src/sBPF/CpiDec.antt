@@ -506,12 +506,6 @@ le32 x =
   let w3 : svm.Bytes.le 8 (svm.sBPF.CpiEnc.wd x 3) ≡ svm.Bytes.le 8 (x / K / K / K) = le-mod 8 (x / (K * K * K)) ∙ ap (svm.Bytes.le 8) (sym d3) in
   s1 ∙ rw (w0, w1, w2, w3) refl
 
--- value fields only (32-byte references: with InitPool)
-unfoldable pub dvOnly : List svm.sBPF.Prog.DField → Bool
-dvOnly [] = true
-dvOnly (svm.sBPF.Prog.dv w v ∷ ds) = dvOnly ds
-dvOnly (svm.sBPF.Prog.dk r ∷ ds) = false
-
 pub dat-win : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (off : ℕ) (ds : List svm.sBPF.Prog.DField) (st : List ℕ)
   → svm.sBPF.Compile.DTB + off + svm.sBPF.Compile.dataLen ds ≤ length st
   → take (svm.sBPF.Compile.dataLen ds) (drop (svm.sBPF.Compile.DTB + off) (svm.sBPF.CpiEnc.datW X db L off ds st)) ≡ svm.sBPF.CpiEnc.datB X db L ds

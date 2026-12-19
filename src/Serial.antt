@@ -14,16 +14,12 @@ from std.List use List, [], ◌∷◌, ◌++◌, append_assoc, append-nil
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from native.Nat use zero-add, add-zero, suc-add
 from svm.Bytes use drop-app, rd, wr, le, rd-le, length-le, length-wr, wr-wr, wr-zero-prefix, rd-app-r, rd-app-l, wr-app-r, wr-app-l
-from svm.Contract use Eff, wfield, wlam, wzero, effKey, apply, apply1, apply1-length, apply1-frame, apply-length, step, step-err
-from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne, mem, mem-take-get, reap, commit, runTx, runTx-ok, runTx-err, allOk, guard, ok, err
+from svm.Contract use Eff, wfield, wlam, wzero, effKey, apply, apply1, apply1-length, apply1-frame, apply-length, step
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, setData, upd, upd-same, upd-other, put-other, nonDup-ne, mem, mem-take-get, reap, commit, runTx, runTx-ok, allOk, guard, ok, err
 
 -- ABI offsets inside a full slot (lean-svm `ABI`)
 abbrev pub accIsSignerOffset : ℕ
 accIsSignerOffset = 1
-abbrev pub accIsWritableOffset : ℕ
-accIsWritableOffset = 2
-abbrev pub accKeyOffset : ℕ
-accKeyOffset = 8
 abbrev pub accOwnerOffset : ℕ
 accOwnerOffset = 40
 abbrev pub accLamportsOffset : ℕ
@@ -49,14 +45,6 @@ slotTail len = replicate (maxPermittedDataIncrease + ((len + 7) / 8 * 8 - len)) 
 unfoldable pub fullSlot : Bool → Bool → ℕ → Account → List ℕ
 fullSlot s w k a = slotHdr s w k a ++ (a.bytes ++ slotTail (length a.bytes))
 
--- ---- THE TWO-DB INPUT: the slots laid out as `lay` serialized them (data length + realloc room),
--- headers and data from the current `db` (an account grown by a CPI within its room)
-unfoldable pub slotTailL : ℕ → ℕ → List ℕ
-slotTailL len0 len = replicate (maxPermittedDataIncrease + ((len0 + 7) / 8 * 8 - len0) + len0 - len) 0 ++ le 8 18446744073709551615
-
-unfoldable pub fullSlotL : Bool → Bool → ℕ → Account → ℕ → List ℕ
-fullSlotL s w k a len0 = slotHdr s w k a ++ (a.bytes ++ slotTailL len0 (length a.bytes))
-
 -- index of the first occurrence of `k`
 unfoldable pub firstIdx : ℕ → List ℕ → ℕ
 firstIdx k [] = 0
@@ -65,14 +53,6 @@ firstIdx k (x ∷ xs) = cond (eqb k x) 0 (suc (firstIdx k xs))
 unfoldable pub slotAt : Ix → Db → ℕ → List ℕ
 slotAt ix db j = cond (isDup ix j) (le 8 (firstIdx (key ix j) ix.accs))
   (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)))
-
-unfoldable pub slotAtL : Ix → Db → Db → ℕ → List ℕ
-slotAtL ix lay db j = cond (isDup ix j) (le 8 (firstIdx (key ix j) ix.accs))
-  (fullSlotL (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)) (length (lay (key ix j)).bytes))
-
-unfoldable pub slotsL : Ix → Db → Db → ℕ → ℕ → List ℕ
-slotsL ix lay db j zero = []
-slotsL ix lay db j (suc n) = slotAtL ix lay db j ++ slotsL ix lay db (suc j) n
 
 -- the slots of accounts j .. j+n-1
 unfoldable pub slots : Ix → Db → ℕ → ℕ → List ℕ
@@ -95,22 +75,6 @@ ptrTail ix db = let L = 8 + length (slots ix db 0 (nAccs ix)) + 8 + ixLen ix + 3
 -- program reads; the byte-level refinement and the compiler proofs are stated over it)
 unfoldable pub image : Ix → Db → List ℕ
 image ix db = le 8 (nAccs ix) ++ (slots ix db 0 (nAccs ix) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)))
-
-unfoldable pub imageL : Ix → Db → Db → List ℕ
-imageL ix lay db = le 8 (nAccs ix) ++ (slotsL ix lay db 0 (nAccs ix) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)))
-
--- lengths kept: the two-db input is the image
-pub slotsL-same : (ix : Ix) (lay db : Db) → ((k : ℕ) → length (db k).bytes ≡ length (lay k).bytes) → (j n : ℕ) → slotsL ix lay db j n ≡ slots ix db j n
-unfolding slotsL slots slotAtL slotAt fullSlotL fullSlot slotTailL slotTail
-slotsL-same ix lay db e j zero = refl
-slotsL-same ix lay db e j (suc n) =
-  let z : maxPermittedDataIncrease + ((length (lay (key ix j)).bytes + 7) / 8 * 8 - length (lay (key ix j)).bytes) + length (lay (key ix j)).bytes - length (db (key ix j)).bytes
-        ≡ maxPermittedDataIncrease + ((length (db (key ix j)).bytes + 7) / 8 * 8 - length (db (key ix j)).bytes) = rw (e (key ix j)) omega in
-  rw (z, slotsL-same ix lay db e (suc j) n) refl
-
-pub imageL-same : (ix : Ix) (lay db : Db) → ((k : ℕ) → length (db k).bytes ≡ length (lay k).bytes) → imageL ix lay db ≡ image ix db
-unfolding imageL image
-imageL-same ix lay db e = rw (slotsL-same ix lay db e 0 (nAccs ix)) refl
 
 -- where account i's slot starts, and its data
 unfoldable pub slotAddr : Ix → Db → ℕ → ℕ
@@ -250,21 +214,6 @@ wr-lam ix db i v h d =
         (unfold slotHdr in rw (e, wr-app-r 8 F8 _ _ v, wr-app-r 8 (le 32 k) _ _ v, wr-app-r 8 (le 32 a.owner) _ 0 v,
              wr-app-l 8 (le 8 a.lamports) (le 8 (length a.bytes)) 0 v (rw (length-le 8 a.lamports) omega)) (unfold le in rw (wr-wr 8 (replicate 8 0) 0 a.lamports v) refl))))
 
--- zero-filling the data: a write of 0 over the data range
-pub wr-zero : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false
-  → wr (length (db (key ix i)).bytes) (image ix db) (dataAddr ix db i) 0
-      ≡ image ix (setData db (key ix i) (replicate (length (db (key ix i)).bytes) 0))
-unfolding dataAddr fullSlot
-wr-zero ix db i h d =
-  let k = key ix i in let a = db k in let s = isSigner ix i in let w = isWritable ix i in let L = length a.bytes in
-  let hd = slotHdr s w k a in let tl = slotTail L in
-  wr-in-slot ix db _ i L 88 0 h d (λ j n. unfold setData in upd-other db k j _ n)
-    (rw (slotAt-full ix db i d) (omega (length-fullSlot s w k a)))
-    (rw (slotAt-full ix db i d, slotAt-full ix (setData db k (replicate L 0)) i d)
-      (unfold setData in rw (upd-same db k (record a { bytes = replicate L 0 }), fullSlot-bytes s w k a (replicate L 0) (length-replicate L 0))
-        (rw (let e : 88 ≡ length hd + 0 = rw (length-slotHdr s w k a) refl in e, wr-app-r L hd (a.bytes ++ tl) 0 0,
-             wr-app-l L a.bytes tl 0 0 omega, wr-zero-prefix L a.bytes omega, drop-length a.bytes, append-nil (replicate {A = ℕ} L zero)) refl)))
-
 -- ---- addresses depend only on the data lengths
 
 abbrev pub SameLens : Db → Db → Type 0
@@ -293,85 +242,6 @@ unfolding slotAddr
 slotAddr-cong ix db db' i h = rw (length-slots-cong ix db db' 0 i h) refl
 
 -- ---- lowering the contract's effects to byte writes on the serialized input
-
--- an effect as a byte write: (width, absolute address, value)
-unfoldable pub lower : Ix → Db → Eff → ℕ × ℕ × ℕ
-lower ix db (wfield w k o v) = (w, dataAddr ix db (firstIdx k ix.accs) + o, v)
-lower ix db (wlam k v) = (8, slotAddr ix db (firstIdx k ix.accs) + accLamportsOffset, v)
-lower ix db (wzero k) = (length (db k).bytes, dataAddr ix db (firstIdx k ix.accs), 0)
-
--- run byte writes on a memory image
-unfoldable pub execB : List (ℕ × ℕ × ℕ) → List ℕ → List ℕ
-execB [] m = m
-execB (t ∷ r) m = execB r (wr t.0 m t.1 t.2)
-
-unfoldable pub lowerAll : Ix → Db → List Eff → List (ℕ × ℕ × ℕ)
-lowerAll ix db [] = []
-lowerAll ix db (e ∷ es) = lower ix db e ∷ lowerAll ix db es
-
--- a well-formed effect: on an account passed to the instruction (its first slot), inside its data
-unfoldable pub inData : Db → Eff → Bool
-inData db (wfield w k o v) = leb (o + w) (length (db k).bytes)
-inData db (wlam k v) = true
-inData db (wzero k) = true
-
-unfoldable pub wfE : Ix → Db → Eff → Bool
-wfE ix db e = ltb (firstIdx (effKey e) ix.accs) (nAccs ix) && not (isDup ix (firstIdx (effKey e) ix.accs))
-  && eqb (key ix (firstIdx (effKey e) ix.accs)) (effKey e) && inData db e
-
-unfoldable pub wfAll : Ix → Db → List Eff → Bool
-wfAll ix db [] = true
-wfAll ix db (e ∷ es) = wfE ix db e && wfAll ix db es
-
-pub lower-cong : (ix : Ix) (db db' : Db) (e : Eff) → SameLens db db' → lower ix db' e ≡ lower ix db e
-unfolding lower dataAddr
-lower-cong ix db db' (wfield w k o v) h = rw (slotAddr-cong ix db db' _ h) refl
-lower-cong ix db db' (wlam k v) h = rw (slotAddr-cong ix db db' _ h) refl
-lower-cong ix db db' (wzero k) h = rw (slotAddr-cong ix db db' _ h, h k) refl
-
-pub wfE-cong : (ix : Ix) (db db' : Db) (e : Eff) → SameLens db db' → wfE ix db' e ≡ wfE ix db e
-unfolding wfE inData
-wfE-cong ix db db' (wfield w k o v) h = rw (h k) refl
-wfE-cong ix db db' (wlam k v) h = refl
-wfE-cong ix db db' (wzero k) h = refl
-
--- one effect
-pub wr-lower : (ix : Ix) (db : Db) (e : Eff) → wfE ix db e ≡ true
-  → wr (lower ix db e).0 (image ix db) (lower ix db e).1 (lower ix db e).2 ≡ image ix (apply1 e db)
-unfolding lower apply1
-wr-lower ix db (wfield w k o v) h =
-  let c : (firstIdx k ix.accs < nAccs ix) × (isDup ix (firstIdx k ix.accs) ≡ false) × (key ix (firstIdx k ix.accs) ≡ k) × (o + w ≤ length (db k).bytes)
-        = unfold wfE inData effKey in grind_qf h in
-  rw c.2 at (wr-data ix db (firstIdx k ix.accs) w o v c.0 c.1 (rw c.2 c.3))
-wr-lower ix db (wlam k v) h =
-  let c : (firstIdx k ix.accs < nAccs ix) × (isDup ix (firstIdx k ix.accs) ≡ false) × (key ix (firstIdx k ix.accs) ≡ k)
-        = unfold wfE inData effKey in grind_qf h in
-  rw c.2 at (wr-lam ix db (firstIdx k ix.accs) v c.0 c.1)
-wr-lower ix db (wzero k) h =
-  let c : (firstIdx k ix.accs < nAccs ix) × (isDup ix (firstIdx k ix.accs) ≡ false) × (key ix (firstIdx k ix.accs) ≡ k)
-        = unfold wfE inData effKey in grind_qf h in
-  rw c.2 at (wr-zero ix db (firstIdx k ix.accs) c.0 c.1)
-
-pub lowerAll-cong : (ix : Ix) (db db' : Db) (es : List Eff) → SameLens db db' → lowerAll ix db' es ≡ lowerAll ix db es
-unfolding lowerAll
-lowerAll-cong ix db db' [] h = refl
-lowerAll-cong ix db db' (e ∷ es) h = rw (lower-cong ix db db' e h, lowerAll-cong ix db db' es h) refl
-
-pub wfAll-cong : (ix : Ix) (db db' : Db) (es : List Eff) → SameLens db db' → wfAll ix db' es ≡ wfAll ix db es
-unfolding wfAll
-wfAll-cong ix db db' [] h = refl
-wfAll-cong ix db db' (e ∷ es) h = rw (wfE-cong ix db db' e h, wfAll-cong ix db db' es h) refl
-
--- R2 (THE REFINEMENT OF EFFECTS, proved once): running a handler's effect list as byte writes at
--- their serialized addresses turns the serialized input of the pre state into the serialized
--- input of the model's post state
-pub execB-apply : (ix : Ix) (es : List Eff) (db : Db) → wfAll ix db es ≡ true → execB (lowerAll ix db es) (image ix db) ≡ image ix (apply es db)
-unfolding execB lowerAll wfAll apply
-execB-apply ix [] db h = refl
-execB-apply ix (e ∷ es) db h =
-  let sl : SameLens db (apply1 e db) = λ k. apply1-length e db k in
-  rw (wr-lower ix db e (grind_qf h), sym (lowerAll-cong ix db (apply1 e db) es sl))
-    (execB-apply ix es (apply1 e db) (rw (wfAll-cong ix db (apply1 e db) es sl) (grind_qf h)))
 
 -- ---- R1 (reads) for the slot header: flags, owner, lamports, data length
 
@@ -459,21 +329,6 @@ readAcc m sa = record { lamports = rd 8 m (sa + accLamportsOffset); owner = rd 3
 abbrev pub Fits : Account → Type 0
 Fits a = (a.lamports < 2 ^ 64) × (a.owner < 2 ^ 256) × (length a.bytes < 2 ^ 64)
 
-pub readAcc-image : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false → Fits (db (key ix i))
-  → readAcc (image ix db) (slotAddr ix db i) ≡ db (key ix i)
-unfolding readAcc
-readAcc-image ix db i h d f =
-  let a = db (key ix i) in
-  let dd = drop-data ix db i h d in
-  let ex : not (eqb (bit a.executable) 0) ≡ a.executable = go a.executable in
-  let dd1 : drop (slotAddr ix db i + accDataOffset) (image ix db) ≡ a.bytes ++ dd.0 = unfold dataAddr in dd.1 in
-  rw (rd-lamports ix db i h d f.0, rd-owner ix db i h d f.1, rd-exec ix db i h d, ex, rd-datalen ix db i h d f.2,
-      dd1, take_left a.bytes dd.0) refl
-  where
-    go : (t : Bool) → not (eqb (bit t) 0) ≡ t
-    go true = refl
-    go false = refl
-
 -- ---- the first occurrence of a passed key
 pub firstIdx-mem : (l : List ℕ) (k : ℕ) → mem k l ≡ true
   → (firstIdx k l < length l) × (get_or l (firstIdx k l) 0 ≡ k) × (mem k (take (firstIdx k l) l) ≡ false)
@@ -492,67 +347,14 @@ pub firstIdx-key : (ix : Ix) (k : ℕ) → mem k ix.accs ≡ true
 unfolding key isDup
 firstIdx-key ix k h = let r = firstIdx-mem ix.accs k h in (r.0, r.1, rw r.1 r.2)
 
--- the runtime's commit, done from the serialized input: every writable passed account is read back
--- from its slot (and reaped at 0 lamports); everything else keeps its pre-state
-unfoldable pub commitB : Ix → Db → List ℕ → Db
-commitB ix pre m k = cond (mem k ix.writable)
-  (reap (cond (mem k ix.accs) (readAcc m (slotAddr ix pre (firstIdx k ix.accs))) (pre k))) (pre k)
-
--- R3: committing the serialized post state is the model's commit
-pub commitB-image : (ix : Ix) (db db' : Db) → SameLens db db' → ((k : ℕ) → mem k ix.accs ≡ false → db' k ≡ db k)
-  → ((k : ℕ) → mem k ix.accs ≡ true → Fits (db' k))
-  → (k : ℕ) → commitB ix db (image ix db') k ≡ commit ix.writable db db' k
-unfolding commitB commit
-commitB-image ix db db' sl out fits k = go (mem k ix.accs) refl
-  where
-    go : (t : Bool) → mem k ix.accs ≡ t
-      → cond (mem k ix.writable) (reap (cond t (readAcc (image ix db') (slotAddr ix db (firstIdx k ix.accs))) (db k))) (db k)
-        ≡ cond (mem k ix.writable) (reap (db' k)) (db k)
-    go true e = let f = firstIdx-key ix k e in
-      rw (sym (slotAddr-cong ix db db' (firstIdx k ix.accs) sl), readAcc-image ix db' (firstIdx k ix.accs) f.0 f.2 (rw f.1 (fits k e)), f.1) refl
-    go false e = rw (out k e) refl
-
 pub mem-get : (l : List ℕ) (j : ℕ) → j < length l → mem (get_or l j 0) l ≡ true
 mem-get l j h = rw (take-length l) at (mem-take-get l (length l) j h h)
-
--- well-formed effects touch only passed accounts
-pub apply-off : (ix : Ix) (es : List Eff) (db : Db) (k : ℕ) → wfAll ix db es ≡ true → mem k ix.accs ≡ false → apply es db k ≡ db k
-unfolding wfAll apply
-apply-off ix [] db k h n = refl
-apply-off ix (e ∷ es) db k h n =
-  let c : (firstIdx (effKey e) ix.accs < nAccs ix) × (key ix (firstIdx (effKey e) ix.accs) ≡ effKey e) = unfold wfE in grind_qf h in
-  let m0 : mem (key ix (firstIdx (effKey e) ix.accs)) ix.accs ≡ true = unfold key in mem-get ix.accs _ c.0 in
-  let m : mem (effKey e) ix.accs ≡ true = rw c.1 at m0 in
-  let ne : eqb k (effKey e) ≡ false = (eqb-eq-false_iff _ _).1 (λ x. absurd (let m2 = rw (← x) at m in cc)) in
-  apply-off ix es (apply1 e db) k (rw (wfAll-cong ix db (apply1 e db) es (λ j. apply1-length e db j)) (grind_qf h)) n
-    ∙ apply1-frame e db k ne
 
 pub guard-all : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) → allOk cs ≡ true → guard cs a ≡ ok a
 unfolding guard allOk
 guard-all [] a h = refl
 guard-all ((true, c) ∷ cs) a h = guard-all cs a h
 guard-all ((false, c) ∷ cs) a h = absurd cc
-
--- a guarded handler executed at byte level: its requires, then its effects as byte writes on the
--- serialized input, then the runtime's commit from the serialized post state
-unfoldable pub runB : (Ix → Db → List (Bool × ℕ)) → (Ix → Db → List Eff) → Ix → Db → Db
-runB cs es ix db = cond (allOk (cs ix db)) (commitB ix db (execB (lowerAll ix db (es ix db)) (image ix db))) db
-
--- THE REFINEMENT, proved once for every handler built from the contract combinators: the
--- byte-level run equals the model's committed transaction, account by account
-pub runB-refines : (cs : Ix → Db → List (Bool × ℕ)) (es : Ix → Db → List Eff) (ix : Ix) (db : Db)
-  → (allOk (cs ix db) ≡ true → wfAll ix db (es ix db) ≡ true)
-  → (allOk (cs ix db) ≡ true → (k : ℕ) → mem k ix.accs ≡ true → Fits (apply (es ix db) db k))
-  → (k : ℕ) → runB cs es ix db k ≡ runTx (λ ix' db'. step (cs ix' db') (es ix' db') db') ix db k
-unfolding runB
-runB-refines cs es ix db wf fits k = go (allOk (cs ix db)) refl
-  where
-    go : (t : Bool) → allOk (cs ix db) ≡ t
-      → cond t (commitB ix db (execB (lowerAll ix db (es ix db)) (image ix db))) db k ≡ runTx (λ ix' db'. step (cs ix' db') (es ix' db') db') ix db k
-    go true e = rw (execB-apply ix (es ix db) db (wf e),
-        commitB-image ix db (apply (es ix db) db) (λ j. apply-length (es ix db) db j) (λ j n. apply-off ix (es ix db) db j (wf e) n) (fits e) k)
-      (sym (ap (λ d. d k) (runTx-ok _ ix db (apply (es ix db) db) (unfold step in guard-all (cs ix db) _ e))))
-    go false e = let r = step-err (cs ix db) (es ix db) db e in sym (ap (λ d. d k) (runTx-err _ ix db r.0 r.1))
 
 -- effects with no lamports write keep every account's lamports
 unfoldable pub noLam : List Eff → Bool
@@ -567,19 +369,6 @@ apply-lamports [] db k h = refl
 apply-lamports (wfield w j o v ∷ es) db k h = apply-lamports es _ k h ∙ grind_qf
 apply-lamports (wlam j v ∷ es) db k h = absurd cc
 apply-lamports (wzero j ∷ es) db k h = apply-lamports es _ k h ∙ grind_qf
-
--- so such effects keep every account fitting its serialized widths
-pub apply-fits : (es : List Eff) (db : Db) (k : ℕ) → noLam es ≡ true → Fits (db k) → Fits (apply es db k)
-apply-fits es db k h f = (rw (apply-lamports es db k h) f.0, rw (svm.Contract.apply-owner es db k) f.1, rw (apply-length es db k) f.2)
-
--- account 0 is always its own first slot
-pub firstIdx-head : (ix : Ix) → 0 < nAccs ix → (firstIdx (key ix 0) ix.accs ≡ 0) × (isDup ix 0 ≡ false)
-unfolding firstIdx key isDup mem
-firstIdx-head ix h = go ix.accs h
-  where
-    go : (l : List ℕ) → 0 < length l → (firstIdx (get_or l 0 0) l ≡ 0) × (mem (get_or l 0 0) (take 0 l) ≡ false)
-    go [] p = absurd omega
-    go (x ∷ xs) p = (rw (svm.Account.eqb-refl x) refl, refl)
 
 pub firstIdx-get : (l : List ℕ) (j : ℕ) → mem (get_or l j 0) (take j l) ≡ false → j < length l → firstIdx (get_or l j 0) l ≡ j
 unfolding firstIdx mem
@@ -639,69 +428,3 @@ take-data ix db i f w h d hf =
   ap (take w) (sym (native.List.drop-drop f (dataAddr ix db i) (image ix db)) ∙ ap (drop f) q.1 ∙ drop-append_of_le f b q.0 (omega hf))
   ∙ native.List.take-append_of_le w (drop f b) q.0 (rw (native.List.length-drop f b) (omega hf))
 
--- ==== THE TWO-DB INPUT, its laws: the slots of `imageL ix lay db` sit where `lay`'s do, and inside
--- a slot the header and the data are db's (an account within its realloc room)
-abbrev pub FitL : Db → Db → Type 0
-FitL lay db = (k : ℕ) → length (db k).bytes ≤ length (lay k).bytes + maxPermittedDataIncrease
-
-pub length-slotAtL : (ix : Ix) (lay db : Db) (j : ℕ) → FitL lay db → length (slotAtL ix lay db j) ≡ length (slotAt ix lay j)
-unfolding slotAtL slotAt fullSlotL fullSlot slotTailL slotTail
-length-slotAtL ix lay db j f = go (isDup ix j)
-  where
-    go : (t : Bool) → length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlotL (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)) (length (lay (key ix j)).bytes)))
-      ≡ length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (lay (key ix j))))
-    go true = refl
-    go false =
-      let k = key ix j in let f1 = f k in
-      rw (length-append (slotHdr (isSigner ix j) (isWritable ix j) k (db k)) _, length-append (slotHdr (isSigner ix j) (isWritable ix j) k (lay k)) _,
-          length-slotHdr (isSigner ix j) (isWritable ix j) k (db k), length-slotHdr (isSigner ix j) (isWritable ix j) k (lay k),
-          length-append (db k).bytes _, length-append (lay k).bytes _, length-append (replicate _ 0) (le 8 18446744073709551615),
-          length-append (replicate _ 0) (le 8 18446744073709551615), length-replicate {A = ℕ} _ 0, length-replicate {A = ℕ} _ 0) (omega f1)
-
-pub length-slotsL : (ix : Ix) (lay db : Db) (j n : ℕ) → FitL lay db → length (slotsL ix lay db j n) ≡ length (slots ix lay j n)
-unfolding slotsL slots
-length-slotsL ix lay db j zero f = refl
-length-slotsL ix lay db j (suc n) f =
-  rw (length-append (slotAtL ix lay db j) _, length-append (slotAt ix lay j) _, length-slotAtL ix lay db j f, length-slotsL ix lay db (suc j) n f) refl
-
-pub slotsL-split : (ix : Ix) (lay db : Db) (j a b : ℕ) → slotsL ix lay db j (a + b) ≡ slotsL ix lay db j a ++ slotsL ix lay db (j + a) b
-unfolding slotsL
-slotsL-split ix lay db j zero b = rw (zero-add b, add-zero j) refl
-slotsL-split ix lay db j (suc a) b =
-  rw (suc-add a b, slotsL-split ix lay db (suc j) a b, let e : j + suc a ≡ suc j + a = omega in e)
-    (sym (append_assoc (slotAtL ix lay db j) (slotsL ix lay db (suc j) a) (slotsL ix lay db (suc j + a) b)))
-
-pub slotsL-at : (ix : Ix) (lay db : Db) (i n : ℕ) → i < n → slotsL ix lay db 0 n ≡ slotsL ix lay db 0 i ++ (slotAtL ix lay db i ++ slotsL ix lay db (suc i) (n - suc i))
-slotsL-at ix lay db i n h = ap (slotsL ix lay db 0) (let e : n ≡ i + suc (n - suc i) = omega in e) ∙ slotsL-split ix lay db 0 i (suc (n - suc i))
-  ∙ rw (zero-add i) (unfold slotsL in refl)
-
--- any read inside account i's slot, at lay's address
-pub rd-slotL : (ix : Ix) (lay db : Db) (i w p : ℕ) → FitL lay db → i < nAccs ix → p + w ≤ length (slotAtL ix lay db i)
-  → rd w (imageL ix lay db) (slotAddr ix lay i + p) ≡ rd w (slotAtL ix lay db i) p
-unfolding imageL slotAddr
-rd-slotL ix lay db i w p f h b =
-  let S0 = slotsL ix lay db 0 i in let sl = slotAtL ix lay db i in let R = slotsL ix lay db (suc i) (nAccs ix - suc i) in
-  let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in
-  let e : 8 + length (slots ix lay 0 i) + p ≡ length (le 8 (nAccs ix)) + (length S0 + p) = rw (length-le 8 (nAccs ix), length-slotsL ix lay db 0 i f) omega in
-  rw (slotsL-at ix lay db i (nAccs ix) h, e, rd-app-r w (le 8 (nAccs ix)) ((S0 ++ (sl ++ R)) ++ T) (length S0 + p),
-      rd-app-l w (S0 ++ (sl ++ R)) T (length S0 + p) (rw (length-append S0 (sl ++ R), length-append sl R) omega),
-      rd-app-r w S0 (sl ++ R) p, rd-app-l w sl R p b) refl
-
-pub slotAtL-full : (ix : Ix) (lay db : Db) (i : ℕ) → isDup ix i ≡ false
-  → slotAtL ix lay db i ≡ fullSlotL (isSigner ix i) (isWritable ix i) (key ix i) (db (key ix i)) (length (lay (key ix i)).bytes)
-unfolding slotAtL
-slotAtL-full ix lay db i d = rw d refl
-
--- THE TRANSPORT: inside the header and data of a slot, the two-db input reads as db's image
-pub rd-imageL : (ix : Ix) (lay db : Db) (i w p : ℕ) → FitL lay db → i < nAccs ix → isDup ix i ≡ false → p + w ≤ 88 + length (db (key ix i)).bytes
-  → rd w (imageL ix lay db) (slotAddr ix lay i + p) ≡ rd w (image ix db) (slotAddr ix db i + p)
-rd-imageL ix lay db i w p f h d b =
-  let k = key ix i in let a = db k in let hd = slotHdr (isSigner ix i) (isWritable ix i) k a in
-  let lh = length-slotHdr (isSigner ix i) (isWritable ix i) k a in
-  let tL = slotTailL (length (lay k).bytes) (length a.bytes) in let tI = slotTail (length a.bytes) in
-  let eL : slotAtL ix lay db i ≡ (hd ++ a.bytes) ++ tL = slotAtL-full ix lay db i d ∙ unfold fullSlotL in sym (append_assoc hd a.bytes tL) in
-  let eI : slotAt ix db i ≡ (hd ++ a.bytes) ++ tI = slotAt-full ix db i d ∙ unfold fullSlot in sym (append_assoc hd a.bytes tI) in
-  let lp : p + w ≤ length (hd ++ a.bytes) = rw (length-append hd a.bytes, lh) b in
-  rd-slotL ix lay db i w p f h (rw (eL, length-append (hd ++ a.bytes) tL) (omega lp))
-    ∙ ap (λ z. rd w z p) eL ∙ rd-app-l w (hd ++ a.bytes) tL p lp
-    ∙ sym (rd-slot ix db i w p h (rw (eI, length-append (hd ++ a.bytes) tI) (omega lp)) ∙ ap (λ z. rd w z p) eI ∙ rd-app-l w (hd ++ a.bytes) tI p lp)

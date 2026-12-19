@@ -2,7 +2,7 @@
 
 Each pass below has a proof that is done once, for every program. The proofs compose with `compile-ok`, so the
 theorem about an optimized binary is as strong as the theorem about the unoptimized one. Modules live in
-`src/sBPF/Opt/`; measurements come from `tools/sbpf-opt/measure`.
+`src/sBPF/Opt/`; measurements came from `tools/sbpf-opt/measure` (removed 12-19 as not needed to check the proofs; in git history).
 
 ## The theorem
 
@@ -112,7 +112,7 @@ else  hi:lo := x*y (limbs); req (hi < z) ec;
 
 Only the check is proved: `chk-ok`, then `div-of`, which says floor division is unique. The candidate is pure
 local code (`Opt.Pure.exec-pure`: it never fails and keeps every local it does not assign), so its quality decides
-only the speed. `tools/sbpf-opt/candsim` models the candidate and the check in Python and checks that the candidate
+only the speed. `tools/sbpf-opt/candsim` (removed 12-19, in git history) modeled the candidate and the check in Python and checks that the candidate
 is never rejected. Over 267,233 edge and random inputs with hi < z, including z < 2^32, z ≥ 2^63, hi = z − 1 and
 every normalisation shift, there were no rejections. If one ever happened, the cost would be the wide path plus
 `mulDivP`, about 6,700 CU. The result would still be correct. `mulDivF-ok` has exactly `MulDiv.MDRes`'s shape:
@@ -122,7 +122,7 @@ every normalisation shift, there were no rejections. If one ever happened, the c
 
 ## Results
 
-`tools/sbpf-opt/measure` runs `tools/sbpf/cases/ins-subset.json` (104 cases, LiteSVM 0.18.4, SIMD-0460). It compares
+`tools/sbpf-opt/measure` (removed 12-19) ran `tools/sbpf/cases/ins-subset.json` (104 cases, LiteSVM 0.18.4, SIMD-0460). It compares
 status, error, post-accounts and `Program log:` lines on the unoptimized `insElf`, the optimized `insOptElf` and
 lean-svm's `insurance_module.so` (frozen-85709e4). Both pilot binaries include antt-sbf's event logs (one
 `sol_log_64_`, 100 CU, per op) and use `mulDivF`.
@@ -263,5 +263,4 @@ needs a smaller invoke emitter, and that needs antt-sbf's invoke proof first.
 
 ```
 antt check --no-cache src                      # 0 not admitted
-HARNESS=…/sbpf-harness ANTT=…/antt tools/sbpf-opt/measure
 ```

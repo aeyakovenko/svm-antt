@@ -119,7 +119,7 @@ program id below 2^256, Clock timestamp below 2^64; lamports below 2^64), the ma
 from the serialized input halts, and
 
 * if the program succeeds with post-state db', r0 = 0 and the input region is exactly `Serial.image` of db', so
-  the runtime's commit from it is the model's commit (`Serial.commitB-image`);
+  the runtime reads db' back from it (`Serial.readAcc`, the `rd-*` field lemmas);
 * if the program fails with code c, r0 = c (the transaction is reverted).
 
 The step count is the existential in `Reach`; it equals LiteSVM's compute units on every differential case except

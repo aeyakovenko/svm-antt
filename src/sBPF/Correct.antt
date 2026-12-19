@@ -125,10 +125,6 @@ pub cnd-jle : (a b : ℕ) → svm.sBPF.Isa.cnd svm.sBPF.Isa.jle a b ≡ leb a b
 unfolding svm.sBPF.Isa.cnd
 cnd-jle a b = refl
 
-pub cnd-jeq : (a b : ℕ) → svm.sBPF.Isa.cnd svm.sBPF.Isa.jeq a b ≡ eqb a b
-unfolding svm.sBPF.Isa.cnd
-cnd-jeq a b = refl
-
 pub alu-sub-le : (a b : ℕ) → b ≤ a → a < U64 → svm.sBPF.Isa.alu svm.sBPF.Isa.asub a b ≡ some (a - b)
 unfolding svm.sBPF.Isa.alu svm.sBPF.Isa.wsub
 alu-sub-le a b h1 h2 = ap some omega

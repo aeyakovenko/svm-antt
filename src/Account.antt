@@ -174,10 +174,6 @@ outcome pre w (err e) = pre
 unfoldable pub runTx : (Ix → Db → Res Db) → Ix → Db → Db
 runTx h ix db = outcome db ix.writable (h ix db)
 
-pub runTx-err : (h : Ix → Db → Res Db) (ix : Ix) (db : Db) (e : ℕ) → h ix db ≡ err e → runTx h ix db ≡ db
-unfolding runTx outcome
-runTx-err h ix db e p = rw p refl
-
 pub runTx-ok : (h : Ix → Db → Res Db) (ix : Ix) (db post : Db) → h ix db ≡ ok post → runTx h ix db ≡ commit ix.writable db post
 unfolding runTx outcome
 runTx-ok h ix db post p = rw p refl
@@ -193,11 +189,6 @@ commit-reaped w pre post k h z = rw (h, z) refl
 pub commit-live : (w : List ℕ) (pre post : Db) (k : ℕ) → mem k w ≡ true → ((post k).lamports ≡ 0 → ⊥) → commit w pre post k ≡ post k
 unfolding commit reap
 commit-live w pre post k h z = grind_qf
-
--- ---- rent: the rent-exempt minimum of an account of `len` data bytes, at the LIVE mainnet Rent sysvar
--- (lamports_per_byte 2575, exemption threshold 1.0, 128 bytes of account overhead; docs/RUNTIME.md D1)
-abbrev pub rentExempt : ℕ → ℕ
-rentExempt len = (128 + len) * 2575
 
 pub put-same : (n : ℕ) (db : Db) (k o v : ℕ) → (put n db k o v k).bytes ≡ wr n (db k).bytes o v
 unfolding put setData

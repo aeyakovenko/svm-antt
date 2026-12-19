@@ -77,9 +77,6 @@ HostLaw S ro A P = (n : ℕ) (rs : ℕ → ℕ) (m : Mem) (h : RtH) (d : ℕ) �
 abbrev pub SysIn : List Insn → (ℕ → Bool) → Type 0
 SysIn code A = (p n : ℕ) → fetch code p ≡ some (svm.sBPF.Isa.syscall n) → A n ≡ true
 
-pub up-dn : (s : StH RtH) → up (dn s) s.hs ≡ s
-up-dn s = refl
-
 pub stepC-run : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (s : StH RtH) (i : Insn) → s.stat ≡ running → fetch code s.pc ≡ some i
   → step (rtCfg S code ro) s ≡ exec (rtCfg S code ro) s i
 stepC-run S code ro s i r f = svm.sBPF.Hoare.step-exec (rtCfg S code ro) s i (λ u. refl) r f
@@ -397,12 +394,6 @@ charge-law c x d dl = svm.sBPF.StepB.bcase (native.Bool.ltb c x)
   (λ a. svm.sBPF.StepB.bcase (native.Bool.ltb (c - d) x)
     (λ b. rw (a, b) (omega, inr (omega ((native.Bool.ltb-eq-true_iff _ _).0 b, (native.Bool.ltb-eq-false_iff _ _).0 a), svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, refl)))
     (λ b. rw (a, b) (omega, inl (omega ((native.Bool.ltb-eq-false_iff _ _).0 b), ap svm.Account.ok omega))))
-
-pub charge-mono : (c x m : ℕ) → svm.Runtime.Budget.charge c x ≡ svm.Account.ok m → m ≤ c
-unfolding svm.Runtime.Budget.charge
-charge-mono c x m e = svm.sBPF.StepB.bcase (native.Bool.ltb c x)
-  (λ a. absurd (svm.sBPF.CpiDec.err-ok _ m (rw a at e)))
-  (λ a. let q : c - x ≡ m = svm.sBPF.CpiDec.ok-inj _ _ (rw a at e) in omega q)
 
 -- ---- the CPI
 unfoldable pub rcu : svm.Account.Res svm.Runtime.CpiStep.View → ℕ → svm.Account.Res svm.Runtime.CpiStep.View

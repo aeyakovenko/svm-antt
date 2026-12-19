@@ -19,10 +19,6 @@ pub record Q : Type 0 where
 abbrev pub idle : Q
 idle = record { pending = 0; unlock = 0; reqSlot = 0; cap = 0 }
 
--- RequestWithdraw: queue `shares` at `slot`; settles from `slot + delay`; payout capped at `capPay`
-abbrev pub request : ℕ → ℕ → ℕ → ℕ → Q
-request shares slot delay capPay = record { pending = shares; unlock = slot + delay; reqSlot = slot; cap = capPay }
-
 -- a request exists and its timer ran out
 abbrev pub matured : Q → ℕ → Bool
 matured q slot = ltb 0 q.pending && leb q.unlock slot
@@ -49,39 +45,8 @@ capLimit-le q burn h = muldiv-le burn q.cap q.pending h
 pub matured-timer : (q : Q) (slot : ℕ) → matured q slot ≡ true → (0 < q.pending) × (q.unlock ≤ slot)
 matured-timer q slot h = grind
 
--- a request settles no earlier than `delay` slots after it was made
-pub request-delay : (sh s d c slot : ℕ) → matured (request sh s d c) slot ≡ true → s + d ≤ slot
-request-delay sh s d c slot h = (matured-timer (request sh s d c) slot h).1
-
--- NO DOUBLE CLAIM: a cancelled or drained request is no longer matured, at any slot
-pub idle-not-matured : (slot : ℕ) → matured idle slot ≡ false
-idle-not-matured slot = refl
-
 pub drain-idle : (q : Q) → consume q q.pending ≡ idle
 drain-idle q = let e : q.pending - q.pending ≡ 0 = omega in rw e refl
-
--- a settle's cap share plus the cap left after it is at most the cap before it
-pub consume-cap : (q : Q) (b : ℕ) → b ≤ q.pending → capLimit q b + (consume q b).cap ≤ q.cap
-consume-cap q b h = go (eqb (q.pending - b) 0) refl
-  where
-    go : (t : Bool) → eqb (q.pending - b) 0 ≡ t → capLimit q b + (cond t idle (record q { pending = q.pending - b; cap = q.cap - capLimit q b })).cap ≤ q.cap
-    go true e = omega (capLimit-le q b h)
-    go false e = omega (capLimit-le q b h)
-
--- what a sequence of gated settles pays from one request (a settle needs `burn ≤ pending`)
-pub paid : Q → List ℕ → ℕ
-paid q [] = 0
-paid q (b ∷ bs) = cond (leb b q.pending) (capLimit q b + paid (consume q b) bs) 0
-
--- CAP: everything ever paid from one request is at most the cap snapshotted when it was made
-pub paid-le-cap : (q : Q) (bs : List ℕ) → paid q bs ≤ q.cap
-unfolding paid
-paid-le-cap q [] = omega
-paid-le-cap q (b ∷ bs) = go (leb b q.pending) refl (paid-le-cap (consume q b) bs)
-  where
-    go : (t : Bool) → leb b q.pending ≡ t → paid (consume q b) bs ≤ (consume q b).cap → cond t (capLimit q b + paid (consume q b) bs) 0 ≤ q.cap
-    go true e ih = omega (consume-cap q b (grind))
-    go false e ih = omega
 
 -- consuming never grows the queue
 pub consume-le : (q : Q) (b : ℕ) → ((consume q b).pending ≤ q.pending) × ((consume q b).cap ≤ q.cap)

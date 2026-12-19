@@ -47,9 +47,6 @@ apply-bl (wlam k v ∷ es) d h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sB
 pub step-bl : (cs : List (Bool × ℕ)) (es : List Eff) (d e : Db) → noLam es ≡ true → step cs es d ≡ ok e → BL d e
 step-bl cs es d e h s = let q = svm.Contract.step-ok cs es d e s in std.Path.subst (λ x. BL d x) q.1 (apply-bl es d h)
 
-pub guard-same : {A : Type 0} (cs : List (Bool × ℕ)) (a x : A) → guard cs a ≡ ok x → a ≡ x
-guard-same cs a x h = (svm.Account.guard-ok cs a x h).1
-
 -- a CPI whose callee keeps the shape keeps it (the runtime's restrict copies back callee accounts only)
 pub invoke-bl : (callee : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (d e : Db) → ((p : Db) → callee cix d ≡ ok p → BL d p)
   → svm.Cpi.invoke callee me cix d ≡ ok e → BL d e
@@ -111,9 +108,6 @@ restrict-fpw cix me d e f = std.Path.fun_ext (λ k. svm.sBPF.Tail.by-cases (mem 
 pub boundary-fpw : (cix : Ix) (me : ℕ) (d e : Db) → FPW cix me d e
   → (svm.Cpi.okAll cix.prog me cix.accs cix.writable d e ≡ true) × (svm.Cpi.restrict cix.accs d e ≡ e)
 boundary-fpw cix me d e f = (okAll-fpw cix.prog me cix.accs cix.writable cix d e f (λ k m. refl), restrict-fpw cix me d e f)
-
-pub fpw-refl : (cix : Ix) (me : ℕ) (d : Db) → FPW cix me d d
-fpw-refl cix me d k = inl refl
 
 pub fpw-trans : (cix : Ix) (me : ℕ) (a b c : Db) → BL a b → FPW cix me a b → FPW cix me b c → FPW cix me a c
 fpw-trans cix me a b c bl f1 f2 k = go (f1 k) (f2 k)

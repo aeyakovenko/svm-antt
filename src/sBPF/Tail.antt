@@ -215,11 +215,6 @@ unfolding svm.sBPF.Isa.memOptE omx
 memOptE-x T s e (std.Option.some m) = refl
 memOptE-x T s e std.Option.none = refl
 
-pub memOpt-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (x : std.Option.Option svm.sBPF.Isa.Mem) → svm.sBPF.Isa.memOpt (sx T s) (omx T x) ≡ sx T (svm.sBPF.Isa.memOpt s x)
-unfolding svm.sBPF.Isa.memOpt omx
-memOpt-x T s (std.Option.some m) = refl
-memOpt-x T s std.Option.none = refl
-
 pub goto-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (x : std.Option.Option ℕ) → svm.sBPF.Isa.goto (sx T s) x ≡ sx T (svm.sBPF.Isa.goto s x)
 unfolding svm.sBPF.Isa.goto
 goto-x T s (std.Option.some v) = refl
@@ -297,11 +292,6 @@ store-len C m w a v = go (a / 4294967296) refl
     go (suc (suc (suc zero))) e = rw e (OL-cond m _ _ refl)
     go (suc (suc (suc (suc zero)))) e = rw e (OL-cond m _ _ (svm.Bytes.length-wr w m.input _ v))
     go (suc (suc (suc (suc (suc k))))) e = rw e refl
-
-pub memOpt-len : (s : svm.sBPF.Isa.St) (x : std.Option.Option svm.sBPF.Isa.Mem) → OL s.mem x → length (svm.sBPF.Isa.memOpt s x).mem.input ≡ length s.mem.input
-unfolding svm.sBPF.Isa.memOpt OL
-memOpt-len s (std.Option.some m) h = h
-memOpt-len s std.Option.none h = refl
 
 pub memOptE-len : (s : svm.sBPF.Isa.St) (e : ℕ) (x : std.Option.Option svm.sBPF.Isa.Mem) → OL s.mem x → length (svm.sBPF.Isa.memOptE s e x).mem.input ≡ length s.mem.input
 unfolding svm.sBPF.Isa.memOptE OL
