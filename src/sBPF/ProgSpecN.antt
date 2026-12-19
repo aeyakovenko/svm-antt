@@ -192,3 +192,46 @@ ix-eqt F e db w (some n) off ho h = let on = ho n refl in svm.sBPF.StepB.bcase (
     rw (q, t) (λ y. refl, λ ok. h))
   (λ q. rw q (λ y. refl, λ ok. (h.0, omega ((native.Bool.leb-eq-true_iff (off + w) (ixLen e.ix)).0 (svm.sBPF.Correct.and-l ok), on), h.2, h.3)))
 ix-eqt F e db w none off ho h = (λ y. refl, λ ok. h)
+
+-- ---- values: their normalised tests and the facts after
+unfoldable pub kN : Fs → Env → Db → KRef → Lg Fs
+kN F e db (svm.sBPF.Prog.kKey i) = accN F e.ix i
+kN F e db (svm.sBPF.Prog.kOwner i) = accN F e.ix i
+kN F e db svm.sBPF.Prog.kProg = ([], F)
+kN F e db (svm.sBPF.Prog.kFld i o) = ((accN F e.ix i).0 ++ (fitsN (accN F e.ix i).1 e.ix db i 32 (some o) o).0, (fitsN (accN F e.ix i).1 e.ix db i 32 (some o) o).1)
+kN F e db (svm.sBPF.Prog.kIxd o) = ixN F e.ix 32 (some o) o
+
+pub kN-eqt : (F : Fs) (e : Env) (db : Db) (r : KRef) → EqT F e db (kL e db r).0 (kN F e db r).0 (kN F e db r).1
+unfolding kL kN
+kN-eqt F e db (svm.sBPF.Prog.kKey i) = acc-eqt F e db i
+kN-eqt F e db (svm.sBPF.Prog.kOwner i) = acc-eqt F e db i
+kN-eqt F e db svm.sBPF.Prog.kProg = eqt-refl F e db []
+kN-eqt F e db (svm.sBPF.Prog.kFld i o) = eqt-app F _ _ e db _ _ _ _ (acc-eqt F e db i) (fits-eqt (accN F e.ix i).1 e db i 32 (some o) o (λ n q. ap (λ z. elim z [ some y ↦ y | none ↦ o ]) q))
+kN-eqt F e db (svm.sBPF.Prog.kIxd o) = ix-eqt F e db 32 (some o) o (λ n q. ap (λ z. elim z [ some y ↦ y | none ↦ o ]) q)
+
+unfoldable pub evN : Fs → Env → Db → Loc → Val → Lg Fs
+evN F e db l (svm.sBPF.Prog.ixd w o) = ((evN F e db l o).0 ++ (ixN (evN F e db l o).1 e.ix w (litOf o) (evL e db l o).1).0, (ixN (evN F e db l o).1 e.ix w (litOf o) (evL e db l o).1).1)
+evN F e db l (svm.sBPF.Prog.dat i w o) = ((evN F e db l o).0 ++ ((accN (evN F e db l o).1 e.ix i).0 ++ (fitsN (accN (evN F e db l o).1 e.ix i).1 e.ix db i w (litOf o) (evL e db l o).1).0),
+  (fitsN (accN (evN F e db l o).1 e.ix i).1 e.ix db i w (litOf o) (evL e db l o).1).1)
+evN F e db l (svm.sBPF.Prog.dlen i) = accN F e.ix i
+evN F e db l (svm.sBPF.Prog.lam i) = accN F e.ix i
+evN F e db l (svm.sBPF.Prog.signer i) = accN F e.ix i
+evN F e db l (svm.sBPF.Prog.writable i) = accN F e.ix i
+evN F e db l (svm.sBPF.Prog.kw i k) = accN F e.ix i
+evN F e db l (svm.sBPF.Prog.keq a b) = ((kN F e db a).0 ++ (kN (kN F e db a).1 e db b).0, (kN (kN F e db a).1 e db b).1)
+evN F e db l (svm.sBPF.Prog.bin op a b) = ((evN F e db l a).0 ++ (evN (evN F e db l a).1 e db l b).0, (evN (evN F e db l a).1 e db l b).1)
+evN F e db l v = ([], F)
+
+pub evN-eqt : (F : Fs) (e : Env) (db : Db) (l : Loc) (v : Val) → EqT F e db (evL e db l v).0 (evN F e db l v).0 (evN F e db l v).1
+unfolding evL evN
+evN-eqt F e db l (svm.sBPF.Prog.ixd w o) = eqt-app F _ _ e db _ _ _ _ (evN-eqt F e db l o) (ix-eqt _ e db w (litOf o) _ (λ n q. litOf-val e db l o n q))
+evN-eqt F e db l (svm.sBPF.Prog.dat i w o) = eqt-app F _ _ e db _ _ _ _ (evN-eqt F e db l o)
+  (eqt-app _ _ _ e db _ _ _ _ (acc-eqt _ e db i) (fits-eqt _ e db i w (litOf o) _ (λ n q. litOf-val e db l o n q)))
+evN-eqt F e db l (svm.sBPF.Prog.dlen i) = acc-eqt F e db i
+evN-eqt F e db l (svm.sBPF.Prog.lam i) = acc-eqt F e db i
+evN-eqt F e db l (svm.sBPF.Prog.signer i) = acc-eqt F e db i
+evN-eqt F e db l (svm.sBPF.Prog.writable i) = acc-eqt F e db i
+evN-eqt F e db l (svm.sBPF.Prog.kw i k) = acc-eqt F e db i
+evN-eqt F e db l (svm.sBPF.Prog.keq a b) = eqt-app F _ _ e db _ _ _ _ (kN-eqt F e db a) (kN-eqt _ e db b)
+evN-eqt F e db l (svm.sBPF.Prog.bin op a b) = eqt-app F _ _ e db _ _ _ _ (evN-eqt F e db l a) (evN-eqt (evN F e db l a).1 e db l b)
+evN-eqt F e db l v = eqt-refl F e db []
