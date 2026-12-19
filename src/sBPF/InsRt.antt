@@ -1,0 +1,32 @@
+-- The InsuranceModule ops 3/4/5 bytes on antt-rt's machine (svm.Runtime.Machine.runCode): the plain
+-- build (insElf, compile-ok) and the shipped optimized build (insOptElf, antt-opt's insOpt-ok) end, for
+-- all fuel past some N, with the outcome of percolator-antt's handlers (via svm.sBPF.InsBridge), or
+-- the host refuses a syscall (out of compute units: the transaction aborts).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌<◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix
+from svm.sBPF.Sim use Ctx
+from svm.Runtime.sBPFHost use RtH
+from svm.Runtime.Pda use Sha
+from svm.sBPF.RtLift use RtOut, NX, runCode-cert
+
+abbrev pub RunsAs : Sha → List ℕ → svm.Runtime.Machine.Code → (List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → ℕ → Ctx → Type 0
+RunsAs S clock c call tx stack cu X = (N : ℕ) × (t : svm.sBPF.Isa.StH RtH) × RtOut X svm.sBPF.Ins.insProg t
+  × ((m : ℕ) → svm.Runtime.Machine.runCode S clock c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+
+pub ins-runCode : (S : Sha) (clock : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : Ctx) → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.Ins.insProg → c.entry ≡ 0
+  → clock ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ []) → NX X.db0 X.ix.prog → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64)
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → RunsAs S clock c call tx stack cu X
+ins-runCode S clock c call tx stack cu X ec ee ek nx wx lam hs ht =
+  runCode-cert S clock c call tx stack cu X svm.sBPF.Ins.insProg
+    (λ C co ho e. svm.sBPF.Prologue.compile-ok X C svm.sBPF.Ins.insProg wx lam co ho svm.sBPF.Ins.insProg-wf (e ∙ ec)) ee ek nx hs ht
+
+pub insOpt-runCode : (S : Sha) (clock : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : Ctx) → c.code ≡ svm.sBPF.Opt.Pipeline.compileOpt svm.sBPF.Ins.insProg → c.entry ≡ 0
+  → clock ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ []) → NX X.db0 X.ix.prog → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64)
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → RunsAs S clock c call tx stack cu X
+insOpt-runCode S clock c call tx stack cu X ec ee ek nx wx lam hs ht =
+  runCode-cert S clock c call tx stack cu X svm.sBPF.Ins.insProg
+    (λ C co ho e. svm.sBPF.Opt.Pilot.insOpt-ok X C wx lam co ho (e ∙ ec)) ee ek nx hs ht

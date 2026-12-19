@@ -13,6 +13,11 @@ from std.Option use Option, some, none
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.sBPF.Isa use Insn, Cfg, St, CfgH, StH, One, u0, Mem, SysRes, sysOk, sysErr, Stat, running, halted, faulted, step, run, fetch, exec
 
+unfoldable pub isRunning : Stat → Bool
+isRunning running = true
+isRunning halted = false
+isRunning faulted = false
+
 unfoldable pub isF : Stat → Bool
 isF running = false
 isF halted = false
@@ -241,3 +246,23 @@ mod _ {H : Type 0} where
     let nf : (run C1 z.1.0 (dn s)).stat ≡ faulted → ⊥ = λ f. out-nf C1 o c Q R z.0 nq nr z.2 (ap (λ x. x.stat) (sym z.1.1) ∙ f) in
     let r = out-fin C1 C2 I o c Q R z.1.0 (dn s) s.hs z.0 z.1.1 z.2 (run-u C1 C2 I ec er iq hq z.1.0 (dn s) s.hs p.1 nf) in
     (r.0, (z.1.0, r.1), r.2)
+
+-- a halted or faulted machine stands still
+mod _ {H : Type 0} where
+  pub step-stop : (C : CfgH H) (s : StH H) → isRunning s.stat ≡ false → step C s ≡ s
+  unfolding step isRunning
+  step-stop C s e = go s.stat refl e
+    where
+      go : (st : Stat) → s.stat ≡ st → isRunning st ≡ false → step C s ≡ s
+      go running es f = absurd (std.Path.subst (λ b. cond b ⊥ One) (sym f) u0)
+      go halted es f = std.Path.subst (λ x. step C s ≡ x) refl (rw es refl)
+      go faulted es f = rw es refl
+
+  pub run-stop : (C : CfgH H) (m : ℕ) (s : StH H) → isRunning s.stat ≡ false → run C m s ≡ s
+  unfolding run
+  run-stop C zero s e = refl
+  run-stop C (suc m) s e = ap (λ t. run C m t) (step-stop C s e) ∙ run-stop C m s e
+
+  -- any fuel past a stop gives the same state
+  pub run-past : (C : CfgH H) (n m : ℕ) (s : StH H) → isRunning (run C n s).stat ≡ false → run C (n + m) s ≡ run C n s
+  run-past C n m s e = svm.sBPF.Hoare.run-add C n m s ∙ run-stop C m (run C n s) e

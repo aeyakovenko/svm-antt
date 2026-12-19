@@ -1,0 +1,233 @@
+-- THE CERTIFIED BYTES ON THE RUNTIME'S HOST: compile-ok's reference machine (host state One, Clock and
+-- sol_log_64_ answered, the region table of svm.sBPF.Load) against antt-rt's Agave host
+-- (svm.Runtime.sBPFHost.rtCfg: compute meter, Clock sysvar, logs, region table in the host state).
+-- Through svm.sBPF.Lift, a compiled invoke-free program runs on rtCfg exactly as on the reference
+-- machine, or the host refuses a syscall (out of compute units: the transaction aborts).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use wr
+from svm.Account use Account, Db, Ix, key, isDup, isWritable, nAccs
+from svm.sBPF.Isa use Cfg, CfgH, One, u0, Mem, SysRes, sysOk, sysErr, Insn
+from svm.sBPF.Sim use Ctx
+from svm.Runtime.sBPFHost use RtH, rtCfg, rtHost, rtHostC, rtHost-log64, rtHost-clock
+from svm.Runtime.Pda use Sha
+
+-- ---- the reference machine of a context: compile-ok's CfgOk by definition, HostOk below
+abbrev pub CLK_ADDR : ℕ
+CLK_ADDR = 8589934592 + svm.sBPF.Compile.SCRB
+
+unfoldable pub refHost : Ctx → ℕ → (ℕ → ℕ) → Mem → One → SysRes One
+refHost X n rs m u = cond (eqb n svm.sBPF.Host.H_LOG64) (sysOk 0 m u0)
+  (cond (eqb n svm.sBPF.Host.H_CLOCK && eqb (rs 1) CLK_ADDR && eqb (length m.stack) svm.sBPF.Isa.STACK_SIZE)
+    (sysOk 0 (record m { stack = wr 40 m.stack svm.sBPF.Compile.SCRB (svm.sBPF.CorrectP.VCLK X) }) u0)
+    (sysErr svm.Runtime.Err.PROGRAM_FAILED_TO_COMPLETE))
+
+abbrev pub refCfg : Ctx → List Insn → List ℕ → Cfg
+refCfg X code ro = record { code = code; ro = ro; inOk = λ u. svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog; host = refHost X; faultCode = λ u a w st. 0 }
+
+pub refCfg-ok : (X : Ctx) (code : List Insn) (ro : List ℕ) → svm.sBPF.Correct.CfgOk X (refCfg X code ro)
+refCfg-ok X code ro o w st = refl
+
+pub refHost-ok : (X : Ctx) (code : List Insn) (ro : List ℕ) → svm.sBPF.CorrectP.HostOk X (refCfg X code ro)
+unfolding refHost
+refHost-ok X code ro = (λ rs m r1 ls. rw (r1, ls) refl, λ rs m. refl)
+
+-- ---- the runtime's region table at the start is svm.sBPF.Load's (an account the program owns is
+-- not executable: the `nx` runtime trust of svm.sBPF.InsBridge)
+abbrev pub NX : Db → ℕ → Type 0
+NX db prog = (k : ℕ) → (db k).owner ≡ prog → (db k).executable ≡ false
+
+pub w-eq : (ix : Ix) (j prog : ℕ) (a : Account) → (a.owner ≡ prog → a.executable ≡ false)
+  → (isWritable ix j && eqb a.owner prog) ≡ svm.sBPF.Load.changeable ix j a prog
+unfolding svm.sBPF.Load.changeable
+w-eq ix j prog a nx = go (isWritable ix j) refl (eqb a.owner prog) refl
+  where
+    go : (c : Bool) → isWritable ix j ≡ c → (b : Bool) → eqb a.owner prog ≡ b
+      → (isWritable ix j && eqb a.owner prog) ≡ (isWritable ix j && eqb a.owner prog && not a.executable)
+    go true w true e = rw (w, e, nx ((eqb-eq-true_iff _ _).0 e)) refl
+    go false w true e = rw w refl
+    go true w false e = rw (w, e) refl
+    go false w false e = rw w refl
+
+pub segs-eq : (ix : Ix) (db : Db) (prog : ℕ) → NX db prog → (j n off : ℕ)
+  → svm.Runtime.CpiGlue.segsFrom ix db db prog j n off ≡ svm.sBPF.Load.segsFrom ix db prog j n off
+unfolding svm.Runtime.CpiGlue.segsFrom svm.sBPF.Load.segsFrom
+segs-eq ix db prog nx j zero off = refl
+segs-eq ix db prog nx j (suc n) off =
+  rw (w-eq ix j prog (db (key ix j)) (nx (key ix j)), segs-eq ix db prog nx (suc j) n (off + length (svm.Serial.slotAt ix db j))) refl
+
+pub regions-inOk : (ix : Ix) (db : Db) → NX db ix.prog → (o w : ℕ) (st : Bool)
+  → svm.Runtime.CpiGlue.regions ix db db o w st ≡ svm.sBPF.Load.inOk ix db ix.prog o w st
+unfolding svm.Runtime.CpiGlue.regions svm.sBPF.Load.inOk svm.sBPF.Load.segs
+regions-inOk ix db nx o w st = rw (segs-eq ix db ix.prog nx 0 (nAccs ix) 8) refl
+
+-- ---- the invariant of the runtime host state along an invoke-free run
+abbrev pub RtI : Ctx → RtH → Type 0
+RtI X h = ((o w : ℕ) (st : Bool) → h.inOk o w st ≡ svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog o w st)
+  × (h.hs.clock ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ []))
+
+pub rt-iq : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) → svm.sBPF.Lift.IQ (refCfg X code ro) (rtCfg S code ro) (RtI X)
+rt-iq S X code ro h i o w st = i.0 o w st
+
+-- out of compute units, log and Clock are refused
+pub log-low : (S : Sha) (ro : List ℕ) (rs : ℕ → ℕ) (m : Mem) (st : RtH) → ltb st.hs.cu 100 ≡ true
+  → rtHost S ro svm.sBPF.Host.H_LOG64 rs m st ≡ sysErr svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED
+unfolding rtHost svm.Runtime.sBPFHost.toRes svm.Runtime.Sys.log64 svm.Runtime.Budget.charge
+log-low S ro rs m st lt = rw lt refl
+
+pub clk-low : (S : Sha) (ro : List ℕ) (rs : ℕ → ℕ) (m : Mem) (st : RtH) → ltb st.hs.cu 140 ≡ true
+  → rtHost S ro svm.sBPF.Host.H_CLOCK rs m st ≡ sysErr svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED
+unfolding rtHost svm.Runtime.sBPFHost.toRes svm.Runtime.Sys.clockSys svm.Runtime.Budget.charge
+clk-low S ro rs m st lt = rw lt refl
+
+abbrev pub RtAns : Ctx → Sha → List ℕ → ℕ → (ℕ → ℕ) → Mem → RtH → ℕ → Mem → Type 0
+RtAns X S ro n rs m h r m' = ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtI X h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
+
+pub hq-log : (S : Sha) (X : Ctx) (ro : List ℕ) (h : RtH) → RtI X h → (rs : ℕ → ℕ) (m : Mem) → RtAns X S ro svm.sBPF.Host.H_LOG64 rs m h 0 m
+unfolding rtHostC
+hq-log S X ro h i rs m = svm.sBPF.Tail.by-cases (ltb h.hs.cu 100)
+  (λ lt. inr (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, log-low S ro rs m h lt))
+  (λ lt. inl (_, rtHost-log64 S ro rs m h ((ltb-eq-false_iff _ _).0 lt), i))
+
+pub hq-clk : (S : Sha) (X : Ctx) (ro : List ℕ) (h : RtH) → RtI X h → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → (rs : ℕ → ℕ) (m : Mem)
+  → rs 1 ≡ CLK_ADDR → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE
+  → RtAns X S ro svm.sBPF.Host.H_CLOCK rs m h 0 (record m { stack = wr 40 m.stack svm.sBPF.Compile.SCRB (svm.sBPF.CorrectP.VCLK X) })
+unfolding rtHostC
+hq-clk S X ro h i hs ht rs m r1 ls = svm.sBPF.Tail.by-cases (ltb h.hs.cu 140)
+  (λ lt. inr (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, clk-low S ro rs m h lt))
+  (λ lt. inl (_, rtHost-clock S ro rs m h X.ix.slot X.ts i.1 ((ltb-eq-false_iff _ _).0 lt) hs ht r1 ls, i))
+
+unfoldable pub okR : SysRes One → ℕ
+okR (sysOk r m u) = r
+okR (sysErr e) = 0
+
+unfoldable pub okM : Mem → SysRes One → Mem
+okM d (sysOk r m u) = m
+okM d (sysErr e) = d
+
+unfoldable pub isOk : SysRes One → Bool
+isOk (sysOk r m u) = true
+isOk (sysErr e) = false
+
+pub ref-log : (X : Ctx) (n : ℕ) (rs : ℕ → ℕ) (m : Mem) → eqb n svm.sBPF.Host.H_LOG64 ≡ true → refHost X n rs m u0 ≡ sysOk 0 m u0
+unfolding refHost
+ref-log X n rs m q = rw q refl
+
+pub ref-clk : (X : Ctx) (n : ℕ) (rs : ℕ → ℕ) (m : Mem) → eqb n svm.sBPF.Host.H_LOG64 ≡ false
+  → (eqb n svm.sBPF.Host.H_CLOCK && eqb (rs 1) CLK_ADDR && eqb (length m.stack) svm.sBPF.Isa.STACK_SIZE) ≡ true
+  → refHost X n rs m u0 ≡ sysOk 0 (record m { stack = wr 40 m.stack svm.sBPF.Compile.SCRB (svm.sBPF.CorrectP.VCLK X) }) u0
+unfolding refHost
+ref-clk X n rs m q q2 = rw (q, q2) refl
+
+pub ref-err : (X : Ctx) (n : ℕ) (rs : ℕ → ℕ) (m : Mem) → eqb n svm.sBPF.Host.H_LOG64 ≡ false
+  → (eqb n svm.sBPF.Host.H_CLOCK && eqb (rs 1) CLK_ADDR && eqb (length m.stack) svm.sBPF.Isa.STACK_SIZE) ≡ false
+  → isOk (refHost X n rs m u0) ≡ false
+unfolding refHost isOk
+ref-err X n rs m q q2 = rw (q, q2) refl
+
+-- THE HOST CLAUSE: what the reference host answers, the runtime host answers alike or refuses
+pub rt-hq : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtI X)
+unfolding okR okM isOk
+rt-hq S X code ro hs ht h i n rs m r m' e = svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_LOG64)
+  (λ q. let e2 = sym (ref-log X n rs m q) ∙ e in
+    rw ((eqb-eq-true_iff n svm.sBPF.Host.H_LOG64).0 q, sym (ap okR e2), sym (ap (okM m) e2)) (hq-log S X ro h i rs m))
+  (λ q. svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_CLOCK && eqb (rs 1) CLK_ADDR && eqb (length m.stack) svm.sBPF.Isa.STACK_SIZE)
+    (λ q2. let e2 = sym (ref-clk X n rs m q q2) ∙ e in
+      rw ((eqb-eq-true_iff n svm.sBPF.Host.H_CLOCK).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-l q2)), sym (ap okR e2), sym (ap (okM m) e2))
+        (hq-clk S X ro h i hs ht rs m ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r (svm.sBPF.Correct.and-l q2)))
+          ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r q2))))
+    (λ q2. let z : true ≡ false = ap isOk (sym e) ∙ ref-err X n rs m q q2 in absurd (std.Path.subst (λ b. cond b One ⊥) z u0)))
+
+-- ---- THE THEOREM: compile-ok on the runtime's host. From any host state h0 whose region table is
+-- svm.sBPF.Load's and whose Clock is (slot, ts), the compiled bytes of an invoke-free program halt
+-- with compile-ok's outcome (Prog's result, the image of its accounts, or its error code), or the
+-- host refuses a syscall (the transaction aborts). Any compute budget, any rodata.
+abbrev pub RtOut : Ctx → svm.sBPF.Prog.Prog → svm.sBPF.Isa.StH RtH → Type 0
+RtOut X p t = ((t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t.regs 0))))
+  ⊎ (t.stat ≡ svm.sBPF.Isa.faulted)
+
+-- a certificate for code: compile-ok's statement about program p, on every reference machine
+abbrev pub Cert : Ctx → svm.sBPF.Prog.Prog → List Insn → Type 0
+Cert X p code = (C : Cfg) → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C → C.code ≡ code
+  → (t : svm.sBPF.Isa.St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) t × (t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t.regs 0)))
+
+pub fin : (X : Ctx) (p : svm.sBPF.Prog.Prog) (code : List Insn) (S : Sha) (ro : List ℕ) (n : ℕ) (h0 : RtH) (t1 : svm.sBPF.Isa.St)
+  → svm.sBPF.Isa.run (refCfg X code ro) n (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) ≡ t1
+  → (t1.stat ≡ svm.sBPF.Isa.halted)
+  → (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t1.regs 0 ≡ 0) × (t1.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t1.regs 0)))
+  → svm.sBPF.Lift.OkN (refCfg X code ro) (rtCfg S code ro) (RtI X) n (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0
+  → (t : svm.sBPF.Isa.StH RtH) × svm.sBPF.Hoare.Reach (rtCfg S code ro) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOut X p t
+unfolding svm.sBPF.Isa.start svm.sBPF.Isa.startH
+fin X p code S ro n h0 t1 et hl res (inl r) = (svm.sBPF.Lift.up t1 r.0, (n, r.1 ∙ ap (λ x. svm.sBPF.Lift.up x r.0) et), inl (hl, res))
+fin X p code S ro n h0 t1 et hl res (inr f) = (_, (n, refl), inr f)
+
+-- any certified code on the runtime's host
+pub cert-rt : (S : Sha) (X : Ctx) (p : svm.sBPF.Prog.Prog) (code : List Insn) (ro : List ℕ) (h0 : RtH) → Cert X p code
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → RtI X h0
+  → (t : svm.sBPF.Isa.StH RtH) × svm.sBPF.Hoare.Reach (rtCfg S code ro) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOut X p t
+unfolding svm.sBPF.Lift.isF
+cert-rt S X p code ro h0 ce hs ht i0 =
+  let C1 = refCfg X code ro in
+  let r = ce C1 (refCfg-ok X code ro) (refHost-ok X code ro) refl in
+  let nf : (svm.sBPF.Isa.run C1 r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0))).stat ≡ svm.sBPF.Isa.faulted → ⊥ =
+    λ f. absurd (std.Path.subst (λ b. cond (svm.sBPF.Lift.isF b) ⊥ One) (sym r.2 ∙ ap (λ x. x.stat) (sym r.1.1) ∙ f) u0) in
+  fin X p code S ro r.1.0 h0 r.0 r.1.1 r.2 r.3
+    (svm.sBPF.Lift.run-u C1 (rtCfg S code ro) (RtI X) refl refl (rt-iq S X code ro) (rt-hq S X code ro hs ht)
+      r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0 i0 nf)
+
+-- ---- THE THEOREM: compile-ok on the runtime's host. From any host state h0 whose region table is
+-- svm.sBPF.Load's and whose Clock is (slot, ts), the compiled bytes of an invoke-free program halt
+-- with compile-ok's outcome (Prog's result, the image of its accounts, or its error code), or the
+-- host refuses a syscall (the transaction aborts). Any compute budget, any rodata.
+pub compile-ok-rt : (S : Sha) (X : Ctx) (p : svm.sBPF.Prog.Prog) (ro : List ℕ) (h0 : RtH) → svm.sBPF.Correct.WfX X
+  → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.CorrectP.wfP p ≡ true
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → RtI X h0
+  → (t : svm.sBPF.Isa.StH RtH) × svm.sBPF.Hoare.Reach (rtCfg S (svm.sBPF.Compile.compile p) ro) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOut X p t
+compile-ok-rt S X p ro h0 wx lam wf hs ht i0 =
+  cert-rt S X p (svm.sBPF.Compile.compile p) ro h0 (λ C co ho ec. svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf ec) hs ht i0
+
+pub out-stop : (X : Ctx) (p : svm.sBPF.Prog.Prog) (t : svm.sBPF.Isa.StH RtH) → RtOut X p t → svm.sBPF.Lift.isRunning t.stat ≡ false
+unfolding svm.sBPF.Lift.isRunning
+out-stop X p t (inl h) = rw h.0 refl
+out-stop X p t (inr f) = rw f refl
+
+-- ---- ON antt-rt's MACHINE (svm.Runtime.Machine.runCode): certified code loaded at entry 0 with the
+-- Clock (slot, ts), any compute budget, callee runner, transaction and stack, ends (for all fuel past
+-- some N) in a state with compile-ok's outcome, or aborted
+pub runCode-cert : (S : Sha) (clock : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : Ctx) (p : svm.sBPF.Prog.Prog) → Cert X p c.code
+  → c.entry ≡ 0 → clock ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ []) → NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH RtH) × RtOut X p t
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clock c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+unfolding svm.Runtime.Machine.runCode svm.sBPF.Isa.startH
+runCode-cert S clock c call tx stack cu X p ce ee ek nx hs ht =
+  let h0 : RtH = record
+    { hs = record { cu = cu; prog = X.ix.prog; retProg = X.ix.prog; ret = []; clock = clock; logs = [] }
+    ; inOk = svm.Runtime.CpiGlue.regions X.ix X.db0 X.db0; acc = X.db0
+    ; cpi = svm.Runtime.CpiGlue.rtCpi S call tx stack c.ro X.ix X.db0
+    ; fault = svm.Runtime.CpiGlue.rtFaultCode X.ix X.db0 } in
+  let i0 : RtI X h0 = (regions-inOk X.ix X.db0 nx, ek) in
+  let r = cert-rt S X p c.code c.ro h0 ce hs ht i0 in
+  (r.1.0, r.0, r.2, λ m. rw ee (ap (svm.Runtime.Machine.endM X.ix X.db0)
+     (svm.sBPF.Lift.run-past (rtCfg S c.code c.ro) r.1.0 m _ (rw (r.1.1) (out-stop X p r.0 r.2)) ∙ r.1.1)))
+
+pub runCode-ok : (S : Sha) (clock : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : Ctx) (p : svm.sBPF.Prog.Prog)
+  → c.code ≡ svm.sBPF.Compile.compile p → c.entry ≡ 0 → clock ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ []) → NX X.db0 X.ix.prog
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.CorrectP.wfP p ≡ true
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH RtH) × RtOut X p t
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clock c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+runCode-ok S clock c call tx stack cu X p ec ee ek nx wx lam wf hs ht =
+  runCode-cert S clock c call tx stack cu X p (λ C co ho e. svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf (e ∙ ec)) ee ek nx hs ht
