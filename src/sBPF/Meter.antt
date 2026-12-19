@@ -1,8 +1,10 @@
 -- THE INSTRUCTION METER (RUNTIME.md D15) on the shipped module: svm.Runtime.Machine.runCodeM charges 1 CU
 -- per executed instruction on the same meter as the syscalls.
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from std.Logic use ◌⊎◌, inl, inr
 from std.List use List, [], ◌∷◌
 from svm.Account use Db, Ix, Res, ok, err
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 
 abbrev pub cuOf : Res (Db × ℕ × List ℕ × ℕ) → List ℕ
 cuOf r = elim r [ ok v ↦ 0 ∷ v.3 ∷ [] | err c ↦ 1 ∷ c ∷ [] ]
@@ -21,3 +23,58 @@ meterClose = cuOf (closeRun 1192) ∷ cuOf (closeRun 1191) ∷ cuOf (closeRun 10
 -- the static worst-case instruction counts (evaluated by tools/sbpf/meter-check)
 pub insSteps : List ℕ
 insSteps = svm.sBPF.CorrectP.insnP svm.sBPF.InsFull.insFull ∷ native.List.length svm.sBPF.Prologue.body6 ∷ svm.sBPF.Prologue.prologueB 0 ∷ []
+
+-- the shipped module's syscalls are Clock, sol_log_64_ and sol_invoke_signed_c
+pub insFull-sys : svm.sBPF.MeterSim.sysAll svm.sBPF.MeterSim.A3 (svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull) ≡ std.Bool.true
+unfolding svm.sBPF.MeterSim.sysAll svm.sBPF.Compile.compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen svm.sBPF.InsFull.insFull svm.sBPF.InsFull.initP svm.sBPF.InsFull.depositP svm.sBPF.InsFull.withdrawP svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs
+insFull-sys = refl
+
+-- ==== THE ON-CHAIN BUDGET STATEMENT: on the metered machine (1 CU per instruction, the syscalls'
+-- charges on the same meter), with at least costP p + stepsS X p compute units (the syscalls' charges
+-- plus the static worst-case instruction count), the compiled bytes HALT with the program's result
+-- (accounts imaged, r0 = 0) or its error code, aborting only where the program itself errs; the callee
+-- obeys CallLaw (the model callee, liftC, does)
+pub runCodeM-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx) (p : svm.sBPF.Prog.Prog)
+  → c.code ≡ svm.sBPF.Compile.compile p → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → svm.sBPF.CorrectS.OkAt X S call tx stack p X.db0 (λ m. 0) → svm.sBPF.CorrectS.okS std.Bool.true p ≡ std.Bool.true
+  → svm.sBPF.CorrectI.costP p + svm.sBPF.CorrectS.stepsS X p ≤ cu
+  → svm.sBPF.MeterSim.CallLaw call → svm.sBPF.MeterSim.sysAll svm.sBPF.MeterSim.A3 (svm.sBPF.Compile.compile p) ≡ std.Bool.true
+  → (N : ℕ) × (N ≤ svm.sBPF.CorrectS.stepsS X p) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.CorrectS.RtOutS X p t
+    × ((m : ℕ) → svm.Runtime.Machine.runCodeM S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+unfolding svm.Runtime.Machine.runCodeM svm.sBPF.Isa.startH
+runCodeM-S S clk c call tx stack cu X p ec ee ek wx lam nx hs ht ck okh kb cl sa =
+  let CP = svm.Runtime.CpiGlue.rtCpi S call tx stack c.ro X.ix X.db0 in
+  let h0 : svm.Runtime.sBPFHost.RtH = record
+    { hs = record { cu = cu; prog = X.ix.prog; retProg = X.ix.prog; ret = []; clock = clk; logs = [] }
+    ; inOk = svm.Runtime.CpiGlue.regions X.ix X.db0 X.db0; acc = X.db0; cpi = CP
+    ; fault = svm.Runtime.CpiGlue.rtFaultCode X.ix X.db0 } in
+  let i0 : svm.sBPF.RtLift.RtIA X CP X.db0 h0 = ((svm.sBPF.RtLift.regions-inOk X.ix X.db0 nx, ek), refl, refl) in
+  let r = svm.sBPF.CorrectS.compile-ok-S S c.ro X p call tx stack h0 wx lam nx hs ht ck okh (omega kb) i0 in
+  let s0 = svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0) in
+  let M = svm.Runtime.Machine.rtCfgM S (svm.sBPF.Compile.compile p) c.ro in
+  let N = r.1.0 in
+  let sm = svm.sBPF.MeterSim.simN S (svm.sBPF.Compile.compile p) c.ro svm.sBPF.MeterSim.A3 (svm.sBPF.MeterSim.PC CP)
+    (svm.sBPF.MeterSim.rt-law S c.ro call tx stack X.ix X.db0 cl) (svm.sBPF.MeterSim.sysIn-of svm.sBPF.MeterSim.A3 _ sa) N s0 0 refl omega in
+  let s0e : svm.sBPF.MeterSim.sdn s0 0 ≡ s0 = svm.sBPF.MeterSim.sdn-zero s0 in
+  let out : svm.sBPF.CorrectS.RtOutS X p (svm.sBPF.Isa.run M N s0) =
+    rw s0e at (go N s0 r.0 r.1.2 r.2 (r.3) (omega (kb, r.1.1)) sm) in
+  (N, r.1.1, svm.sBPF.Isa.run M N s0, out,
+   λ m. rw (ec, ee) (ap (svm.Runtime.Machine.endM X.ix X.db0)
+     (svm.sBPF.Lift.run-past M N m s0 (svm.sBPF.CorrectS.outS-stop X p (svm.sBPF.Isa.run M N s0) out))))
+  where
+    go : (n : ℕ) (s : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
+      → svm.sBPF.Isa.run (svm.Runtime.sBPFHost.rtCfg S (svm.sBPF.Compile.compile p) c.ro) n s ≡ t → svm.sBPF.CorrectS.RtOutS X p t
+      → ((db' : Db) → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db' → cu - svm.sBPF.CorrectI.costP p ≤ t.hs.hs.cu)
+      → n ≤ cu - svm.sBPF.CorrectI.costP p
+      → svm.sBPF.MeterSim.RN S (svm.sBPF.Compile.compile p) c.ro n s 0
+      → svm.sBPF.CorrectS.RtOutS X p (svm.sBPF.Isa.run (svm.Runtime.Machine.rtCfgM S (svm.sBPF.Compile.compile p) c.ro) n (svm.sBPF.MeterSim.sdn s 0))
+    go n s t rt o su nl (inl q) = rw (q.2, rt) o
+    go n s t rt o su nl (inr q) = inr (q.0, fr (rw rt at q.1) o)
+      where
+        fr : ((t.hs.hs.cu < n + 0) ⊎ (t.stat ≡ svm.sBPF.Isa.faulted)) → svm.sBPF.CorrectS.RtOutS X p t
+          → (c : ℕ) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err c)
+        fr cc0 (inl (hl, inl w)) = elim cc0 [ inl lt ↦ absurd (omega (lt, su w.0 w.1, nl)) | inr fl ↦ absurd (svm.sBPF.StepB.fhA {H = svm.Runtime.sBPFHost.RtH} (sym fl ∙ hl)) ]
+        fr cc0 (inl (hl, inr e)) = (t.regs 0, e)
+        fr cc0 (inr f) = f.1

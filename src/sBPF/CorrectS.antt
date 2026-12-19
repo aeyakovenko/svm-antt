@@ -590,6 +590,7 @@ pub compile-ok-S : (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.C
   → OkAt X S call tx stack p X.db0 (λ m. 0) → okS true p ≡ true → costP p ≤ h0.hs.cu
   → svm.sBPF.RtLift.RtIA X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) X.db0 h0
   → (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.StepB.RBH (svm.sBPF.CorrectI.CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t (stepsS X p) × RtOutS X p t
+    × ((db' : Db) → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db' → h0.hs.cu - costP p ≤ t.hs.hs.cu)
 unfolding svm.sBPF.Compile.compile svm.sBPF.Isa.fetch svm.sBPF.Isa.start svm.sBPF.Isa.startH
 compile-ok-S S ro X p call tx stack h0 wx lam nx hs ht ck okh kb i0 =
   let cp = svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 in
@@ -617,6 +618,7 @@ compile-ok-S S ro X p call tx stack h0 wx lam nx hs ht ck okh kb i0 =
       → svm.sBPF.Hoare.In (svm.sBPF.CorrectI.CfgI S ro p) 38 (svm.sBPF.Compile.cp p)
       → svm.sBPF.Hoare.In (svm.sBPF.CorrectI.CfgI S ro p) (38 + length (svm.sBPF.Compile.cp p)) [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ]
       → (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.StepB.RBH (svm.sBPF.CorrectI.CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t (stepsS X p) × RtOutS X p t
+          × ((db' : Db) → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db' → h0.hs.cu - costP p ≤ t.hs.hs.cu)
     go pr (inr f) hB hE = absurd f.1
     go pr (inl r) hB hE =
       let u1 = svm.sBPF.Lift.up pr.0 r.0 in
@@ -627,7 +629,7 @@ compile-ok-S S ro X p call tx stack h0 wx lam nx hs ht ck okh kb i0 =
       let body = cpS-ok {K = h0.hs.cu} S ro X (svm.sBPF.Compile.compile p) call tx stack p 38 true X.db0 (λ m. 0) wx nx hs ht ck okh kb hB u1 pr.2 pre in
       let e = svm.sBPF.CorrectI.epi-ok S ro X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) p _ _ body.0
         (svm.sBPF.StepB.rbh-trans (svm.sBPF.CorrectI.CfgI S ro p) _ u1 body.0 _ _ reach1 (body.1, body.2, body.3)) body.4 hE in
-      e
+      (e.0, e.1, e.2, e.3 refl)
 
 pub outS-stop : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → RtOutS X p t → svm.sBPF.Lift.isRunning t.stat ≡ false
 unfolding svm.sBPF.Lift.isRunning

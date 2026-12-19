@@ -3,10 +3,10 @@
 -- only where the unmetered run ends with less than its instruction count left, or faults itself.
 -- The host's part (HostLaw): a syscall on a lower meter answers as on the higher one, the meter
 -- lowered alike, or refuses.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
-from std.Bool use Bool, true, false, cond
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some, none
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
@@ -291,3 +291,360 @@ simN S code ro A P L si (suc n) s d p dl =
       inr (svm.sBPF.Lift.run-fst (rtCfgM S code ro) n _ f,
            elim c [ inl c1 ↦ inl (omega (c1, (run-keep S code ro A P L si n (step (rtCfg S code ro) s) k1.1).0))
                   | inr c2 ↦ inr (svm.sBPF.Lift.run-fst (rtCfg S code ro) n _ c2) ])
+
+-- ==== THE HOST LAW of rtHostC on Clock, sol_log_64_ and sol_invoke_signed_c
+-- a Sys result on a meter d lower (the meter at the call: cu0)
+unfoldable pub SRr : ℕ → svm.Runtime.Sys.SR Mem → svm.Runtime.Sys.SR Mem → ℕ → Type 0
+SRr cu0 (svm.Runtime.Sys.sok r m hs) R' d = (hs.cu ≤ cu0)
+  × (((d ≤ hs.cu) × (R' ≡ svm.Runtime.Sys.sok r m (record hs { cu = hs.cu - d }))) ⊎ ((hs.cu < d) × (e : ℕ) × (R' ≡ svm.Runtime.Sys.serr e)))
+SRr cu0 (svm.Runtime.Sys.serr e) R' d = (e' : ℕ) × (R' ≡ svm.Runtime.Sys.serr e')
+
+-- a continuation after a charge: it reads the meter only to pass it on
+unfoldable pub KR : svm.Runtime.Sys.SR Mem → svm.Runtime.Sys.SR Mem → ℕ → ℕ → Type 0
+KR (svm.Runtime.Sys.sok r m h2) R' x y = (h2.cu ≡ x) × (R' ≡ svm.Runtime.Sys.sok r m (record h2 { cu = y }))
+KR (svm.Runtime.Sys.serr e) R' x y = R' ≡ svm.Runtime.Sys.serr e
+
+abbrev pub KLaw : svm.Runtime.Sys.HS → (svm.Runtime.Sys.HS → svm.Runtime.Sys.SR Mem) → Type 0
+KLaw hs k = (x y : ℕ) → KR (k (record hs { cu = x })) (k (record hs { cu = y })) x y
+
+pub chg-law : (hs : svm.Runtime.Sys.HS) (c d : ℕ) (k : svm.Runtime.Sys.HS → svm.Runtime.Sys.SR Mem) → KLaw hs k → d ≤ hs.cu
+  → SRr hs.cu (svm.Runtime.Sys.chg hs c k) (svm.Runtime.Sys.chg (record hs { cu = hs.cu - d }) c k) d
+unfolding svm.Runtime.Budget.charge SRr KR
+chg-law hs c d k kl dl = svm.sBPF.StepB.bcase (native.Bool.ltb hs.cu c)
+  (λ a. let b : native.Bool.ltb (hs.cu - d) c ≡ true = (native.Bool.ltb-eq-true_iff _ _).1 (omega ((native.Bool.ltb-eq-true_iff _ _).0 a)) in
+    rw (a, b) (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, refl))
+  (λ a. svm.sBPF.StepB.bcase (native.Bool.ltb (hs.cu - d) c)
+    (λ b. rw (a, b) (go1 (k (record hs { cu = hs.cu - c })) (kl (hs.cu - c) (hs.cu - d - c))
+      (omega ((native.Bool.ltb-eq-false_iff _ _).0 a, (native.Bool.ltb-eq-true_iff _ _).0 b))))
+    (λ b. rw (a, b) (go2 (k (record hs { cu = hs.cu - c })) (k (record hs { cu = hs.cu - d - c })) (kl (hs.cu - c) (hs.cu - d - c))
+      (omega ((native.Bool.ltb-eq-false_iff _ _).0 b)))))
+  where
+    go1 : (R : svm.Runtime.Sys.SR Mem) → KR R (k (record hs { cu = hs.cu - d - c })) (hs.cu - c) (hs.cu - d - c) → hs.cu - c < d
+      → SRr hs.cu R (svm.Runtime.Sys.serr svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED) d
+    go1 (svm.Runtime.Sys.sok r m h2) q lt = (rw q.0 omega, inr (rw q.0 lt, svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, refl))
+    go1 (svm.Runtime.Sys.serr e) q lt = (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, refl)
+    go2 : (R R' : svm.Runtime.Sys.SR Mem) → KR R R' (hs.cu - c) (hs.cu - d - c) → c ≤ hs.cu - d → SRr hs.cu R R' d
+    go2 (svm.Runtime.Sys.sok r m h2) R' q le =
+      (rw q.0 omega, inl (rw q.0 omega, q.1 ∙ ap (λ y. svm.Runtime.Sys.sok r m (record h2 { cu = y })) (rw q.0 (let z : hs.cu - d - c ≡ hs.cu - c - d = omega in z))))
+    go2 (svm.Runtime.Sys.serr e) R' q le = (e, q)
+
+-- the host states whose CPI hook is CP
+abbrev pub PC : ((ℕ → ℕ) → Mem → svm.Runtime.Sys.HS → svm.Account.Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) → RtH → Type 0
+PC CP h = h.cpi ≡ CP
+
+pub toRes-law : (CP : (ℕ → ℕ) → Mem → svm.Runtime.Sys.HS → svm.Account.Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR)
+  (h : RtH) (d : ℕ) (R R' : svm.Runtime.Sys.SR Mem) → PC CP h → SRr h.hs.cu R R' d
+  → HLr (PC CP) (svm.Runtime.sBPFHost.toRes h R) (svm.Runtime.sBPFHost.toRes (hdn h d) R') h d
+unfolding svm.Runtime.sBPFHost.toRes SRr HLr
+toRes-law CP h d (svm.Runtime.Sys.sok r m hs) R' p q =
+  (q.0, p, elim q.1 [ inl y ↦ inl (y.0, rw y.1 refl) | inr y ↦ inr (y.0, y.1, rw y.2 refl) ])
+toRes-law CP h d (svm.Runtime.Sys.serr e) R' p q = (q.0, rw q.1 refl)
+
+pub klaw-clock : (I : svm.Runtime.Sys.MemI Mem) (hs : svm.Runtime.Sys.HS) (m : Mem) (a : ℕ)
+  → KLaw hs (λ hs1. cond (eqb (a % 8) 0 && native.Bool.ltb a svm.Runtime.Sys.MM_INPUT)
+      (svm.Runtime.Sys.then (I.wrM m a (svm.Runtime.Sys.les hs1.clock)) (λ m1. svm.Runtime.Sys.sok 0 m1 hs1)) (svm.Runtime.Sys.serr svm.Runtime.Sys.PFC))
+unfolding KR
+klaw-clock I hs m a x y = svm.sBPF.StepB.bcase (eqb (a % 8) 0 && native.Bool.ltb a svm.Runtime.Sys.MM_INPUT)
+  (λ e. rw e (go (I.wrM m a (svm.Runtime.Sys.les hs.clock))))
+  (λ e. rw e refl)
+  where
+    go : (w : svm.Account.Res Mem) → KR (svm.Runtime.Sys.then w (λ m1. svm.Runtime.Sys.sok 0 m1 (record hs { cu = x }))) (svm.Runtime.Sys.then w (λ m1. svm.Runtime.Sys.sok 0 m1 (record hs { cu = y }))) x y
+    go (svm.Account.ok m1) = (refl, refl)
+    go (svm.Account.err e) = refl
+
+pub klaw-log : (hs : svm.Runtime.Sys.HS) (m : Mem) (a b c d f : ℕ)
+  → KLaw hs (λ hs1. svm.Runtime.Sys.sok 0 m (record hs1 { logs = hs1.logs ++ (a ∷ b ∷ c ∷ d ∷ f ∷ []) }))
+unfolding KR
+klaw-log hs m a b c d f x y = (refl, refl)
+
+-- ---- a computation on a meter d lower (cu0: the meter at its start; g reads the meter of a result, sh lowers it)
+mod _ {A : Type 0} where
+  unfoldable pub Rr : (A → ℕ) → (A → ℕ → A) → ℕ → svm.Account.Res A → svm.Account.Res A → ℕ → Type 0
+  Rr g sh cu0 (svm.Account.ok w) R' d = (g w ≤ cu0) × (((d ≤ g w) × (R' ≡ svm.Account.ok (sh w d))) ⊎ ((g w < d) × (e : ℕ) × (R' ≡ svm.Account.err e)))
+  Rr g sh cu0 (svm.Account.err e) R' d = (e' : ℕ) × (R' ≡ svm.Account.err e')
+
+mod _ {A B : Type 0} where
+  -- a step that reads the meter, then a continuation that relates on every result, on every lower meter
+  pub bind-law : (g : A → ℕ) (sh : A → ℕ → A) (g2 : B → ℕ) (sh2 : B → ℕ → B) (cu0 d : ℕ) (r r' : svm.Account.Res A) (f : A → svm.Account.Res B)
+    → Rr g sh cu0 r r' d → ((w : A) (d2 : ℕ) → d2 ≤ g w → Rr g2 sh2 (g w) (f w) (f (sh w d2)) d2)
+    → Rr g2 sh2 cu0 (svm.Account.bind r f) (svm.Account.bind r' f) d
+  unfolding Rr svm.Account.bind
+  bind-law g sh g2 sh2 cu0 d (svm.Account.err e) r' f q k = rw q.1 (q.0, refl)
+  bind-law g sh g2 sh2 cu0 d (svm.Account.ok w) r' f q k = elim q.1
+    [ inl y ↦ rw y.1 (go (f w) (f (sh w d)) (k w d y.0))
+    | inr y ↦ rw y.2 (go2 (f w) (f (sh w 0)) (k w 0 omega) y.0 y.1) ]
+    where
+      go : (R R' : svm.Account.Res B) → Rr g2 sh2 (g w) R R' d → Rr g2 sh2 cu0 R R' d
+      go (svm.Account.ok w2) R' z = (omega (z.0, q.0), z.1)
+      go (svm.Account.err e2) R' z = z
+      go2 : (R R0 : svm.Account.Res B) → Rr g2 sh2 (g w) R R0 0 → g w < d → (ec : ℕ) → Rr g2 sh2 cu0 R (svm.Account.err ec) d
+      go2 (svm.Account.ok w2) R0 z lt ec = (omega (z.0, q.0), inr (omega (z.0, lt), ec, refl))
+      go2 (svm.Account.err e2) R0 z lt ec = (ec, refl)
+
+  -- a step that does not read the meter
+  pub bind-same : (g2 : B → ℕ) (sh2 : B → ℕ → B) (cu0 d : ℕ) (r : svm.Account.Res A) (f f' : A → svm.Account.Res B)
+    → ((w : A) → Rr g2 sh2 cu0 (f w) (f' w) d) → Rr g2 sh2 cu0 (svm.Account.bind r f) (svm.Account.bind r f') d
+  unfolding Rr svm.Account.bind
+  bind-same g2 sh2 cu0 d (svm.Account.ok w) f f' k = k w
+  bind-same g2 sh2 cu0 d (svm.Account.err e) f f' k = (e, refl)
+
+-- the charge
+pub charge-law : (c x d : ℕ) → d ≤ c → Rr (λ m. m) (λ m d2. m - d2) c (svm.Runtime.Budget.charge c x) (svm.Runtime.Budget.charge (c - d) x) d
+unfolding svm.Runtime.Budget.charge Rr
+charge-law c x d dl = svm.sBPF.StepB.bcase (native.Bool.ltb c x)
+  (λ a. let b : native.Bool.ltb (c - d) x ≡ true = (native.Bool.ltb-eq-true_iff _ _).1 (omega ((native.Bool.ltb-eq-true_iff _ _).0 a)) in
+    rw (a, b) (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, refl))
+  (λ a. svm.sBPF.StepB.bcase (native.Bool.ltb (c - d) x)
+    (λ b. rw (a, b) (omega, inr (omega ((native.Bool.ltb-eq-true_iff _ _).0 b, (native.Bool.ltb-eq-false_iff _ _).0 a), svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, refl)))
+    (λ b. rw (a, b) (omega, inl (omega ((native.Bool.ltb-eq-false_iff _ _).0 b), ap svm.Account.ok omega))))
+
+pub charge-mono : (c x m : ℕ) → svm.Runtime.Budget.charge c x ≡ svm.Account.ok m → m ≤ c
+unfolding svm.Runtime.Budget.charge
+charge-mono c x m e = svm.sBPF.StepB.bcase (native.Bool.ltb c x)
+  (λ a. absurd (svm.sBPF.CpiDec.err-ok _ m (rw a at e)))
+  (λ a. let q : c - x ≡ m = svm.sBPF.CpiDec.ok-inj _ _ (rw a at e) in omega q)
+
+-- ---- the CPI
+unfoldable pub rcu : svm.Account.Res svm.Runtime.CpiStep.View → ℕ → svm.Account.Res svm.Runtime.CpiStep.View
+rcu (svm.Account.ok w) y = svm.Account.ok (record w { cu = y })
+rcu (svm.Account.err e) y = svm.Account.err e
+
+-- the write-back of the callee's accounts does not read the meter
+pub syncOut-cu : (n0 : ℕ → ℕ) (ws : List ℕ) (db : svm.Account.Db) (V : svm.Runtime.CpiStep.View) (ks : List ℕ) (y : ℕ)
+  → svm.Runtime.CpiStep.syncOut n0 ws db (record V { cu = y }) ks ≡ rcu (svm.Runtime.CpiStep.syncOut n0 ws db V ks) y
+unfolding svm.Runtime.CpiStep.syncOut rcu
+syncOut-cu n0 ws db V [] y = refl
+syncOut-cu n0 ws db V (k ∷ ks) y = svm.sBPF.StepB.bcase (svm.Account.mem k ws)
+  (λ a. rw a (svm.sBPF.StepB.bcase (native.Bool.leb (native.List.length (db k).bytes) (n0 k + svm.Runtime.Ixn.MAX_INCREASE))
+    (λ b. rw b (svm.sBPF.StepB.bcase (eqb (native.List.length (db k).bytes) (V.ilen k))
+      (λ c. rw c (syncOut-cu n0 ws db (record V { hdr = svm.Runtime.CpiStep.setO V.hdr k (record (V.hdr k) { lam = (db k).lamports; own = (db k).owner }) }) ks y))
+      (λ c. rw c (syncOut-cu n0 ws db (record V { hdr = svm.Runtime.CpiStep.setO V.hdr k (record { lam = (db k).lamports; len = native.List.length (db k).bytes; own = (db k).owner })
+                                                 ; ilen = svm.Runtime.CpiStep.setN V.ilen k (native.List.length (db k).bytes) }) ks y))))
+    (λ b. rw b refl)))
+  (λ a. rw a (syncOut-cu n0 ws db V ks y))
+
+abbrev pub CallRes : Type 0
+CallRes = svm.Account.Db × ℕ × List ℕ × ℕ
+
+abbrev pub cuR : CallRes → ℕ
+cuR r = r.3
+
+abbrev pub shR : CallRes → ℕ → CallRes
+shR r d = (r.0, r.1, r.2, r.3 - d)
+
+-- THE CALLEE PREMISE: a callee run on a meter d lower ends alike, the meter d lower, or refuses
+abbrev pub CallLaw : (List ℕ → ℕ → svm.Account.Ix → svm.Account.Db → svm.Account.Res (svm.Account.Db × ℕ × List ℕ × ℕ)) → Type 0
+CallLaw call = (stk : List ℕ) (c : ℕ) (cix : svm.Account.Ix) (db : svm.Account.Db) (d : ℕ) → d ≤ c
+  → Rr {A = CallRes} cuR shR c (call stk c cix db) (call stk (c - d) cix db) d
+
+-- the model callee (liftC: the callee charges nothing) meets it
+pub liftC-law : (callee : svm.Account.Ix → svm.Account.Db → svm.Account.Res svm.Account.Db) → CallLaw (svm.Runtime.CpiStep.liftC callee)
+unfolding Rr svm.Account.bind
+liftC-law callee stk c cix db d dl = go (callee cix db)
+  where
+    go : (r : svm.Account.Res svm.Account.Db)
+      → Rr {A = CallRes} cuR shR c (svm.Account.bind r (λ d'. svm.Account.ok (d', 0, [], c))) (svm.Account.bind r (λ d'. svm.Account.ok (d', 0, [], c - d))) d
+    go (svm.Account.ok d') = (omega, inl (dl, refl))
+    go (svm.Account.err e) = (e, refl)
+
+abbrev pub cuV : svm.Runtime.CpiStep.View → ℕ
+cuV w = w.cu
+
+abbrev pub shV : svm.Runtime.CpiStep.View → ℕ → svm.Runtime.CpiStep.View
+shV w d = record w { cu = w.cu - d }
+
+-- the write-back after the callee, on a meter d lower
+pub out-law : (n0 : ℕ → ℕ) (ws : List ℕ) (db : svm.Account.Db) (V : svm.Runtime.CpiStep.View) (ks : List ℕ) (c d : ℕ) → d ≤ c
+  → Rr cuV shV c (svm.Runtime.CpiStep.syncOut n0 ws db (record V { cu = c }) ks) (svm.Runtime.CpiStep.syncOut n0 ws db (record V { cu = c - d }) ks) d
+unfolding Rr rcu
+out-law n0 ws db V ks c d dl = rw (syncOut-cu n0 ws db V ks c, syncOut-cu n0 ws db V ks (c - d)) (go (svm.Runtime.CpiStep.syncOut n0 ws db V ks))
+  where
+    go : (r : svm.Account.Res svm.Runtime.CpiStep.View) → Rr cuV shV c (rcu r c) (rcu r (c - d)) d
+    go (svm.Account.ok w) = (omega, inl (dl, refl))
+    go (svm.Account.err e) = (e, refl)
+
+-- THE CPI STEP on a meter d lower: the three charges and the callee read it, nothing else
+pub cpiStep-law : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → svm.Account.Ix → svm.Account.Db → svm.Account.Res CallRes) (tx stack : List ℕ)
+  (ix : svm.Account.Ix) (n0 : ℕ → ℕ) (infos : List ℕ) (bad : ℕ → Bool) (v : svm.Runtime.CpiStep.View) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta)
+  (dat : List ℕ) (seeds : List (List (List ℕ))) (d : ℕ) → CallLaw call → d ≤ v.cu
+  → Rr cuV shV v.cu (svm.Runtime.CpiStep.cpiStep S call tx stack ix n0 infos bad v cid ms dat seeds)
+      (svm.Runtime.CpiStep.cpiStep S call tx stack ix n0 infos bad (record v { cu = v.cu - d }) cid ms dat seeds) d
+unfolding svm.Runtime.CpiStep.cpiStep
+cpiStep-law S call tx stack ix n0 infos bad v cid ms dat seeds d cl dl =
+  let cix : svm.Account.Ix = record { prog = cid; accs = svm.Runtime.Invoke.keysOf ms; signers = svm.Runtime.Invoke.sKeys ms; writable = svm.Runtime.Invoke.wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
+  bind-law (λ m. m) (λ m d2. m - d2) cuV shV v.cu d _ _ _ (charge-law v.cu svm.Runtime.Budget.INVOKE_UNITS d dl) (λ c1 d1 l1.
+  bind-law (λ m. m) (λ m d2. m - d2) cuV shV c1 d1 _ _ _ (charge-law c1 (native.List.length dat / 250 + 34 * native.List.length ms / 250) d1 l1) (λ c2 d2 l2.
+  bind-same cuV shV c2 d2 (svm.Runtime.Invoke.cpiChecks S tx ix cid ms seeds) _ _ (λ pdas.
+  bind-law (λ m. m) (λ m d3. m - d3) cuV shV c2 d2 _ _ _ (charge-law c2 (80 * native.List.length infos / 250 + svm.Runtime.CpiStep.accCost v.live v.ilen ks) d2 l2) (λ c3 d3 l3.
+  bind-same cuV shV c3 d3 (svm.Runtime.CpiStep.translate v.live n0 infos v.ilen bad ks) _ _ (λ y.
+  bind-same cuV shV c3 d3 (svm.Runtime.Exec.syncIn ix.prog ix.writable (λ k. record (v.hdr k) { len = v.ilen k }) ks v.live) _ _ (λ db1.
+  bind-same cuV shV c3 d3 (svm.Runtime.Invoke.push stack cid (eqb (svm.Runtime.Ixn.lsum db1 [] ks) (svm.Runtime.Ixn.lsum v.live [] ks))) _ _ (λ z.
+  bind-law cuR shR cuV shV c3 d3 _ _ _ (cl (cid ∷ stack) c3 cix db1 d3 l3) (λ r2 d4 l4.
+  out-law n0 (svm.Runtime.Invoke.wKeys ms) r2.0 (record v { live = r2.0; retProg = r2.1; ret = r2.2 }) ks r2.3 d4 l4))))))))
+
+pub backAll-cu : (ix : svm.Account.Ix) (db0 : svm.Account.Db) (v : svm.Runtime.CpiStep.View) (y : ℕ) (ks im : List ℕ)
+  → svm.Runtime.CpiGlue.backAll ix db0 (record v { cu = y }) ks im ≡ svm.Runtime.CpiGlue.backAll ix db0 v ks im
+unfolding svm.Runtime.CpiGlue.backAll
+backAll-cu ix db0 v y [] im = refl
+backAll-cu ix db0 v y (k ∷ ks) im = backAll-cu ix db0 v y ks (svm.Runtime.CpiGlue.back1 ix db0 v im k)
+
+pub lensBack-cu : (I : svm.Runtime.Sys.MemI Mem) (infs : List svm.Runtime.CpiDecode.Info) (v : svm.Runtime.CpiStep.View) (y : ℕ) (il0 : ℕ → ℕ) (ks : List ℕ) (m : Mem)
+  → svm.Runtime.CpiGlue.lensBack I infs (record v { cu = y }) il0 ks m ≡ svm.Runtime.CpiGlue.lensBack I infs v il0 ks m
+unfolding svm.Runtime.CpiGlue.lensBack
+lensBack-cu I infs v y il0 [] m = refl
+lensBack-cu I infs v y il0 (k ∷ ks) m = svm.sBPF.StepB.bcase (eqb (v.ilen k) (il0 k))
+  (λ a. rw a (lensBack-cu I infs v y il0 ks m))
+  (λ a. rw a (go (I.wrM m (svm.Runtime.CpiGlue.infoOf infs k).lenAddr (svm.Bytes.le 8 (v.ilen k))) (λ m2. lensBack-cu I infs v y il0 ks m2)))
+  where
+    go : (r : svm.Account.Res Mem) → ((m2 : Mem) → svm.Runtime.CpiGlue.lensBack I infs (record v { cu = y }) il0 ks m2 ≡ svm.Runtime.CpiGlue.lensBack I infs v il0 ks m2)
+      → svm.Account.bind r (λ m2. svm.Runtime.CpiGlue.lensBack I infs (record v { cu = y }) il0 ks m2) ≡ svm.Account.bind r (λ m2. svm.Runtime.CpiGlue.lensBack I infs v il0 ks m2)
+    go (svm.Account.ok m2) ih = unfold svm.Account.bind in ih m2
+    go (svm.Account.err e) ih = unfold svm.Account.bind in refl
+
+-- a CPI hook's result on a meter d lower
+unfoldable pub CRr : ℕ → svm.Runtime.sBPFHost.CpiR → svm.Runtime.sBPFHost.CpiR → ℕ → Type 0
+CRr cu0 (svm.Runtime.sBPFHost.cok r m2 hs2 a2 t) R' d = (hs2.cu ≤ cu0)
+  × (((d ≤ hs2.cu) × (R' ≡ svm.Runtime.sBPFHost.cok r m2 (record hs2 { cu = hs2.cu - d }) a2 t)) ⊎ ((hs2.cu < d) × (e : ℕ) × (R' ≡ svm.Runtime.sBPFHost.cerr e)))
+CRr cu0 (svm.Runtime.sBPFHost.cerr e) R' d = (e' : ℕ) × (R' ≡ svm.Runtime.sBPFHost.cerr e')
+
+-- after the CPI step: the lengths and the image written back, the meter as the step left it
+abbrev pub postC : svm.Account.Ix → svm.Account.Db → svm.Runtime.Sys.MemI Mem → svm.Runtime.CpiDecode.CReq → svm.Account.Db → Mem → svm.Runtime.Sys.HS
+  → svm.Account.Res svm.Runtime.CpiStep.View → svm.Runtime.sBPFHost.CpiR
+postC ix db0 I q acc m hs r = elim r
+  [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e
+  | svm.Account.ok v ↦
+    let ws = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.wKeys q.metas) in
+    elim (svm.Runtime.CpiGlue.lensBack I q.infos v (svm.Runtime.CpiGlue.ilenOf acc q.infos) ws (record m { input = svm.Runtime.CpiGlue.backAll ix db0 v ws m.input }))
+    [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e
+    | svm.Account.ok m2 ↦ svm.Runtime.sBPFHost.cok 0 m2 (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live (svm.Runtime.CpiGlue.regions ix db0 v.live) ] ]
+
+pub post-law : (ix : svm.Account.Ix) (db0 : svm.Account.Db) (I : svm.Runtime.Sys.MemI Mem) (q : svm.Runtime.CpiDecode.CReq) (acc : svm.Account.Db) (m : Mem)
+  (hs : svm.Runtime.Sys.HS) (d : ℕ) (r r' : svm.Account.Res svm.Runtime.CpiStep.View) → Rr cuV shV hs.cu r r' d
+  → CRr hs.cu (postC ix db0 I q acc m hs r) (postC ix db0 I q acc m (record hs { cu = hs.cu - d }) r') d
+unfolding Rr CRr
+post-law ix db0 I q acc m hs d (svm.Account.err e) r' z = rw z.1 (z.0, refl)
+post-law ix db0 I q acc m hs d (svm.Account.ok w) r' z =
+  let ws = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.wKeys q.metas) in
+  let L = svm.Runtime.CpiGlue.lensBack I q.infos w (svm.Runtime.CpiGlue.ilenOf acc q.infos) ws (record m { input = svm.Runtime.CpiGlue.backAll ix db0 w ws m.input }) in
+  elim z.1
+    [ inl y ↦ rw (y.1, lensBack-cu I q.infos w (w.cu - d) (svm.Runtime.CpiGlue.ilenOf acc q.infos) ws _, backAll-cu ix db0 w (w.cu - d) ws m.input) (go1 L y.0)
+    | inr y ↦ rw y.2 (go2 L y.0 y.1) ]
+  where
+    go1 : (L : svm.Account.Res Mem) → d ≤ w.cu
+      → CRr hs.cu (elim L [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e | svm.Account.ok m2 ↦ svm.Runtime.sBPFHost.cok 0 m2 (record hs { cu = w.cu; retProg = w.retProg; ret = w.ret }) w.live (svm.Runtime.CpiGlue.regions ix db0 w.live) ])
+          (elim L [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e | svm.Account.ok m2 ↦ svm.Runtime.sBPFHost.cok 0 m2 (record hs { cu = w.cu - d; retProg = w.retProg; ret = w.ret }) w.live (svm.Runtime.CpiGlue.regions ix db0 w.live) ]) d
+    go1 (svm.Account.ok m2) le = (z.0, inl (le, refl))
+    go1 (svm.Account.err e) le = (e, refl)
+    go2 : (L : svm.Account.Res Mem) → w.cu < d → (ec : ℕ)
+      → CRr hs.cu (elim L [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e | svm.Account.ok m2 ↦ svm.Runtime.sBPFHost.cok 0 m2 (record hs { cu = w.cu; retProg = w.retProg; ret = w.ret }) w.live (svm.Runtime.CpiGlue.regions ix db0 w.live) ])
+          (svm.Runtime.sBPFHost.cerr ec) d
+    go2 (svm.Account.ok m2) lt ec = (z.0, inr (lt, ec, refl))
+    go2 (svm.Account.err e) lt ec = (ec, refl)
+
+-- THE CPI HOOK on a meter d lower
+pub cpi-law : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → svm.Account.Ix → svm.Account.Db → svm.Account.Res CallRes) (tx stack ro : List ℕ)
+  (ix : svm.Account.Ix) (db0 : svm.Account.Db) (rs : ℕ → ℕ) (m : Mem) (hs : svm.Runtime.Sys.HS) (acc : svm.Account.Db) (inOk : ℕ → ℕ → Bool → Bool) (d : ℕ)
+  → CallLaw call → d ≤ hs.cu
+  → CRr hs.cu (svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m hs acc inOk) (svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m (record hs { cu = hs.cu - d }) acc inOk) d
+unfolding svm.Runtime.CpiGlue.rtCpi svm.Runtime.CpiGlue.rtView CRr
+cpi-law S call tx stack ro ix db0 rs m hs acc inOk d cl dl =
+  go (svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
+  where
+    go : (r : svm.Account.Res svm.Runtime.CpiDecode.CReq)
+      → CRr hs.cu (elim r [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e | svm.Account.ok q ↦ postC ix db0 (svm.Runtime.sBPFHost.isaMem ro inOk) q acc m hs
+            (svm.Runtime.CpiStep.cpiStep S call tx stack ix (λ k. native.List.length (db0 k).bytes) (svm.Runtime.CpiGlue.infoKeys q.infos) (svm.Runtime.CpiGlue.badOf ix db0 q.infos)
+               (svm.Runtime.CpiGlue.rtView ix db0 acc m.input q.infos hs) q.prog q.metas q.dat q.seeds) ])
+          (elim r [ svm.Account.err e ↦ svm.Runtime.sBPFHost.cerr e | svm.Account.ok q ↦ postC ix db0 (svm.Runtime.sBPFHost.isaMem ro inOk) q acc m (record hs { cu = hs.cu - d })
+            (svm.Runtime.CpiStep.cpiStep S call tx stack ix (λ k. native.List.length (db0 k).bytes) (svm.Runtime.CpiGlue.infoKeys q.infos) (svm.Runtime.CpiGlue.badOf ix db0 q.infos)
+               (svm.Runtime.CpiGlue.rtView ix db0 acc m.input q.infos (record hs { cu = hs.cu - d })) q.prog q.metas q.dat q.seeds) ]) d
+    go (svm.Account.err e) = (e, refl)
+    go (svm.Account.ok q) =
+      post-law ix db0 (svm.Runtime.sBPFHost.isaMem ro inOk) q acc m hs d _ _
+        (cpiStep-law S call tx stack ix (λ k. native.List.length (db0 k).bytes) (svm.Runtime.CpiGlue.infoKeys q.infos) (svm.Runtime.CpiGlue.badOf ix db0 q.infos)
+           (svm.Runtime.CpiGlue.rtView ix db0 acc m.input q.infos hs) q.prog q.metas q.dat q.seeds d cl dl)
+
+-- the machine's answer to sol_invoke_signed_c from the hook's
+abbrev pub elimC : RtH → svm.Runtime.sBPFHost.CpiR → SysRes RtH
+elimC h R = elim R [ svm.Runtime.sBPFHost.cok r m2 hs2 a2 t ↦ sysOk r m2 (record h { hs = hs2; acc = a2; inOk = t }) | svm.Runtime.sBPFHost.cerr e ↦ sysErr e ]
+
+pub cr-hl : (CP : (ℕ → ℕ) → Mem → svm.Runtime.Sys.HS → svm.Account.Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (h : RtH) (d : ℕ)
+  (R R' : svm.Runtime.sBPFHost.CpiR) → PC CP h → CRr h.hs.cu R R' d → HLr (PC CP) (elimC h R) (elimC (hdn h d) R') h d
+unfolding CRr HLr
+cr-hl CP h d (svm.Runtime.sBPFHost.cok r m2 hs2 a2 t) R' p z = (z.0, p, elim z.1 [ inl y ↦ inl (y.0, rw y.1 refl) | inr y ↦ inr (y.0, y.1, rw y.2 refl) ])
+cr-hl CP h d (svm.Runtime.sBPFHost.cerr e) R' p z = (z.0, rw z.1 refl)
+
+-- the syscalls of the shipped code: Clock, sol_log_64_, sol_invoke_signed_c
+abbrev pub A3 : ℕ → Bool
+A3 n = eqb n svm.sBPF.Host.H_CLOCK || (eqb n svm.sBPF.Host.H_LOG64 || eqb n svm.sBPF.Host.H_INVOKE)
+
+-- THE HOST LAW of the runtime's host on them, the callee premise given
+pub rt-law : (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (call : List ℕ → ℕ → svm.Account.Ix → svm.Account.Db → svm.Account.Res CallRes) (tx stack : List ℕ)
+  (ix : svm.Account.Ix) (db0 : svm.Account.Db) → CallLaw call → HostLaw S ro A3 (PC (svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0))
+unfolding rtHostC svm.Runtime.sBPFHost.rtHost svm.Runtime.Sys.clockSys svm.Runtime.Sys.log64
+rt-law S ro call tx stack ix db0 cl n rs m h d an p dl =
+  let I = svm.Runtime.sBPFHost.isaMemF ro h.inOk (h.fault h.acc) in
+  svm.sBPF.StepB.bcase (eqb n svm.sBPF.Host.H_CLOCK)
+    (λ e1. rw ((eqb-eq-true_iff _ _).0 e1)
+      (toRes-law _ h d _ _ p (chg-law h.hs (svm.Runtime.Budget.sysvarCost 40) d (λ hs1. cond (eqb (rs 1 % 8) 0 && native.Bool.ltb (rs 1) svm.Runtime.Sys.MM_INPUT)
+          (svm.Runtime.Sys.then (I.wrM m (rs 1) (svm.Runtime.Sys.les hs1.clock)) (λ m1. svm.Runtime.Sys.sok 0 m1 hs1)) (svm.Runtime.Sys.serr svm.Runtime.Sys.PFC)) (klaw-clock I h.hs m (rs 1)) dl)))
+    (λ e1. svm.sBPF.StepB.bcase (eqb n svm.sBPF.Host.H_LOG64)
+      (λ e2. rw ((eqb-eq-true_iff _ _).0 e2)
+        (toRes-law _ h d _ _ p (chg-law h.hs svm.Runtime.Budget.LOG_64_UNITS d (λ hs1. svm.Runtime.Sys.sok 0 m (record hs1 { logs = hs1.logs ++ (rs 1 ∷ rs 2 ∷ rs 3 ∷ rs 4 ∷ rs 5 ∷ []) }))
+          (klaw-log h.hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5)) dl)))
+      (λ e2. let e3 : eqb n svm.sBPF.Host.H_INVOKE ≡ true = rw (e1, e2) at an in
+        rw ((eqb-eq-true_iff _ _).0 e3)
+          (cr-hl _ h d _ _ p (rw p (cpi-law S call tx stack ro ix db0 rs m h.hs h.acc h.inOk d cl dl)))))
+
+pub sdn-zero : (s : StH RtH) → sdn s 0 ≡ s
+sdn-zero s = ap (λ c. up (dn s) (record s.hs { hs = record s.hs.hs { cu = c } })) (let z : s.hs.hs.cu - 0 ≡ s.hs.hs.cu = omega in z)
+
+-- the code's syscalls, checked
+unfoldable pub sysAll : (ℕ → Bool) → List Insn → Bool
+sysAll A [] = true
+sysAll A (svm.sBPF.Isa.syscall n ∷ is) = A n && sysAll A is
+sysAll A (i ∷ is) = sysAll A is
+
+unfoldable pub sysN : Option Insn → ℕ
+sysN (some (svm.sBPF.Isa.syscall n)) = n
+sysN o = 0
+
+pub sysAll-tl : (A : ℕ → Bool) (i : Insn) (is : List Insn) → sysAll A (i ∷ is) ≡ true → sysAll A is ≡ true
+unfolding sysAll
+sysAll-tl A (svm.sBPF.Isa.syscall n) is h = svm.sBPF.Correct.and-r {a = A n} h
+sysAll-tl A (svm.sBPF.Isa.alu64 op d src) is h = h
+sysAll-tl A (svm.sBPF.Isa.alu32 op d src) is h = h
+sysAll-tl A (svm.sBPF.Isa.lddw d v) is h = h
+sysAll-tl A (svm.sBPF.Isa.lddw2 v) is h = h
+sysAll-tl A (svm.sBPF.Isa.ldx w d b off) is h = h
+sysAll-tl A (svm.sBPF.Isa.stx w b r off) is h = h
+sysAll-tl A (svm.sBPF.Isa.st w b off i) is h = h
+sysAll-tl A (svm.sBPF.Isa.ja off) is h = h
+sysAll-tl A (svm.sBPF.Isa.jmp k d src off) is h = h
+sysAll-tl A (svm.sBPF.Isa.jmp32 k d src off) is h = h
+sysAll-tl A (svm.sBPF.Isa.call i) is h = h
+sysAll-tl A (svm.sBPF.Isa.callx d) is h = h
+sysAll-tl A svm.sBPF.Isa.exit is h = h
+
+pub sysAll-hd : (A : ℕ → Bool) (i : Insn) (is : List Insn) (n : ℕ) → sysAll A (i ∷ is) ≡ true → some i ≡ some (svm.sBPF.Isa.syscall n) → A n ≡ true
+unfolding sysAll sysN
+sysAll-hd A (svm.sBPF.Isa.syscall k) is n h f = rw (← ap sysN f) (svm.sBPF.Correct.and-l h)
+sysAll-hd A (svm.sBPF.Isa.alu64 op d src) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.alu32 op d src) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.lddw d v) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.lddw2 v) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.ldx w d b off) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.stx w b r off) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.st w b off i) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.ja off) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.jmp k d src off) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.jmp32 k d src off) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.call i) is n h f = absurd cc
+sysAll-hd A (svm.sBPF.Isa.callx d) is n h f = absurd cc
+sysAll-hd A svm.sBPF.Isa.exit is n h f = absurd cc
+
+pub sysIn-of : (A : ℕ → Bool) (code : List Insn) → sysAll A code ≡ true → SysIn code A
+unfolding fetch
+sysIn-of A [] h p n f = absurd cc
+sysIn-of A (i ∷ is) h zero n f = sysAll-hd A i is n h f
+sysIn-of A (i ∷ is) h (suc p) n f = sysIn-of A is (sysAll-tl A i is h) p n f

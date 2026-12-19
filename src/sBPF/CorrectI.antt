@@ -641,14 +641,22 @@ pub out-rt : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime
 out-rt X p t (inl h) = inl h
 out-rt X p t (inr f) = inr f.0
 
+-- a failing run of a program that succeeds is impossible
+pub fr-no : (sm : Bool) (X : svm.sBPF.Sim.Ctx) (p : Prog) (db' : Db) {A : Type 0} → FR sm X p X.db0 (λ m. 0) → sm ≡ true
+  → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db' → A
+unfolding svm.sBPF.Prog.runP
+fr-no true X p db' f e q = let e1 : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err f.0 = rw f.1 refl in absurd (svm.sBPF.CpiDec.err-ok f.0 db' (sym e1 ∙ q))
+fr-no false X p db' f e q = absurd (ff e)
+
 pub epi-ok : {sm : Bool} {K : ℕ} → (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (cp : CPT) (p : Prog) (b : ℕ) (s0 t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
   → svm.sBPF.StepB.RBH (CfgI S ro p) s0 t b
   → (((t.pc ≡ 38 + length (svm.sBPF.Compile.cp p)) × PostI sm K X cp true p X.db0 (λ m. 0) t) ⊎ FailI sm X p X.db0 (λ m. 0) t)
   → svm.sBPF.Hoare.In (CfgI S ro p) (38 + length (svm.sBPF.Compile.cp p)) [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ]
   → (u : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.StepB.RBH (CfgI S ro p) s0 u (b + 2) × OutR sm X p u
+    × (sm ≡ true → (db' : Db) → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db' → K - costP p ≤ u.hs.hs.cu)
 unfolding svm.sBPF.Prog.runP svm.sBPF.Isa.fetch
-epi-ok {sm = sm} S ro X cp p b s0 t rt (inr (inl fl)) hE = (t, (rt.0, omega rt.1, rt.2), inl (fl.0, inr (rw fl.1 refl)))
-epi-ok {sm = sm} S ro X cp p b s0 t rt (inr (inr f)) hE = (t, (rt.0, omega rt.1, rt.2), inr (f.0, fr-map sm _ _ (λ z. (z.0, rw z.1 refl)) f.1))
+epi-ok {sm = sm} S ro X cp p b s0 t rt (inr (inl fl)) hE = (t, (rt.0, omega rt.1, rt.2), inl (fl.0, inr (rw fl.1 refl)), λ e db' q. let e1 : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0) = rw fl.1 refl in absurd (svm.sBPF.CpiDec.err-ok (t.regs 0) db' (sym e1 ∙ q)))
+epi-ok {sm = sm} S ro X cp p b s0 t rt (inr (inr f)) hE = (t, (rt.0, omega rt.1, rt.2), inr (f.0, fr-map sm _ _ (λ z. (z.0, rw z.1 refl)) f.1), λ e db' q. fr-no sm X p db' f.1 e q)
 epi-ok {sm = sm} S ro X cp p b s0 t rt (inl (pt, ps)) hE =
   let C = CfgI S ro p in
   let E : List svm.sBPF.Isa.Insn = [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ] in
@@ -660,7 +668,7 @@ epi-ok {sm = sm} S ro X cp p b s0 t rt (inl (pt, ps)) hE =
   let t2 = record t1 { stat = svm.sBPF.Isa.halted } in
   let a2 : svm.sBPF.Isa.step C t1 ≡ t2 = svm.sBPF.Hoare.step-exec C t1 _ hE.1 ps.2.0 f1 ∙ svm.sBPF.Hoare.exec-exit C t1 ps.2.1 in
   (t2, svm.sBPF.StepB.rbh-trans C _ t t2 b 2 rt (2, omega, unfold svm.sBPF.Isa.run in rw (a1, a2) refl),
-   inl (refl, inl (ps.0.0, rw ps.1 refl, unfold svm.sBPF.Isa.setR in refl, ps.2.3)))
+   inl (refl, inl (ps.0.0, rw ps.1 refl, unfold svm.sBPF.Isa.setR in refl, ps.2.3)), λ e db' q. ps.6 e)
 
 pub compile-ok-I : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog)
   (h0 : svm.Runtime.sBPFHost.RtH)
