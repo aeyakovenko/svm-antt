@@ -31,10 +31,12 @@ The pilot instance is `svm.sBPF.Opt.Pilot.insOpt-ok` (InsuranceModule ops 3/4/5)
 | pass | module | what it does | proof | LOC |
 |---|---|---|---|---|
 | O1a | `Opt/Unroll.antt` | Prog → Prog. A `loop n k b` with n ≤ 32 becomes straight-line rounds; round j has the counter replaced by the literal j and literal operations folded, so `8*k` offsets become literals | `exec-unrollP`: from every state, `exec` of the unrolled program equals `exec` of the program | 173 |
-| O1b | `Opt/Facts.antt`, `Opt/Fast.antt` | fact-directed code generation `cpO F p` (below) | `cpO-ok`: the statement of `cp-ok` for `cpO`'s blocks | 186 + 431 |
-| O2 | `Opt/Expr.antt` (+ `Fast`) | expression and branch emitters: `cvO F v d` | `cvO-ok`: the statement of `cv-ok` for `cvO`'s blocks | 303 |
-| O3 | `Opt/MulDivF.antt` | `mulDivF`: mulDiv with one multiply and one divide when the product fits 64 bits, else `MulDiv.mulDivP` | `mulDivF-ok`: mulDivP's contract (`MDRes`) | 92 |
+| O1b | `Opt/Facts.antt`, `Opt/Fast.antt` | fact-directed statement generation `cpO F p` (below) | `cpO-ok`: the statement of `cp-ok` for `cpO`'s blocks | 186 + 534 |
+| O2 | `Opt/Expr.antt`, `Opt/Keq.antt` (+ `Fast`) | expression, comparison and branch emitters: `cvO F v d` | `cvO-ok`: the statement of `cv-ok` for `cvO`'s blocks | 306 + 337 |
+| O3 | `Opt/MulDivF.antt`, `Opt/Pure.antt` | `mulDivF`: a 64-bit product is one multiply and one divide; a 128-bit one takes a candidate quotient and checks it exactly | `mulDivF-ok`: `MulDiv.mulDivP`'s contract (`MDRes`) | 384 + 73 |
 | — | `Opt/Pipeline.antt`, `Opt/Pilot.antt` | `compileOpt`, its theorem, the pilot instance | | 32 + 41 |
+
+All of `src/sBPF/Opt`: 2,066 lines of code and proof.
 
 ### O1b: checks proved once
 
@@ -63,12 +65,15 @@ When the facts already establish what a check tests, the check is dropped. Nothi
 So the first failing check, and its error code, are the source's. ABI compatibility includes the order of checks,
 and this preserves it by construction.
 
-The uses are:
-- `wfld i w (lit n) v` with account i known present, changeable and at least n + w bytes long compiles to
-  `cv v; r2 := table[i]; stx`, with no count guard, no writable/owner/executable test and no bounds test
-  (`fastw-ok`). This takes about 35 steps down to 3 + |v|.
-- `dlen/lam/signer/writable i` of a known-present account, and `dat i w (lit n)` known in bounds, compile to two
-  loads (`hdrF-ok`, `datF-ok`).
+The uses:
+
+| construct | facts known | code | proof |
+|---|---|---|---|
+| `wfld i w (lit n) v` | present, writable, owned, not executable, n + w ≤ len | `cv v; r2 := table[i]; stx` | `fastw-ok` |
+| `wfld i w (lit n) v` | as above, but executable not yet known | the same, plus the executable test, which fails with IMMUTABLE as the full check would | `midw-ok` |
+| `dlen/lam/signer/writable i` | present | two loads | `hdrF-ok` |
+| `dat i w (lit n)` | present, n + w ≤ len | two loads | `datF-ok` |
+| `kKey/kOwner i`, `kFld i o` | present (and in bounds) | `r2 := table[i] + offset` | `kaddrO-ok` |
 
 Everything else is compiled as `cp` does and proved by `cp-ok` (`fallback-ok`).
 
@@ -79,68 +84,81 @@ makes it the liveness contract that local rewrites need, so no post-hoc pass ove
 A flat pass would need jump relocation and a liveness analysis of the stack. `cvO` and its uses are proved
 against the same spec:
 - **no spill for a leaf right operand**: `a op b` with b a literal or a local loads b straight into r2
-  (`ldB-ok`, `opS-ok`), instead of spilling a to a temporary and reloading it.
+  (`ldB-ok`, `opS-ok`).
 - **compare-and-branch**: `ite (a cmp b) p q` with cmp one of `= ≠ < ≤` evaluates the operands and jumps on the
-  negated comparison (`cond-fused`, `cmp-cnd`), with no 0/1 materialisation and no compare against 0. This covers
-  every `req (vnot …)`, `req (vle …)` and similar test.
+  negated comparison (`cond-fused`, `cmp-cnd`). This covers every `req (vnot …)` and `req (vle …)`.
+- **early-exit 32-byte compare**: `keq` compares word by word and jumps to the end at the first difference, through
+  nested `spec-skip` (`cmpEE-ok`, built on `Words.eq32-words`).
 - `cv`'s general shape over the optimized operands (`opG-ok`, a block-generic copy of `cv-bin`).
 - `set n v` over `cvO` (`setO-ok`).
 
-### O3: mulDiv
+### O3: mulDiv by candidate and check
 
-`mulDivF ia ib id dst ec` is:
+`mulDivF ia ib id dst ec` (`sBPF.Ins` uses it since 228b3e7) is:
 
 ```
 req (z ≠ 0) ec;
 if y = 0            then dst := 0
 elif x ≤ (2^64−1)/y then dst := x*y/z
-else                     mulDivP (loc ia) (loc ib) (loc id) dst ec
+else  hi:lo := x*y (limbs); req (hi < z) ec;
+      q := candidate (Hacker's Delight divlu, two 32-bit digits, Knuth corrections)
+      ph:pl := q*z (limbs);
+      if  ph = hi ∧ pl ≤ lo ∧ lo − pl < z   ∨   0 < hi ∧ ph = hi − 1 ∧ lo < pl ∧ lo + 2^64 − pl < z
+      then dst := q  else mulDivP …
 ```
 
-`mulDivF-ok` gives exactly `MulDiv.MDRes`'s shape: the same success condition `0 < z && x*y/z < 2^64`, the same
-error code, dst = floor(x*y/z), and the other locals below 20 kept. Any proof that uses `mulDivP-ok` can use it
-unchanged. `sBPF.Ins` (antt-sbf's) still calls `mulDivP`; swapping it is a one-line change on their side.
-Measured as a variant: RequestWithdraw 1023 → 919 CU, with all 100 cases identical.
-
-The 128-bit path is still the 64-step restoring division. Unrolling it (`UNR = 64`) halves it, from 5,539 to
-2,932 CU, but costs 28 KB of code; that setting is not the default.
+Only the check is proved: `chk-ok`, then `div-of`, which says floor division is unique. The candidate is pure
+local code (`Opt.Pure.exec-pure`: it never fails and keeps every local it does not assign), so its quality decides
+only the speed. `mulDivF-ok` has exactly `MulDiv.MDRes`'s shape:
+- the same success condition `0 < z && x*y/z < 2^64`
+- the same error code
+- dst = floor(x*y/z), and the other locals below 20 kept
 
 ## Results
 
-`tools/sbpf-opt/measure` runs `tools/sbpf/cases/ins-subset.json` (100 cases, LiteSVM 0.18.4, SIMD-0460) on the
-unoptimized `insElf`, the optimized `insOptElf` and lean-svm's `insurance_module.so` (frozen-85709e4):
+`tools/sbpf-opt/measure` runs `tools/sbpf/cases/ins-subset.json` (104 cases, LiteSVM 0.18.4, SIMD-0460). It compares
+status, error, post-accounts and `Program log:` lines on the unoptimized `insElf`, the optimized `insOptElf` and
+lean-svm's `insurance_module.so` (frozen-85709e4). Both pilot binaries include antt-sbf's event logs (one
+`sol_log_64_`, 100 CU, per op) and use `mulDivF`.
 
-| | unoptimized | optimized | lean-svm |
+| | `compile` | `compileOpt` | lean-svm |
 |---|---|---|---|
-| identical to unoptimized (status, error, post-accounts) | — | **100/100** | 98/100 (two known edges, unchanged) |
-| CloseReceipt | 1,051 | **348** | 408 |
-| CancelWithdraw | 553 | **383** | 431 |
-| RequestWithdraw, 64-bit product | 1,265–1,368 | **946–1,023** (919 with mulDivF) | 731–766 |
-| RequestWithdraw, 128-bit product | 5,882–6,308 | 5,539–5,965 | 910–939 |
-| total CU, 100 cases | 66,362 | 54,965 | — |
-| ELF bytes | 23,056 | 15,880 | 28,056 |
+| identical to `compile` | — | **104/104** | 102/104 (two known Lean-side edges) |
+| CloseReceipt | 1,162 | **393** | 408 |
+| CancelWithdraw | 659 | **425** | 431 |
+| RequestWithdraw, 64-bit product | 1,198–1,330 | **721–825** | 731–766 |
+| RequestWithdraw, 128-bit product | 2,037–2,124 | **1,256–1,318** | 910–939 |
+| total CU, 104 cases | 59,159 | 35,196 | — |
+| ELF bytes | 32,416 | 18,232 | 28,056 |
 
-CU on the original 63 cases, after each step:
+The same history, on the original 63 cases (no logs, before `mulDivF`):
 
-| step | Close | Cancel | Request | total (63 cases) |
+| step | Close | Cancel | Request | Request 128-bit |
 |---|---|---|---|---|
-| unoptimized | 1,051 | 553 | 1,368 | 52,347 |
-| + O1a unroll | 897 | 553 | 1,368 | 52,193 |
-| + O1b fact-directed writes | 421 | 441 | 1,284 | 50,317 |
-| + O2 leaf operands, compare-and-branch, set | 382 | 397 | 1,091 | 45,226 |
-| + O1b/O2 fact-directed reads | 348 | 383 | 1,023 | 43,462 |
-| + O3 mulDivF (variant, not yet in insProg) | 348 | 383 | 919 | — |
+| unoptimized | 1,051 | 553 | 1,368 | 5,882–6,308 |
+| + O1a unroll | 897 | 553 | 1,368 | |
+| + O1b fact-directed writes | 421 | 441 | 1,284 | |
+| + O2 leaf operands, compare-and-branch, set | 382 | 397 | 1,091 | |
+| + fact-directed reads | 348 | 383 | 1,023 | 5,539 |
+| + O2 key compares | 310 | 345 | 845 | 5,361 |
+
+The rest, on the 104 cases with event logs (each op pays one 100-CU `sol_log_64_`):
+
+| step | Close | Cancel | Request | Request 128-bit |
+|---|---|---|---|---|
+| all of the above | 419 | 451 | 867–955 | 5,471–5,897 |
+| + executable-only write check | 393 | 425 | 841–929 | 5,445–5,871 |
+| + O3 mulDivF (`Ins` adopted it), 128-bit by candidate and check | 393 | 425 | 721–825 | 1,256–1,318 |
 
 ## Remaining gap and next steps
 
-- **128-bit mulDiv.** Use a divide-and-check division: estimate a quotient digit with one 64-bit divide, compute the
-  remainder exactly in 128-bit arithmetic, correct, and fall back to `mulDivP` if the check fails. The proof needs
-  only the invariant N = q·z + r and the fact that floor division is unique, not Knuth's error bound.
-- **Key compares.** `keq` is computed into 0/1 and then compared. A fused 32-byte compare-and-branch with an early
-  exit, and `kaddr` without the count guard for known accounts, would save about 25 CU per `req (keq …)`.
-  RequestWithdraw has about 10 of them.
-- **Immediate operands.** `alu64 op r1 imm` for literals below 2^31, and `div`/`mod` by a nonzero literal without the
-  zero test.
+- **RequestWithdraw.** The rest is mostly fixed cost: the Clock syscall (140 CU), the event log (100) and the
+  prologue walk (~90). What is left to optimize: the NAV branch, about 110 CU, uses `vand` and does not short-circuit;
+  the pool-kind peek, 26 CU; and immediate operands.
+- **The 128-bit path, about 330 CU above lean.** Two limbsP products cost about 120 CU each. A cheaper
+  128-bit compare and register caching of the candidate's locals would close most of it.
+- **Immediate operands.** `alu64 op r1 imm` for literals below 2^31, and `div`/`mod` by a nonzero literal without
+  the zero test.
 
 ## Reproduce
 
