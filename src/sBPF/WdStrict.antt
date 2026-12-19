@@ -550,3 +550,32 @@ withdraw-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb wc wa =
     (insFull-okAt-wd X S tx stack op wc wa (λ m. 0) refl) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb) in
   let eq = svm.sBPF.InsBridgeW.insFull-withdraw (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (ixLen-op X.ix 2 op omega) op in
   (r.0, r.1, svm.sBPF.InsS.out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
+
+-- the payout's stages from facts at the start: the pool is the PDA of its own seeds under S (the PDA tie),
+-- the transaction holds the CPI's accounts, the instruction grants the privileges, Core is not re-entered,
+-- the accounts are short enough for the charges
+pub wd-acc : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → svm.Runtime.Pda.create S (wdSeedM X.ix X.db0 (tagK (svm.sBPF.InsSpec.kindOf X.ix X.db0)) (ltb 0 (svm.Account.fld 8 X.db0 (key X.ix 0) 152))) X.ix.prog
+      ≡ std.Option.some (key X.ix 0)
+  → svm.Runtime.Invoke.known tx (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0)) ≡ ok 0
+  → svm.Runtime.Invoke.privAll X.ix (key X.ix 0 ∷ []) (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0)) (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0)) ≡ ok 0
+  → svm.Account.mem (key X.ix 9) X.ix.accs ≡ true
+  → svm.Runtime.Invoke.push stack (key X.ix 9) true ≡ ok 0
+  → (y : ℕ) × (svm.Runtime.CpiStep.translate X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0))) (λ k. length (X.db0 k).bytes) (λ k. false)
+       (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0)))) ≡ ok y)
+  → svm.Runtime.Budget.INVOKE_UNITS + (9 / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0)) / 250)
+      + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0))) / 250
+         + svm.Runtime.CpiStep.accCost X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix (svm.sBPF.InsFull.coreMetas 0))))) ≤ svm.sBPF.CorrectI.CPI_COST
+  → WdAcc X S tx stack
+unfolding svm.sBPF.Compile.dataLen
+wd-acc X S tx stack pda kn pv pk ps tr cb db L k h19 sm =
+  let ms = svm.sBPF.InsFull.coreMetas 0 in
+  let ds : List svm.sBPF.Prog.DField = [ svm.sBPF.Prog.dv 1 (svm.sBPF.Prog.loc 19), svm.sBPF.Prog.dv 8 (svm.sBPF.Prog.loc 13) ] in
+  let tag = tagK (svm.sBPF.InsSpec.kindOf X.ix X.db0) in let dl = ltb 0 (svm.Account.fld 8 X.db0 (key X.ix 0) 152) in
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) in
+  let sb : svm.sBPF.CpiSeeds.sgB X db L (wdSdX X) ≡ wdSeedM X.ix X.db0 tag dl ∷ [] =
+    svm.sBPF.Tail.by-cases dl (λ q. rw q (ap (λ z. z ∷ []) (seedB-wd X db L tag true k))) (λ q. rw q (ap (λ z. z ∷ []) (seedB-wd X db L tag false k))) in
+  let hl : length (wdSeedM X.ix X.db0 tag dl) ≤ 16 = svm.sBPF.Tail.by-cases dl (λ q. rw q omega) (λ q. rw q omega) in
+  svm.sBPF.CorrectS.acc-sd X S tx stack 9 ms ds (wdSdX X) db L (wdSeedM X.ix X.db0 tag dl) (key X.ix 0) sb hl pda kn pv pk ps
+    (tr.0, svm.sBPF.CorrectS.translate-same X.db0 db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) ks sm ∙ tr.1)
+    (rw (svm.sBPF.CorrectS.datB-len X db L ds, svm.sBPF.CorrectS.accCost-same X.db0 db ks sm) cb) sm
