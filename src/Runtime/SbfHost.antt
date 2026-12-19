@@ -1,0 +1,90 @@
+-- `Runtime.Sys` as a host for the sBPF machine of `svm.Sbf.Isa` AS IT IS TODAY (stateless
+-- `Cfg.host : ℕ → (ℕ → ℕ) → Mem → SysRes`): the machine's memory as a `Sys.MemI` (regions by
+-- address / 2^32, as `Isa.load` / `Isa.store`: rodata read-only, stack, heap, input through the
+-- loader's permission `inOk`), and the syscalls dispatched by their static hash (murmur3-32 of the
+-- name, SIMD-0178). The host state is FIXED per call (Clock, program id, a CU budget, empty return
+-- data) and the new state is dropped: correct for clock, log, mem ops, sha256 and PDAs; return
+-- data and CU metering need the stateful interface proposed to antt-sbf (docs/RUNTIME.md D14).
+-- sol_invoke_signed_c is not served here (it needs the account database).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌%◌
+from native.Bool use leb, eqb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Account use Res, ok, err
+from svm.Sbf.Isa use Mem, SysRes, sysOk, sysErr
+from svm.Runtime.Pda use Sha
+from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
+
+abbrev pub H_CLOCK : ℕ
+H_CLOCK = 3580583913
+abbrev pub H_LOG64 : ℕ
+H_LOG64 = 1546269048
+abbrev pub H_MEMCPY : ℕ
+H_MEMCPY = 1904002211
+abbrev pub H_MEMMOVE : ℕ
+H_MEMMOVE = 1128493560
+abbrev pub H_MEMSET : ℕ
+H_MEMSET = 930151202
+abbrev pub H_MEMCMP : ℕ
+H_MEMCMP = 1608310321
+abbrev pub H_SET_RETURN : ℕ
+H_SET_RETURN = 2720453611
+abbrev pub H_GET_RETURN : ℕ
+H_GET_RETURN = 1562527204
+abbrev pub H_SHA256 : ℕ
+H_SHA256 = 301243782
+abbrev pub H_CREATE_PA : ℕ
+H_CREATE_PA = 2474062396
+abbrev pub H_FIND_PA : ℕ
+H_FIND_PA = 1213221432
+
+abbrev pub putL : List ℕ → ℕ → List ℕ → List ℕ
+putL m a bs = take a m ++ (bs ++ drop (a + length bs) m)
+
+abbrev pub fits : List ℕ → ℕ → ℕ → Bool
+fits l o n = leb (o + n) (length l)
+
+-- read n bytes at a VM address
+unfoldable pub rdV : List ℕ → (ℕ → ℕ → Bool → Bool) → Mem → ℕ → ℕ → Res (List ℕ)
+rdV ro inOk m a n = go (a / 4294967296) (a % 4294967296)
+  where
+    go : ℕ → ℕ → Res (List ℕ)
+    go zero o = cond (fits ro o n) (ok (take n (drop o ro))) (err PFC)
+    go (suc (suc zero)) o = cond (fits m.stack o n) (ok (take n (drop o m.stack))) (err PFC)
+    go (suc (suc (suc zero))) o = cond (fits m.heap o n) (ok (take n (drop o m.heap))) (err PFC)
+    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o n && inOk o n false) (ok (take n (drop o m.input))) (err PFC)
+    go k o = err PFC
+
+-- write bytes at a VM address
+unfoldable pub wrV : (ℕ → ℕ → Bool → Bool) → Mem → ℕ → List ℕ → Res Mem
+wrV inOk m a bs = go (a / 4294967296) (a % 4294967296)
+  where
+    go : ℕ → ℕ → Res Mem
+    go (suc (suc zero)) o = cond (fits m.stack o (length bs)) (ok (record m { stack = putL m.stack o bs })) (err PFC)
+    go (suc (suc (suc zero))) o = cond (fits m.heap o (length bs)) (ok (record m { heap = putL m.heap o bs })) (err PFC)
+    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o (length bs) && inOk o (length bs) true) (ok (record m { input = putL m.input o bs })) (err PFC)
+    go k o = err PFC
+
+abbrev pub isaMem : List ℕ → (ℕ → ℕ → Bool → Bool) → MemI Mem
+isaMem ro inOk = record { rdM = rdV ro inOk; wrM = wrV inOk }
+
+unfoldable pub toRes : SR Mem → SysRes
+toRes (sok r m h) = sysOk r m
+toRes (serr e) = sysErr
+
+-- THE HOST: `Cfg.host` for a program with rodata `ro`, input permission `inOk`, host state `hs`
+unfoldable pub rtHost : Sha → HS → List ℕ → (ℕ → ℕ → Bool → Bool) → ℕ → (ℕ → ℕ) → Mem → SysRes
+rtHost S hs ro inOk h rs m = let I : MemI Mem = isaMem ro inOk in toRes
+  (cond (eqb h H_CLOCK) (clockSys I hs m (rs 1))
+  (cond (eqb h H_LOG64) (log64 hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
+  (cond (eqb h H_MEMCPY) (memcpy I true hs m (rs 1) (rs 2) (rs 3))
+  (cond (eqb h H_MEMMOVE) (memcpy I false hs m (rs 1) (rs 2) (rs 3))
+  (cond (eqb h H_MEMSET) (memset I hs m (rs 1) (rs 2) (rs 3))
+  (cond (eqb h H_MEMCMP) (memcmp I hs m (rs 1) (rs 2) (rs 3) (rs 4))
+  (cond (eqb h H_SET_RETURN) (setReturn I hs m (rs 1) (rs 2))
+  (cond (eqb h H_GET_RETURN) (getReturn I hs m (rs 1) (rs 2) (rs 3))
+  (cond (eqb h H_SHA256) (sha256 I S hs m (rs 1) (rs 2) (rs 3))
+  (cond (eqb h H_CREATE_PA) (createPA I S hs m (rs 1) (rs 2) (rs 3) (rs 4))
+  (cond (eqb h H_FIND_PA) (findPA I S hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
+  (serr PFC))))))))))))
