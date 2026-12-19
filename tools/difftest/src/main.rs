@@ -588,6 +588,20 @@ fn cpi_vectors(lpb: u64) -> Vec<Vector> {
     v.push(x("cpi-info-len-shrink", vec![own(c, sol, 16)], vec![],
         Script::default().cpi2(&[], &[(1, 4)], 0, &[(0, 0), (1, 2)], &Script::default().load(1, 0, 4).0, &[]),
         vec![pupm.clone(), w(c, false)], vec![c]));
+    // CU of a CPI: instruction data bytes (/250) and the info data_len of a passed account (/250)
+    let bigd = |len: usize| acc(d, 10 * sol, PUPPET, vec![0; len]);
+    let cpitx = |data: Vec<u8>| Script::default().cpi(0, &[(1, 3), (2, 2)], &data, &[]);
+    let mut t1 = transfer(1); t1.extend(vec![0u8; 0]);
+    let mut t2 = transfer(1); t2.extend(vec![0u8; 900]);
+    v.push(x("cu-cpidata-a", vec![acc(ak, 10 * sol, SYSTEM, vec![]), bigd(16)], vec![kp(11)], cpitx(t1), vec![sysm.clone(), w(ak, true), w(c, false), r(d, false)], vec![ak, c]));
+    v.push(x("cu-cpidata-b", vec![acc(ak, 10 * sol, SYSTEM, vec![]), bigd(16)], vec![kp(11)], cpitx(t2), vec![sysm.clone(), w(ak, true), w(c, false), r(d, false)], vec![ak, c]));
+    let cpiacc = || Script::default().cpi(0, &[(1, 3), (2, 2), (3, 0)], &transfer(1), &[]);
+    v.push(x("cu-cpiacct-a", vec![acc(ak, 10 * sol, SYSTEM, vec![]), bigd(16)], vec![kp(11)], cpiacc(), vec![sysm.clone(), w(ak, true), w(c, false), r(d, false)], vec![ak, c]));
+    v.push(x("cu-cpiacct-b", vec![acc(ak, 10 * sol, SYSTEM, vec![]), bigd(10000)], vec![kp(11)], cpiacc(), vec![sysm.clone(), w(ak, true), w(c, false), r(d, false)], vec![ak, c]));
+    // the ONE transaction meter: a callee's syscall cost shows in the caller's total
+    let nested = |n: u64| Script::default().cpi(0, &[(0, 0), (3, 2)], &Script::default().sysg(3, 0, 3, [(1u64 << 32), (1u64 << 32) | 16, n, 0, 0]).0, &[]);
+    v.push(x("cu-nestedmemmove-a", vec![own(c, sol, 8), own(d, 10 * sol, 10240)], vec![], nested(5000), vec![pupm.clone(), w(c, false), w(ak, false), w(d, false)], vec![c, d]));
+    v.push(x("cu-nestedmemmove-b", vec![own(c, sol, 8), own(d, 10 * sol, 10240)], vec![], nested(10000), vec![pupm.clone(), w(c, false), w(ak, false), w(d, false)], vec![c, d]));
     v.push(x("cpi-pending-owner-then-callee", vec![acc(c, sol, PUPPET, vec![0; 8])], vec![],
         Script::default().owner(1, other).cpi(0, &[(0, 0), (1, 2)], &Script::default().0, &[]),
         vec![pupm.clone(), w(c, false)], vec![c]));
@@ -842,9 +856,10 @@ fn model_vector(i: usize, v: &Vector, payer: &Address, out: &mut String) {
     writeln!(out, "abbrev db{i} : Db\ndb{i} = {db}\n").unwrap();
     writeln!(out, "abbrev ixs{i} : List Ix\nixs{i} = {}\n", antt_list(ixs.clone())).unwrap();
     let tx_l = antt_list(keys.iter().map(key_num));
+    let tx_l = antt_list(keys.iter().map(key_num));
     if v.name.starts_with("cu-") {
         writeln!(out, "abbrev fx{i} : Ix\nfx{i} = {}\n", ixs[0]).unwrap();
-        writeln!(out, "u{i} : ℕ\nu{i} = difftest.Puppet.cuP SHA CLOCK fx{i} db{i}\n").unwrap();
+        writeln!(out, "u{i} : ℕ\nu{i} = difftest.Puppet.cuP SHA CLOCK (runAt {tx_l} 8) {tx_l} fx{i} db{i}\n").unwrap();
     }
     writeln!(out, "v{i} : List ℕ\nv{i} = report {} (run LPB (handler {tx_l}) {ws_l} ixs{i} db{i})\n", antt_list(v.report.iter().map(key_num))).unwrap();
 }
@@ -929,12 +944,13 @@ fn main() {
     writeln!(src, "abbrev CLOCK : List ℕ\nCLOCK = [ {}, {}, {}, {}, {} ]\n", clock.slot, i64u(clock.epoch_start_timestamp), clock.epoch, clock.leader_schedule_epoch, i64u(clock.unix_timestamp)).unwrap();
     src.push_str("-- the programs of the vectors: System, the two puppets, the SPL Token transfers; `f` bounds the CPI depth\n");
     src.push_str("-- an instruction's result: the accounts and the return data it leaves (program id, bytes)\n");
-    src.push_str("abbrev noRet : Res Db → Res (Db × ℕ × List ℕ)\nnoRet r = bind r (λ d. ok (d, 0, []))\n\n");
-    src.push_str("runAt : List ℕ → ℕ → List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)\nrunAt tx zero stack ix db = err 0\n");
-    src.push_str("runAt tx (suc f) stack ix db = cond (eqb ix.prog 0) (noRet (svm.Runtime.System.run ix db))\n");
-    src.push_str("  (cond (eqb ix.prog PUPPET || eqb ix.prog PUPPET2) (difftest.Puppet.runP SHA CLOCK (runAt tx f) tx stack ix db)\n");
-    src.push_str("  (noRet (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db))))\n\n");
-    src.push_str("handler : List ℕ → Ix → Db → Res Db\nhandler tx ix db = bind (runAt tx 8 (ix.prog ∷ []) ix db) (λ r. ok r.0)\n\n");
+    src.push_str("-- a builtin leaves no return data and charges its fixed cost (System: 150)\n");
+    src.push_str("abbrev noRet : ℕ → ℕ → Res Db → Res (Db × ℕ × List ℕ × ℕ)\nnoRet cu c r = bind (svm.Runtime.Budget.charge cu c) (λ m. bind r (λ d. ok (d, 0, [], m)))\n\n");
+    src.push_str("runAt : List ℕ → ℕ → List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)\nrunAt tx zero stack cu ix db = err 0\n");
+    src.push_str("runAt tx (suc f) stack cu ix db = cond (eqb ix.prog 0) (noRet cu 150 (svm.Runtime.System.run ix db))\n");
+    src.push_str("  (cond (eqb ix.prog PUPPET || eqb ix.prog PUPPET2) (difftest.Puppet.runP SHA CLOCK (runAt tx f) tx stack cu ix db)\n");
+    src.push_str("  (noRet cu 0 (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db))))\n\n");
+    src.push_str("handler : List ℕ → Ix → Db → Res Db\nhandler tx ix db = bind (runAt tx 8 (ix.prog ∷ []) 1400000 ix db) (λ r. ok r.0)\n\n");
     for (i, v) in vs.iter().enumerate() {
         model_vector(i, v, &payer, &mut src);
     }

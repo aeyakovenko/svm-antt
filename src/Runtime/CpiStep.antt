@@ -9,14 +9,15 @@
 --   3. update_callee_account with the CALLER's privileges (`Runtime.Exec.syncIn`), lamports and
 --      owner from the serialized header, length from the info;
 --   4. push: reentrancy, the synced lamports balance, depth (`Runtime.Invoke.push`);
---   5. the callee (`call`, at stack cid ∷ stack), which leaves accounts and return data;
+--   5. the callee (`call`, at stack cid ∷ stack, with the remaining CU of the transaction's ONE
+--      meter), which leaves accounts, return data and the meter;
 --   6. update_caller_account (cpi.rs 1235-1327) for the accounts the callee got writable: header
 --      lamports and owner become the callee's; a length over original + 10240 is InvalidRealloc;
 --      the header length and the info length are rewritten ONLY when the callee's length differs
 --      from the INFO's (so a caller that announced a new length in the info, but not in the
 --      header, gets its header length back at its own deserialization: tested, cpi-info-len-*).
 -- Tested against LiteSVM through the difftest puppet (tools/difftest), which calls this function.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌
 from native.Bool use leb, eqb
 from native.List use length
 from std.Bool use Bool, true, false, cond
@@ -27,6 +28,7 @@ from svm.Runtime.Ixn use Out, lsum, MAX_INCREASE
 from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Exec use syncIn
+from svm.Runtime.Budget use charge, INVOKE_UNITS
 
 abbrev pub setO : (ℕ → Out) → ℕ → Out → ℕ → Out
 setO h k o j = cond (eqb j k) o (h j)
@@ -48,6 +50,8 @@ translate live n0 infos ilen (k ∷ ks) = cond (live k).executable (translate li
     (err MISSING_ACCOUNT))
 
 pub record View : Type 0 where
+  -- the transaction's CU meter (shared by the caller and its callees)
+  pub cu : ℕ
   pub live : Db
   pub hdr : ℕ → Out
   pub ilen : ℕ → ℕ
@@ -66,16 +70,26 @@ syncOut n0 ws db v (k ∷ ks) = cond (mem k ws)
     (err INVALID_REALLOC))
   (syncOut n0 ws db v ks)
 
+-- the CU a CPI charges (cpi.rs 785-786, 560-575/695-711, 933-938, 1052-1058; Budget):
+-- invoke 946, then data/250 + (34 * metas)/250, then 80 * infos / 250, then each callee account's
+-- info data_len / 250 (executable accounts: their data length / 250)
+unfoldable pub accCost : Db → (ℕ → ℕ) → List ℕ → ℕ
+accCost live ilen [] = 0
+accCost live ilen (k ∷ ks) = cond (live k).executable (length (live k).bytes / 250) (ilen k / 250) + accCost live ilen ks
+
 -- the CPI of instruction `ix` (stack `stack`, transaction accounts `tx`, lengths at serialization
 -- `n0`, account infos `infos`) into `cid` with metas `ms`, data `dat`, signer seeds `seeds`
-unfoldable pub cpiStep : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → List ℕ → View
+unfoldable pub cpiStep : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → List ℕ → View
   → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res View
 cpiStep S call tx stack ix n0 infos v cid ms dat seeds =
   let cix : Ix = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
   let ks = uniq [] (keysOf ms) in
+  bind (charge v.cu INVOKE_UNITS) (λ c1.
+  bind (charge c1 (length dat / 250 + 34 * length ms / 250)) (λ c2.
   bind (cpiChecks S tx ix cid ms seeds) (λ pdas.
+  bind (charge c2 (80 * length infos / 250 + accCost v.live v.ilen ks)) (λ c3.
   bind (translate v.live n0 infos v.ilen ks) (λ y.
   bind (syncIn ix.prog ix.writable (λ k. record (v.hdr k) { len = v.ilen k }) ks v.live) (λ db1.
   bind (push stack cid (eqb (lsum db1 [] ks) (lsum v.live [] ks))) (λ z.
-  bind (call (cid ∷ stack) cix db1) (λ r2.
-  syncOut n0 (wKeys ms) r2.0 (record v { live = r2.0; retProg = r2.1; ret = r2.2 }) ks)))))
+  bind (call (cid ∷ stack) c3 cix db1) (λ r2.
+  syncOut n0 (wKeys ms) r2.0 (record v { cu = r2.3; live = r2.0; retProg = r2.1; ret = r2.2 }) ks))))))))

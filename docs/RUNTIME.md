@@ -118,9 +118,10 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
   precompiles cannot be invoked); account-info pointer checks (SIMD-0459 `InvalidPointer`).
 * `Exec.BRun` (any builtin) has no CPI step (e.g. the upgradeable loader invoking System) and
   never changes `executable`; loaders are outside the modeled programs.
-* CPI CU charges (invoke 946, per-byte instruction/account-info costs) are not charged by the
-  difftest model, and its meter is fresh per instruction, where Agave has one per transaction
-  (default 200k for one non-builtin instruction). No vector reaches ComputationalBudgetExceeded.
+* `CpiStep` charges the CPI's CU (invoke 946, data/250 + 34·metas/250, 80·infos/250, each callee
+  account's info data_len/250) on the transaction's one meter, which it threads through the
+  callee. The model does not count sBPF instructions (that is the machine's step count), so it
+  cannot predict ComputationalBudgetExceeded on its own, and no vector reaches it.
 * The Rust CPI ABI (`sol_invoke_signed_rust`: StableInstruction, AccountInfo with RefCells) is
   not modeled; the checks of `Runtime.Invoke` are ABI-independent, and the difftest uses the C ABI.
 * Fees and the fee payer; nonce accounts; address lookup tables; precompiles; sysvar accounts
@@ -147,11 +148,11 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **175 vectors. All 175 agree** (the 5 `svm.Spl` error codes of D10 were fixed by antt-port in 055cf48);
-7 CU pairs agree.** A CU pair is two vectors that run the same sBPF instructions and differ
+Latest run: **181 vectors. All 181 agree** (the 5 `svm.Spl` error codes of D10 were fixed by antt-port in 055cf48);
+10 CU pairs agree.** A CU pair is two vectors that run the same sBPF instructions and differ
 only in a size. LiteSVM's `compute_units_consumed` difference equals the model's syscall-charge
 difference for memcpy (n/250), memset, memcmp, sha256 (len/2 per slice), set_return_data,
-get_return_data ((n+32)/250) and try_find_program_address (1500 per failed bump). Absolute CU is
+get_return_data ((n+32)/250), try_find_program_address (1500 per failed bump), and the CPI's own charges (`CpiStep`: instruction data/250, a passed account's info data_len/250). One more pair shows that a callee's syscall cost lands on the caller's total: the transaction has ONE meter, threaded through `CpiStep` and the callee. Absolute CU is
 not compared, because the per-sBPF-instruction cost belongs to the machine.
 
 | group | vectors | covers |

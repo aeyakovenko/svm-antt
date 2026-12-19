@@ -132,11 +132,11 @@ uniq seen (k ∷ ks) = cond (mem k seen) (uniq seen ks) (k ∷ uniq (k ∷ seen)
 
 -- ---- the CPI: `svm.Runtime.CpiStep.cpiStep`, every distinct account passed as an info except the
 -- skipped ones, each info's data_len = the header's unless overridden
-unfoldable pub cpi : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → List ℕ → (ℕ → ℕ)
+unfoldable pub cpi : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → List ℕ → (ℕ → ℕ)
   → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
 cpi S call tx stack ix n0 s infos ilen cid ms dat seeds =
-  bind (cpiStep S call tx stack ix n0 infos (record { live = s.live; hdr = s.hdr; ilen = ilen; retProg = s.hs.retProg; ret = s.hs.ret }) cid ms dat seeds)
-    (λ v. ok (record s { live = v.live; hdr = v.hdr; hs = record s.hs { retProg = v.retProg; ret = v.ret } }))
+  bind (cpiStep S call tx stack ix n0 infos (record { cu = s.hs.cu; live = s.live; hdr = s.hdr; ilen = ilen; retProg = s.hs.retProg; ret = s.hs.ret }) cid ms dat seeds)
+    (λ v. ok (record s { live = v.live; hdr = v.hdr; hs = record s.hs { cu = v.cu; retProg = v.retProg; ret = v.ret } }))
 
 -- op 17's info list: the instruction's accounts minus the skipped indexes
 unfoldable pub skipped : Ix → List ℕ → ℕ → ℕ → List ℕ
@@ -153,7 +153,7 @@ overrides ix d pos zero f = f
 overrides ix d pos (suc n) f = overrides ix d (pos + 9) n (svm.Runtime.CpiStep.setN f (key ix (rd 1 d pos)) (rd 8 d (pos + 1)))
 
 -- ---- the script interpreter (fuel: one op per step)
-unfoldable pub exec : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
+unfoldable pub exec : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
 exec S call tx stack zero ix n0 d pos s = ok s
 exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
   (let op = rd 1 d pos in let k = key ix (rd 1 d (pos + 1)) in let o = s.hdr k in
@@ -192,20 +192,20 @@ exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
 
 -- the puppet as an instruction handler at stack `stack`: the accounts and the return data it leaves
 -- (reset to (its id, []) when it starts)
-unfoldable pub runP : Sha → List ℕ → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)
-runP S clock call tx stack ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
+unfoldable pub runP : Sha → List ℕ → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)
+runP S clock call tx stack cu ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
   bind (exec S call tx stack (length ix.ixd) ix n0 ix.ixd 0
          (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
                  ; scr = replicate 256 0
-                 ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
-    (λ s. bind (postIx ix n0 s.hdr s.live) (λ db'. ok (db', s.hs.retProg, s.hs.ret)))
+                 ; hs = record { cu = cu; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
+    (λ s. bind (postIx ix n0 s.hdr s.live) (λ db'. ok (db', s.hs.retProg, s.hs.ret, s.hs.cu)))
 
 -- the CU the puppet's syscalls charge in one instruction without CPIs (`Runtime.Budget` costs; the
 -- per-sBPF-instruction cost is not modeled, so the harness compares DIFFERENCES between two
 -- vectors whose scripts run the same instructions)
-unfoldable pub cuP : Sha → List ℕ → Ix → Db → ℕ
-cuP S clock ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
-  elim (exec S (λ st cix d. err 0) [] (ix.prog ∷ []) (length ix.ixd) ix n0 ix.ixd 0
+unfoldable pub cuP : Sha → List ℕ → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → Ix → Db → ℕ
+cuP S clock call tx ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
+  elim (exec S call tx (ix.prog ∷ []) (length ix.ixd) ix n0 ix.ixd 0
          (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
                  ; scr = replicate 256 0
                  ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
