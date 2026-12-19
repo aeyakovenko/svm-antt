@@ -298,3 +298,34 @@ where it is `err c`.
 
 A callee failure is a third outcome of `compile-ok`: faulted, ecode = c. Callees must keep lengths,
 owners and executable flags; the bridge discharges that for Core 8/9/24/25 and SPL.
+
+## The full InsuranceModule (ops 0-5): compiled and tested; ops 3-5 certified
+
+`src/sBPF/InsFull.antt` has the whole module as Prog:
+* InitPool: System CPIs (rent transfer, then allocate and assign signed by the pool PDA), then the pool's fields;
+* Deposit: Core 8/24 CPI forwarding the owner's signature;
+* Withdraw: Core 9/25 CPI signed by the pool PDA (4 or 5 seeds, ins/buf tag);
+* the certified ops 3/4/5.
+
+It keeps lean-svm's check order, error codes and events.
+
+Program-id checks use `Val.kw`, a 64-bit word of an account's key, which is proved. The CPIs use `invoke`,
+whose `cp-ok` case is the remaining proof, so `compile-ok` does not cover ops 0-2 yet (`wfP invoke =
+false`).
+
+Tests: `tools/sbpf/snap` holds account states made by the LEAN binaries (svm-runner's BoringEnv flow):
+* a market with a pool, before and after a first deposit;
+* markets before InitPool (delay 0 and 100);
+* a buffer pool, and pools with a withdraw delay and a matured RequestWithdraw.
+
+`tools/sbpf/ins-cpi-cases` builds 73 cases from them, run with the Lean Core loaded as the callee. All 73 are
+identical to lean-svm's `insurance_module.so` (status, error, accounts, every log line including the
+Core's), against both r16 (frozen-85709e4) and upstream ea503af. The ops-3/4/5 cases stay 102/104 and
+103/104 (the two Lean-side differences).
+
+ELF: about 182 KB (lean: 28 KB). The unrolled alias checks and CPI variants account for most of it.
+CU: InitPool 6.3K vs 4.5K, Deposit 6.9K vs 4.6K, Withdraw 6.2K vs 4.7K.
+
+`invoke`'s proof plan: an encoding lemma (mine) shows that after the compiled stores, antt-rt's
+`CpiDecode.decodeC` reads the intended request. With `Runtime.CpiGlue.rtCpi-cpiDb` and a link from
+`CpiStep.cpiDb` to `svm.Cpi.invoke` (antt-rt), the host's `sol_invoke_signed_c` is the Prog semantics.
