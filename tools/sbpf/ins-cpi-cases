@@ -18,7 +18,7 @@ def acc(st, n, signer=False, writable=False, data=None, owner=None, lamports=Non
 def patch(hexdata, off, b):
     d = bytearray(bytes.fromhex(hexdata)); d[off:off + len(b)] = b; return d.hex()
 
-def case(name, st, data, rsig=False, metas=None, over=None, drop=None):
+def case(name, st, data, rsig=False, metas=None, over=None, drop=None, slot=None):
     over = over or {}
     flags = {"pool": (False, True), "receipt": (rsig, True), "owner": (True, False), "dex": (False, True), "mkt": (False, True),
              "srcTok": (False, True), "mint": (False, False), "vault": (False, True)}
@@ -30,7 +30,7 @@ def case(name, st, data, rsig=False, metas=None, over=None, drop=None):
     if drop is not None: m = m[:drop]
     C.append({"name": name, "data": data.hex(), "accounts": accs, "metas": m,
               "programs": [{"name": "perc", "path": core, "key": "hex:" + st["perc"]["key"]}],
-              "clock": {"slot": snap["slot2"] + 400, "unix_timestamp": 1700000000}})
+              "clock": {"slot": slot or snap["slot2"] + 400, "unix_timestamp": 1700000000}})
 
 F, D = snap["fresh"], snap["deposited"]
 dep = lambda amt, mn=None: bytes([1]) + u64(amt) + (u64(mn) if mn is not None else b"")
@@ -59,5 +59,28 @@ case("dep-e-rec-poolmm", D, dep(5), over={"receipt": {"data": patch(D["receipt"]
 case("dep-e-rec-ownermm", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 48, b"\x07" * 32)}})
 case("dep-e-rec-magic", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 0, b"\x09\x09\x09\x09")}})
 case("dep-e-funds", D, dep(10**15))
+# ---- Withdraw (the receipt holds the first deposit's shares; cooldown 160 from the deposit slot)
+wd = lambda burn, mp=None: bytes([2]) + u64(burn) + (u64(mp) if mp is not None else b"")
+rsh = int.from_bytes(bytes.fromhex(D["receipt"]["data"])[8:16], "little")
+case("wd-ok-all", D, wd(rsh))
+case("wd-ok-part", D, wd(1000))
+case("wd-ok-minpay", D, wd(1000, 1000))
+case("wd-ok-dead-mkt", D, wd(1000), over={"mkt": {"owner": "00" * 32}})
+case("wd-ok-mkt-reborn", D, wd(1000), over={"mkt": {"data": patch(D["mkt"]["data"], 8, u64(4242))}})
+case("wd-e-minpay", D, wd(1000, 1001))
+case("wd-e-cooldown", D, wd(1000), slot=snap["slot2"] + 100)
+case("wd-e-zero", D, wd(0))
+case("wd-e-funds", D, wd(rsh + 1))
+case("wd-e-short", D, wd(5)[:8])
+case("wd-e-9acc", D, wd(5), drop=9)
+case("wd-e-alias", D, wd(5), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + D["tokProg"]["key"], "mkt"])
+case("wd-e-mintmm", D, wd(5), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "hex:" + "22" * 32, "vault", "hex:" + D["tokProg"]["key"], "perc"])
+case("wd-e-owner-nosig", D, wd(5), over={"owner": {"signer": False}})
+case("wd-e-rec-ownermm", D, wd(5), over={"receipt": {"data": patch(D["receipt"]["data"], 48, b"\x07" * 32)}})
+case("wd-e-dex-ro", D, wd(1000), over={"dex": {"writable": False}})
+case("wd-e-vault-ro", D, wd(1000), over={"vault": {"writable": False}})
+case("wd-e-tokprog", D, wd(1000), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + "11" * 32, "perc"])
+case("wd-ok-dead-ro", D, wd(1000), over={"mkt": {"owner": "00" * 32}, "dex": {"writable": False}})
+
 json.dump({"features": "mainnet", "cases": C}, open(sys.argv[3], "w"), indent=1)
 print(len(C), "cases")
