@@ -399,6 +399,16 @@ mod _ {H : Type 0} where
   unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.sysRet
   exec-sysH C s h r m h2 e = rw e refl
 
+  pub spec-sysH : (C : CfgH H) (o n : ℕ) (P Q R : StH H → Type 0) → In C o [ svm.sBPF.Isa.syscall n ]
+    → ((s : StH H) → P s → (s.stat ≡ running) × (r : ℕ) × (m : svm.sBPF.Isa.Mem) × (h2 : H) × (C.host n s.regs s.mem s.hs ≡ svm.sBPF.Isa.sysOk r m h2)
+         × Q (record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs 0 r; mem = m; hs = h2 }))
+    → Spec C o [ svm.sBPF.Isa.syscall n ] P Q R
+  unfolding fetch
+  spec-sysH C o n P Q R hh k =
+    spec-one C o [ svm.sBPF.Isa.syscall n ] (svm.sBPF.Isa.syscall n) _ _ _ hh omega refl (λ s e p.
+      let q = k s p in let ex = exec-sysH C s n q.1 q.2 q.3 q.4 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.5))
+
+
 pub exec-sys : (C : svm.sBPF.Isa.Cfg) (s : svm.sBPF.Isa.St) (h r : ℕ) (m : svm.sBPF.Isa.Mem) → C.host h s.regs s.mem svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk r m svm.sBPF.Isa.u0
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.syscall h) ≡ record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs 0 r; mem = m }
 unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.sysRet
