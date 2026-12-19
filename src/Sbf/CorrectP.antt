@@ -628,3 +628,73 @@ wfld-tail X C db L i w off x q wx co il ww h =
         ((db', L), wd-cond X db L i w off x hi z.3 ∙ svm.Sbf.Correct.cond-t _ _ _ ((native.Bool.leb-eq-true_iff (off + w) len).1 z.4),
          (z.0.0, z.0.1, z.0.2, rw (z.0.3, z.1) im, z.0.4, same-put X db w k off x z.0.5, z.0.6))))))))
 )))
+
+pub exec-wfld : (X : Ctx) (db : Db) (L : Loc) (i w : ℕ) (o v : Val) (off x : ℕ) → ev (envOf X) db L o ≡ ok off → ev (envOf X) db L v ≡ ok x
+  → exec (envOf X) (wfld i w o v) (db, L) ≡ WD X db L i w off x
+unfolding exec
+exec-wfld X db L i w o v off x ho hv = rw (ho, hv) refl
+
+pub exec-wfld-erro : (X : Ctx) (db : Db) (L : Loc) (i w : ℕ) (o v : Val) (c : ℕ) → ev (envOf X) db L o ≡ err c
+  → exec (envOf X) (wfld i w o v) (db, L) ≡ err c
+unfolding exec
+exec-wfld-erro X db L i w o v c ho = rw ho refl
+
+pub exec-wfld-errv : (X : Ctx) (db : Db) (L : Loc) (i w : ℕ) (o v : Val) (off c : ℕ) → ev (envOf X) db L o ≡ ok off → ev (envOf X) db L v ≡ err c
+  → exec (envOf X) (wfld i w o v) (db, L) ≡ err c
+unfolding exec
+exec-wfld-errv X db L i w o v off c ho hv = rw (ho, hv) refl
+
+pub wf-wfld : (i w : ℕ) (o v : Val) → wfP (wfld i w o v) ≡ true → (i < 64) × (isW w ≡ true) × (wfV o 0 ≡ true) × (wfV v 1 ≡ true)
+unfolding wfP
+wf-wfld i w o v h = grind_qf (h, lt-of {a = i} {b = 64})
+
+pub cp-wfld : (X : Ctx) (C : Cfg) (i w : ℕ) (o v : Val) (q : ℕ) → WfX X → CfgOk X C → wfP (wfld i w o v) ≡ true → In C q (cp (wfld i w o v))
+  → (db : Db) (L : Loc) → Spec C q (cp (wfld i w o v)) (Rep X db L) (PostS X (wfld i w o v) db L) (FailS X (wfld i w o v) db L)
+unfolding cp wfP setR
+cp-wfld X C i w o v q wx co wf h db L =
+  let ws = wf-wfld i w o v wf in
+  let il : i < 64 = ws.0 in
+  let ww : isW w ≡ true = ws.1 in
+  let wo : wfV o 0 ≡ true = ws.2 in
+  let wv : wfV v 1 ≡ true = ws.3 in
+  let A : List Insn = cv o 0 in
+  let S : List Insn = [ stx 8 10 1 (61440 + (TMPB + 8 * 0)) ] in
+  let B : List Insn = cv v 1 in
+  let M : List Insn = [ alu64 amov 5 (reg 1) ] in
+  let Ld : List Insn = [ ldx 8 1 10 (61440 + (TMPB + 8 * 0)) ] in
+  let Tl : List Insn = wfT i w in
+  let r4 : List Insn = Ld ++ Tl in let r3 : List Insn = M ++ r4 in let r2 : List Insn = B ++ r3 in let r1 : List Insn = S ++ r2 in
+  let oB = q + length A + 1 in
+  let h1 = in-r C q A r1 h in
+  let h2 = in-eq C _ oB r2 (in-r C (q + length A) S r2 h1) omega in
+  let h3 = in-r C oB B r3 h2 in
+  spec-seq C q A r1 _ (PostV X db L T0 0 o) _ _
+    (spec-mono C q A (Pre X db L T0 0) _ _ _ (FailV X db L o) _ (λ s z. pre0 X db L s z) (λ t z. z)
+      (λ t z. (z.0, exec-wfld-erro X db L i w o v (t.regs 0) z.1))
+      (cv-ok X C o 0 q wx co wo (in-l C q A r1 h) db L T0))
+  (spec-seq C (q + length A) S r2 _ (λ t. (off : ℕ) × (Pre X db L (svm.Sbf.Prog.setL T0 0 off) 1 t × (ev (envOf X) db L o ≡ ok off))) _ _
+    (spec-stf X C db L (q + length A) 1 (TMPB + 8 * 0) _ _ _ omega (in-l C (q + length A) S r2 h1) (λ s z.
+       let xl = ev-lt X db L o 0 wx z.0.5 z.0.6 wo (s.regs 1) z.2 in
+       (z.0, (s.regs 1, (((z.0.0, z.0.1, z.0.2, z.0.3, svm.Sbf.Sim.frm-wr X L s.mem.stack 8 (TMPB + 8 * 0) (s.regs 1) (inl (omega, omega)) z.0.4, z.0.5, z.0.6),
+          svm.Sbf.Sim.tmp-push T0 0 (s.regs 1) s.mem.stack omega xl z.0.4.0 z.1), z.2)))))
+  (spec-ex C oB r2 (λ off t. Pre X db L (svm.Sbf.Prog.setL T0 0 off) 1 t × (ev (envOf X) db L o ≡ ok off)) _ _ (λ off.
+    let T' = svm.Sbf.Prog.setL T0 0 off in
+    spec-seq C oB B r3 _ (λ t. PostV X db L T' 1 v t × (ev (envOf X) db L o ≡ ok off)) _ _
+      (spec-mono C oB B _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. (z.0.0, exec-wfld-errv X db L i w o v off (t.regs 0) z.1 z.0.1))
+        (spec-pure C oB B _ _ _ (ev (envOf X) db L o ≡ ok off) (cv-ok X C v 1 oB wx co wv (in-l C oB B r3 h2) db L T')))
+    (let oM = oB + length B in
+     spec-seq C oM M r4 _ (λ t. (x : ℕ) × (Pre X db L T' 1 t × (t.regs 5 ≡ x) × (ev (envOf X) db L v ≡ ok x) × (ev (envOf X) db L o ≡ ok off))) _ _
+       (spec-alu C oM amov 5 (reg 1) _ _ _ (in-l C oM M r4 h3) (λ s z.
+          let xl = ev-lt X db L v 1 wx z.0.0.5 z.0.0.6 wv (s.regs 1) z.0.2 in
+          (z.0.0.0, s.regs 1, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in ap some (native.Nat.mod-eq_of_lt xl),
+           (s.regs 1, ((rep-reg X db L s (suc s.pc) 5 (s.regs 1) (λ c. absurd omega) z.0.0, z.0.1), refl, z.0.2, z.1)))))
+     (spec-ex C (oM + 1) r4 (λ x t. Pre X db L T' 1 t × (t.regs 5 ≡ x) × (ev (envOf X) db L v ≡ ok x) × (ev (envOf X) db L o ≡ ok off)) _ _ (λ x.
+       spec-seq C (oM + 1) Ld Tl _ (λ t. (Rep X db L t × (t.regs 1 ≡ off) × (t.regs 5 ≡ x)) × ((ev (envOf X) db L o ≡ ok off) × (ev (envOf X) db L v ≡ ok x))) _ _
+         (spec-ldf X C db L (oM + 1) 1 (TMPB + 8 * 0) _ _ _ omega (in-l C (oM + 1) Ld Tl (in-r C oM M r4 h3)) (λ s z.
+            (z.0.0, ((rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.stack (TMPB + 8 * 0)) (λ c. absurd omega) z.0.0,
+               setR-same s.regs 1 _ ∙ svm.Sbf.Sim.tmp-top T0 0 off s.mem.stack z.0.1, z.1), (z.3, z.2)))))
+         (spec-mono C (oM + 1 + 1) Tl _ _ _ _ _ _ (λ s z. z)
+            (λ t z. (z.0.0, exec-wfld X db L i w o v off x z.1.0 z.1.1 ∙ z.0.1, z.0.2))
+            (λ t z. (z.0.0, exec-wfld X db L i w o v off x z.1.0 z.1.1 ∙ z.0.1))
+            (spec-pure C (oM + 1 + 1) Tl _ _ _ ((ev (envOf X) db L o ≡ ok off) × (ev (envOf X) db L v ≡ ok x))
+               (wfld-tail X C db L i w off x (oM + 1 + 1) wx co il ww (in-eq C _ (oM + 1 + 1) Tl (in-r C (oM + 1) Ld Tl (in-r C oM M r4 h3)) omega))))))))))
