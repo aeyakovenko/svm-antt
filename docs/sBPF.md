@@ -425,6 +425,14 @@ Open:
 - the per-instruction CU meter (TCB, RUNTIME.md D15): 1 CU per executed sBPF instruction, a static worst-case count per op, a bound for the callees' charges;
 - InitPool (two-db Rep).
 
+## The instruction meter (in progress, RUNTIME.md D15)
+
+`Runtime.Machine.runCodeM`: the machine with Agave's instruction meter, 1 CU per executed instruction charged before it runs (`tick` / `stepM` / `runM`), on the same meter as the syscall and CPI charges; a spent meter faults with ProgramFailedToComplete. `tools/sbpf/meter-check` evaluates it (`sBPF.Meter.meterClose`) against LiteSVM on close-ok: 1192 CU in both (1092 instructions + the event's 100), and at budgets 1191 / 1092 both fail ProgramFailedToComplete / ComputationalBudgetExceeded.
+
+Step bounds (`sBPF.StepB`): forward code (`fwdI`: jumps with forward offsets, no calls) moves the pc forward or stops at every step (`step-fw`); `spec-bound` turns a Spec proved on the code truncated after a forward segment into one that holds on the whole code within `length c` steps (the truncation makes the Spec's witness the first exit).
+
+Plan: (1) bounded leaves: compile-ok's leaf Specs instantiated at the truncated code, through `spec-bound`, for loop-free leaves; loops (Prog `loop`, the prologue's account walk, at most 255) counted by their iteration bound; (2) the strict chain (CorrectS) carries the step count, so a static `insnP p` joins `costP p`; (3) the metered run equals the unmetered one shifted by the steps once every host answer is shift-invariant in cu (clock, log, invoke with a callee charging at most B_core); (4) the ops 1-5 theorems at K = charges + B_core + insnP(insFull).
+
 ## Shipped bytes = the world's run (bridges)
 
 `perc.Bin.Ins.ins345-bytes-world`: on Close / Request / Cancel (op byte ≥ 3), with 30,100 CU, the shipped bytes halt with exactly what `perc.Global.world` runs for the module. The chain:
