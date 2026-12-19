@@ -7,9 +7,14 @@
 --   * end: deserialization of the header values it chose (`Runtime.Ixn.postIx`).
 -- Header values, offsets, data and callees are all the program's choice (existential).
 -- Proved: if every callee run keeps `svm.Trace.ForeignOk`, so does every run of a program outside
--- the registry (`run-foreignOk`); by induction on the CPI depth, EVERY chain of CPIs among
--- non-registry programs keeps it (`chain-foreignOk`). This derives Trace's foreign-step
--- hypothesis from the runtime rules. The CPI sync is the one the difftest puppet model uses.
+-- the registry (`run-foreignOk`); a builtin is any sequence of BorrowedAccount calls under its own
+-- id (`BRun`, `brun-fo`); by induction on the CPI depth, every chain of CPIs among non-registry
+-- programs (sBPF or builtin) keeps it (`chain-foreignOk`). This derives Trace's foreign-step
+-- hypothesis from the runtime rules, for foreign segments (a CPI from a foreign program INTO a
+-- registry program is a registry step in svm.Trace). `Run.call` puts no constraint on the
+-- callee's instruction (over-approximation: the CPI checks of `Runtime.Invoke` are not needed for
+-- ForeignOk, and are not used, so e.g. `Trace.Frame` is NOT derived over CPIs here). The CPI
+-- sync is the one the difftest puppet model uses.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
 from native.List use length
@@ -344,12 +349,43 @@ system-fo w ix db db' np h = g0 (eqb (svm.Bytes.rd 4 ix.ixd 0) 0) refl
                     g4 true e = absurd (let r = rw (a, b, c, d, e) at h in cc)
                     g4 false e = absurd (let r = rw (a, b, c, d, e) at h in cc)
 
+-- ANY builtin program `p` (System, Stake, Vote, ALT, …, incl. System instructions `Runtime.System`
+-- does not model): any sequence of BorrowedAccount calls under its own program id on its
+-- instruction's accounts (writable set `ws`): set_lamports, set_data_length, set_owner, and data
+-- writes allowed by can_data_be_changed
+pub data BRun (p : ℕ) (ws : List ℕ) : Db → Db → Type 0 where
+  bdone : {db : Db} → BRun p ws db db
+  blam : {db db' : Db} {a : Account} (k v : ℕ) → setLamU p (mem k ws) (db k) v ≡ ok a → BRun p ws (upd db k a) db' → BRun p ws db db'
+  blen : {db db' : Db} {a : Account} (k n : ℕ) → setLenU p (mem k ws) (db k) n ≡ ok a → BRun p ws (upd db k a) db' → BRun p ws db db'
+  bown : {db db' : Db} {a : Account} (k o : ℕ) → setOwnU p (mem k ws) (db k) o ≡ ok a → BRun p ws (upd db k a) db' → BRun p ws db db'
+  bdat : {db db' : Db} {a : Account} (k : ℕ) (d : List ℕ) → svm.Runtime.Ixn.canChange p (mem k ws) (db k) ≡ ok a
+    → BRun p ws (upd db k (record a { bytes = d })) db' → BRun p ws db db'
+
+pub canChange-ok : (p : ℕ) (wr : Bool) (a b : Account) → svm.Runtime.Ixn.canChange p wr a ≡ ok b → (eqb a.owner p ≡ true) × (b ≡ a)
+unfolding svm.Runtime.Ixn.canChange
+canChange-ok p wr a b h = go wr refl (eqb a.owner p) refl
+  where
+    go : (x : Bool) → wr ≡ x → (y : Bool) → eqb a.owner p ≡ y → (eqb a.owner p ≡ true) × (b ≡ a)
+    go true x true y = (y, sym (cc (rw (x, y) at h)))
+    go true x false y = absurd (let r = rw (x, y) at h in cc)
+    go false x y' y = absurd (let r = rw x at h in cc)
+
+-- ANY BUILTIN OUTSIDE THE REGISTRY KEEPS ForeignOk
+pub brun-fo : (w : World) (p : ℕ) (ws : List ℕ) (d d' : Db) → mem p w.regIds ≡ false → BRun p ws d d' → ForeignOk w d d'
+brun-fo w p ws d d' np bdone = foreignOk-refl w d
+brun-fo w p ws d d' np (blam k v e r) = foreignOk-trans w d _ d' (upd-foreignOk w d k _ (setLamU-kept w p _ _ _ v np e)) (brun-fo w p ws _ d' np r)
+brun-fo w p ws d d' np (blen k n e r) = foreignOk-trans w d _ d' (upd-foreignOk w d k _ (setLenU-kept w p _ _ _ n np e)) (brun-fo w p ws _ d' np r)
+brun-fo w p ws d d' np (bown k o e r) = foreignOk-trans w d _ d' (upd-foreignOk w d k _ (setOwnU-kept w p _ _ _ o np e)) (brun-fo w p ws _ d' np r)
+brun-fo w p ws d d' np (bdat {a = a0} k dat e r) =
+  let c = canChange-ok p (mem k ws) (d k) a0 e in
+  foreignOk-trans w d _ d' (upd-foreignOk w d k (record a0 { bytes = dat }) (ownedStep-kept w p (d k) (record a0 { bytes = dat }) np c.0 (ap (λ x. x.owner) c.1))) (brun-fo w p ws _ d' np r)
+
 -- chains of CPIs among programs outside the registry, at most `n` deep: each callee is an sBPF
--- program (any `Run`) or the System program
+-- program (any `Run`), the modeled System program, or any builtin (`BRun`)
 unfoldable pub Chain : World → ℕ → ℕ → Db → Db → Type 0
 Chain w zero c d d' = ⊥
 Chain w (suc n) c d d' = (mem c w.regIds ≡ false) × ((ix : Ix) × (ix.prog ≡ c)
-  × (Run (Chain w n) ix d d' ⊎ ((c ≡ 0) × (svm.Runtime.System.run ix d ≡ ok d'))))
+  × (Run (Chain w n) ix d d' ⊎ (((c ≡ 0) × (svm.Runtime.System.run ix d ≡ ok d')) ⊎ BRun c ix.writable d d')))
 
 -- EVERY CHAIN OF CPIs AMONG PROGRAMS OUTSIDE THE REGISTRY KEEPS svm.Trace.ForeignOk
 pub chain-foreignOk : (w : World) (n c : ℕ) (d d' : Db) → Chain w n c d d' → ForeignOk w d d'
@@ -358,11 +394,17 @@ chain-foreignOk w zero c d d' h = absurd h
 chain-foreignOk w (suc n) c d d' h = go (chain-foreignOk w n) h.1.2
   where
     go : ((c' : ℕ) (e e' : Db) → Chain w n c' e e' → ForeignOk w e e')
-      → (Run (Chain w n) h.1.0 d d' ⊎ ((c ≡ 0) × (svm.Runtime.System.run h.1.0 d ≡ ok d'))) → ForeignOk w d d'
+      → (Run (Chain w n) h.1.0 d d' ⊎ (((c ≡ 0) × (svm.Runtime.System.run h.1.0 d ≡ ok d')) ⊎ BRun c h.1.0.writable d d')) → ForeignOk w d d'
     go ih (inl r) = run-foreignOk w (Chain w n) ih h.1.0 (rw h.1.1 h.0) d d' r
-    go ih (inr q) = system-fo w h.1.0 d d' (rw (← q.0) h.0) q.1
+    go ih (inr (inl q)) = system-fo w h.1.0 d d' (rw (← q.0) h.0) q.1
+    go ih (inr (inr b)) = brun-fo w c h.1.0.writable d d' h.0 b
 
 -- a top-level instruction of a program outside the registry, CPIs included
 pub top-foreignOk : (w : World) (n : ℕ) (ix : Ix) (d d' : Db) → mem ix.prog w.regIds ≡ false
   → Run (Chain w n) ix d d' → ForeignOk w d d'
 top-foreignOk w n ix d d' np r = run-foreignOk w (Chain w n) (chain-foreignOk w n) ix np d d' r
+
+-- a top-level builtin instruction outside the registry
+pub topB-foreignOk : (w : World) (ix : Ix) (d d' : Db) → mem ix.prog w.regIds ≡ false
+  → BRun ix.prog ix.writable d d' → ForeignOk w d d'
+topB-foreignOk w ix d d' np b = brun-fo w ix.prog ix.writable d d' np b

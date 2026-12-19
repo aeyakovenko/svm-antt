@@ -21,9 +21,10 @@
 -- `check_authorized_program` (loaders and precompiles cannot be invoked), account-info lookup
 -- (MissingAccount), the account sync before and after the callee, the UnbalancedInstruction
 -- check at push, the 64-instruction trace limit. Proved here: no privilege escalation
--- (`cpi-writable`, `cpi-signer`), no reentrancy (`cpi-reentry`), the signer rule of
--- `svm.Trace.sigOk` (`cpi-sigOk`), and that a CPI never signs for another program's PDA absent a
--- SHA-256 collision (`signPdas-foreign`).
+-- (`cpi-writable`, `cpi-signer`), no reentrancy (`push-ok`), the signer rule of `svm.Trace.sigOk`
+-- (`cpi-sigOk`, given that the World classifies this CPI's PDAs), and that a CPI never signs for
+-- another program's PDA absent a SHA-256 collision with one of this CPI's seed lists
+-- (`signPdas-foreign`).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌
 from native.Bool use leb, eqb, eqb-eq-true_iff
 from native.List use length
@@ -165,6 +166,11 @@ sKeys-keys (m ∷ ms) k h = go m.signer refl (sKeys-keys ms k)
         go2 false u = rw (u, ih (unfold mem in grind_qf (rw t at h, u))) refl
     go false t ih = let h2 = rw t at h in unfold mem in rw (ih h2) grind_qf
 
+-- `ss` is one of the signer seed lists
+pub data InL : List (List ℕ) → List (List (List ℕ)) → Type 0 where
+  here : {ss : List (List ℕ)} {r : List (List (List ℕ))} → InL ss (ss ∷ r)
+  there : {ss t : List (List ℕ)} {r : List (List (List ℕ))} → InL ss r → InL ss (t ∷ r)
+
 -- a key derived for program `me` from well-formed seeds, off the curve
 abbrev pub PdaOf : Sha → ℕ → ℕ → Type 0
 PdaOf S me k = (ss : List (List ℕ)) × (seedsOk ss ≡ true) × (S.onCurve (pda S ss me) ≡ false) × (k ≡ pda S ss me)
@@ -177,37 +183,50 @@ create-ok S ss p a h = go (seedsOk ss && not (S.onCurve (pda S ss p))) refl
     go true t = let q : pda S ss p ≡ a = cc (rw t at h) in (ss, grind_qf t, grind_qf t, sym q)
     go false t = absurd (let h2 = rw t at h in cc)
 
--- every PDA a CPI signs for is a PDA of the CALLER
+pub create-ok2 : (S : Sha) (ss : List (List ℕ)) (p a : ℕ) → create S ss p ≡ some a
+  → (seedsOk ss ≡ true) × (S.onCurve (pda S ss p) ≡ false) × (a ≡ pda S ss p)
+unfolding create
+create-ok2 S ss p a h = go (seedsOk ss && not (S.onCurve (pda S ss p))) refl
+  where
+    go : (t : Bool) → (seedsOk ss && not (S.onCurve (pda S ss p))) ≡ t → (seedsOk ss ≡ true) × (S.onCurve (pda S ss p) ≡ false) × (a ≡ pda S ss p)
+    go true t = let q : pda S ss p ≡ a = cc (rw t at h) in (grind_qf t, grind_qf t, sym q)
+    go false t = absurd (let h2 = rw t at h in cc)
+
+-- every PDA a CPI signs for is a PDA of the CALLER, derived from one of the signer seed lists
+abbrev pub PdaIn : Sha → ℕ → List (List (List ℕ)) → ℕ → Type 0
+PdaIn S me seeds k = (ss : List (List ℕ)) × InL ss seeds × (seedsOk ss ≡ true) × (S.onCurve (pda S ss me) ≡ false) × (k ≡ pda S ss me)
+
 pub signPdas-ok : (S : Sha) (me : ℕ) (seeds : List (List (List ℕ))) (ps : List ℕ) → signPdas S me seeds ≡ ok ps
-  → (k : ℕ) → mem k ps ≡ true → PdaOf S me k
+  → (k : ℕ) → mem k ps ≡ true → PdaIn S me seeds k
 unfolding signPdas
 signPdas-ok S me [] ps h k m = absurd (let e : [] ≡ ps = cc h in let m2 = rw (← e) at m in unfold mem in cc)
 signPdas-ok S me (ss ∷ r) ps h k m = go (leb (length ss) 16) refl (create S ss me) refl (signPdas-ok S me r)
   where
     go : (t : Bool) → leb (length ss) 16 ≡ t → (c : Option ℕ) → create S ss me ≡ c
-      → ((qs : List ℕ) → signPdas S me r ≡ ok qs → (j : ℕ) → mem j qs ≡ true → PdaOf S me j) → PdaOf S me k
+      → ((qs : List ℕ) → signPdas S me r ≡ ok qs → (j : ℕ) → mem j qs ≡ true → PdaIn S me r j) → PdaIn S me (ss ∷ r) k
     go false t c e ih = absurd (let h2 = rw t at h in cc)
     go true t none e ih = absurd (let h2 = rw (t, e) at h in cc)
     go true t (some a) e ih =
       let s = svm.Account.bind-ok (signPdas S me r) (λ qs. ok (a ∷ qs)) ps (rw (t, e) at h) in
       let q : a ∷ s.0 ≡ ps = cc s.2 in
       let m2 = rw (← q) at m in
-      go2 s.0 (eqb k a) refl (ih s.0 s.1 k) (create-ok S ss me a e) m2
+      go2 s.0 (eqb k a) refl (ih s.0 s.1 k) (create-ok2 S ss me a e) m2
       where
-        go2 : (qs : List ℕ) (u : Bool) → eqb k a ≡ u → (mem k qs ≡ true → PdaOf S me k) → PdaOf S me a → mem k (a ∷ qs) ≡ true → PdaOf S me k
-        go2 qs true u ih2 pa m3 = rw ((eqb-eq-true_iff k a).0 u) pa
-        go2 qs false u ih2 pa m3 = ih2 (unfold mem in grind_qf (m3, u))
+        go2 : (qs : List ℕ) (u : Bool) → eqb k a ≡ u → (mem k qs ≡ true → PdaIn S me r k)
+          → (seedsOk ss ≡ true) × (S.onCurve (pda S ss me) ≡ false) × (a ≡ pda S ss me) → mem k (a ∷ qs) ≡ true → PdaIn S me (ss ∷ r) k
+        go2 qs true u ih2 pa m3 = rw ((eqb-eq-true_iff k a).0 u) (ss, here, pa.0, pa.1, pa.2)
+        go2 qs false u ih2 pa m3 = let d = ih2 (unfold mem in grind_qf (m3, u)) in (d.0, there d.1, d.2, d.3, d.4)
 
--- A CPI NEVER SIGNS FOR ANOTHER PROGRAM'S PDA (any seeds), unless SHA-256 collides between that
--- PDA's preimage and the preimage of one the caller derives
+-- A CPI NEVER SIGNS FOR ANOTHER PROGRAM'S PDA (any seeds `ss`), unless SHA-256 collides between that
+-- PDA's preimage and the preimage of one of the (finitely many) signer seed lists of this CPI
 pub signPdas-foreign : (S : Sha) (me q : ℕ) (seeds : List (List (List ℕ))) (ps : List ℕ) → signPdas S me seeds ≡ ok ps
   → me < 2 ^ 256 → q < 2 ^ 256 → (q ≡ me → ⊥) → (ss : List (List ℕ))
-  → ((ss' : List (List ℕ)) → NoCollision S (pdaBytes ss q) (pdaBytes ss' me)) → mem (pda S ss q) ps ≡ false
+  → ((ss' : List (List ℕ)) → InL ss' seeds → NoCollision S (pdaBytes ss q) (pdaBytes ss' me)) → mem (pda S ss q) ps ≡ false
 signPdas-foreign S me q seeds ps h hm hq ne ss nc = go (mem (pda S ss q) ps) refl
   where
     go : (t : Bool) → mem (pda S ss q) ps ≡ t → mem (pda S ss q) ps ≡ false
     go false t = t
-    go true t = let d = signPdas-ok S me seeds ps h (pda S ss q) t in absurd (ne (pda-prog S ss d.0 q me (nc d.0) hq hm d.3))
+    go true t = let d = signPdas-ok S me seeds ps h (pda S ss q) t in absurd (ne (pda-prog S ss d.0 q me (nc d.0 d.1) hq hm d.4))
 
 -- what a CPI that passed the checks has established
 pub record CpiOk (S : Sha) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ) : Type 0 where
@@ -242,15 +261,18 @@ pub cpi-writable : (S : Sha) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds :
   → CpiOk S caller cid ms seeds pdas → (k : ℕ) → mem k (wKeys ms) ≡ true → mem k caller.writable ≡ true
 cpi-writable S caller cid ms seeds pdas c k m = let p = c.priv k (wKeys-keys ms k m) in unfold privK in grind_qf (p, m)
 
--- (2) a callee signer signed the caller's instruction or is a PDA of the caller
+-- (2) a callee signer signed the caller's instruction or is a PDA the caller derived from one of
+-- this CPI's signer seed lists
 pub cpi-signer : (S : Sha) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
-  → CpiOk S caller cid ms seeds pdas → (k : ℕ) → mem k (sKeys ms) ≡ true → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k
+  → CpiOk S caller cid ms seeds pdas → (k : ℕ) → mem k (sKeys ms) ≡ true
+  → (mem k caller.signers ≡ true) ⊎ ((mem k pdas ≡ true) × PdaIn S caller.prog seeds k)
 cpi-signer S caller cid ms seeds pdas c k m = go (mem k caller.signers) refl
   where
-    go : (t : Bool) → mem k caller.signers ≡ t → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k
+    go : (t : Bool) → mem k caller.signers ≡ t → (mem k caller.signers ≡ true) ⊎ ((mem k pdas ≡ true) × PdaIn S caller.prog seeds k)
     go true t = inl t
     go false t = let p = c.priv k (sKeys-keys ms k m) in
-      inr (signPdas-ok S caller.prog seeds pdas c.signed k (unfold privK in grind_qf (p, m, t)))
+      let mp : mem k pdas ≡ true = unfold privK in grind_qf (p, m, t) in
+      inr (mp, signPdas-ok S caller.prog seeds pdas c.signed k mp)
 
 -- (3) no reentrancy: a program on the stack is invoked again only as the top (self-recursion),
 -- and the stack stays below 5
@@ -266,11 +288,7 @@ push-ok stack cid bal x h = go (mem cid stack && not (eqb cid (top stack))) refl
     go false a false b c' c = absurd (let r = rw (a, b) at h in cc)
     go false a true b true c = absurd (let r = rw (a, b, c) at h in cc)
 
--- ---- the link to svm.Trace: a World whose PDA classification is the one SHA-256 induces
-
-pub record Induced (S : Sha) (w : svm.Trace.World) : Type 0 where
-  pub pdaIs : (ss : List (List ℕ)) (p : ℕ) → seedsOk ss ≡ true → S.onCurve (pda S ss p) ≡ false
-    → (w.isPda (pda S ss p) ≡ true) × (w.pdaOf (pda S ss p) ≡ p)
+-- ---- the link to svm.Trace
 
 pub allK-intro : (ks : List ℕ) (f : ℕ → Bool) → ((k : ℕ) → mem k ks ≡ true → f k ≡ true) → svm.Trace.allK ks f ≡ true
 unfolding svm.Trace.allK
@@ -278,11 +296,17 @@ allK-intro [] f g = refl
 allK-intro (j ∷ js) f g = let a : f j ≡ true = g j (unfold mem in rw (eqb-refl j) refl) in
   rw (a, allK-intro js f (λ k m. g k (unfold mem in grind_qf m))) refl
 
+-- the World classifies the PDAs this CPI signs for as PDAs of the caller (a hypothesis about the
+-- finitely many keys of THIS CPI; a global "every derived key is classified" is contradictory,
+-- since 32-byte program ids make p and p + 2^256 derive the same key)
+abbrev pub Classified : svm.Trace.World → ℕ → List ℕ → Type 0
+Classified w me pdas = (k : ℕ) → mem k pdas ≡ true → (w.isPda k ≡ true) × (w.pdaOf k ≡ me)
+
 -- (4) EVERY CHECKED CPI SATISFIES svm.Trace.sigOk (the signer rule the trace model assumes)
-pub cpi-sigOk : (S : Sha) (w : svm.Trace.World) → Induced S w → (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
-  → CpiOk S caller cid ms seeds pdas → svm.Trace.sigOk w caller.prog caller.signers (sKeys ms) ≡ true
-cpi-sigOk S w I caller cid ms seeds pdas c = unfold svm.Trace.sigOk in allK-intro (sKeys ms) _ (λ k m. go k (cpi-signer S caller cid ms seeds pdas c k m))
+pub cpi-sigOk : (S : Sha) (w : svm.Trace.World) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
+  → CpiOk S caller cid ms seeds pdas → Classified w caller.prog pdas → svm.Trace.sigOk w caller.prog caller.signers (sKeys ms) ≡ true
+cpi-sigOk S w caller cid ms seeds pdas c cl = unfold svm.Trace.sigOk in allK-intro (sKeys ms) _ (λ k m. go k (cpi-signer S caller cid ms seeds pdas c k m))
   where
-    go : (k : ℕ) → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k → (mem k caller.signers || (w.isPda k && eqb (w.pdaOf k) caller.prog)) ≡ true
+    go : (k : ℕ) → (mem k caller.signers ≡ true) ⊎ ((mem k pdas ≡ true) × PdaIn S caller.prog seeds k) → (mem k caller.signers || (w.isPda k && eqb (w.pdaOf k) caller.prog)) ≡ true
     go k (inl s) = rw s refl
-    go k (inr d) = let i = I.pdaIs d.0 caller.prog d.1 d.2 in rw d.3 (rw (i.0, i.1, eqb-refl caller.prog) grind_qf)
+    go k (inr d) = let i = cl k d.0 in rw (i.0, i.1, eqb-refl caller.prog) grind_qf
