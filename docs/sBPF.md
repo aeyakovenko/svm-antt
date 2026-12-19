@@ -342,8 +342,11 @@ CU: InitPool 6.3K vs 4.5K, Deposit 6.9K vs 4.6K, Withdraw 6.2K vs 4.7K.
 | ops 3-5, plain compile | `src/sBPF/Ins.antt insElf` | a810c94 | 30,776 B | ee2760f9802523b1fef35b2af94f0c9affd9872357c2fad3509dd2780a38ef06 |
 | ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | a810c94 | 15,240 B | 029ec07d8e0614cd42060c7f596e14f31b733945e4ed2859d0559f18a223929f |
 | ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | a810c94 | 173,712 B | dd98e98c1d9a0c6e92f962997b11b44769b1ec49a635f5fbb797408075b6d375 |
+| ops 3-5, plain compile | `src/sBPF/Ins.antt insElf` | 5326285 | 30,840 B | a3729b861dfbc36d3f1d4a2e6b8e42cd40635c623b8eb90a03bf6de27043d5f5 |
+| ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | 5326285 | 14,840 B | 306653db995a5d05c75865407d561e6a9cd5bfcf55fa40ef24c1e3e0f51b7669 |
+| ops 0-5 (CorrectI.insFull-runCode; conditional on CallOkI) | `src/sBPF/InsFull.antt insFullElf` | 5326285 | 174,032 B | 66da09d2d5e6215ff87d0c80172961983753c329139ef22ea40151ab72dc1cf9 |
 
-All the ops 3-5 builds give the same results on the 104 cases. The ops 0-5 builds give the same results on the 73 CPI cases.
+All the ops 3-5 builds give the same results on the 104 cases (102/104 vs r16, 103/104 vs upstream ea503af, the same two lean-side differences). The ops 0-5 builds give the same results on the 73 CPI cases, against both Core builds. Re-run at 5326285.
 
 ## On the runtime's host (svm.sBPF.Lift, RtLift, InsRt)
 
