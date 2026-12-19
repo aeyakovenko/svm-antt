@@ -1,0 +1,238 @@
+-- percolator-antt's InsuranceModule (percolator-lean `Percolator/InsuranceModule.lean` @ dae6a4c), the
+-- CPI-free ops as Prog values: Op 3 CloseReceipt, Op 4 RequestWithdraw, Op 5 CancelWithdraw. ABI-
+-- identical: account order, instruction data, byte offsets, error codes and the order of the checks
+-- (the first failing check's code) are those of the Lean source and of `perc.Ins.Module`.
+-- Ops 0-2 (InitPool, Deposit, Withdraw) need CPI and fail here with invalidInstruction.
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from svm.sBPF.Prog use Prog, Val, KRef, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Compile use compile
+from svm.sBPF.Elf use elf
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.CorrectP use wfP
+
+-- ---- error codes (ProgramError builtins are n << 32)
+abbrev pub E_IXDATA : ℕ
+E_IXDATA = 12884901888
+abbrev pub E_ACCDATA : ℕ
+E_ACCDATA = 17179869184
+abbrev pub E_SIG : ℕ
+E_SIG = 34359738368
+abbrev pub E_KEYS : ℕ
+E_KEYS = 47244640256
+abbrev pub E_OWNER : ℕ
+E_OWNER = 77309411328
+abbrev pub E_OVERFLOW : ℕ
+E_OVERFLOW = 103079215104
+abbrev pub E_MAGIC : ℕ
+E_MAGIC = 100
+abbrev pub E_PARAMS : ℕ
+E_PARAMS = 103
+abbrev pub E_FUNDS : ℕ
+E_FUNDS = 108
+abbrev pub E_ALIAS : ℕ
+E_ALIAS = 109
+abbrev pub E_OWNERMM : ℕ
+E_OWNERMM = 111
+abbrev pub E_NONZERO : ℕ
+E_NONZERO = 119
+abbrev pub E_INSTR : ℕ
+E_INSTR = 123
+abbrev pub E_MKTMM : ℕ
+E_MKTMM = 502
+abbrev pub E_POOLMM : ℕ
+E_POOLMM = 504
+abbrev pub E_SHARES : ℕ
+E_SHARES = 509
+abbrev pub E_PENDING : ℕ
+E_PENDING = 514
+
+-- ---- layout
+abbrev pub MAGIC_INS_POOL : ℕ
+MAGIC_INS_POOL = 1347636809
+abbrev pub MAGIC_INS_RECPT : ℕ
+MAGIC_INS_RECPT = 1381191241
+abbrev pub MAGIC_CLOSED : ℕ
+MAGIC_CLOSED = 1145128260
+abbrev pub MAGIC_MARKET : ℕ
+MAGIC_MARKET = 1347701581
+
+-- ---- value helpers (0 / 1 logic)
+abbrev pub vnot : Val → Val
+vnot a = bin ceq a (lit 0)
+abbrev pub vand : Val → Val → Val
+vand a b = bin oand a b
+abbrev pub vor : Val → Val → Val
+vor a b = bin oor a b
+abbrev pub vle : Val → Val → Val
+vle a b = bin cle a b
+abbrev pub veq : Val → Val → Val
+veq a b = bin ceq a b
+abbrev pub vne : Val → Val → Val
+vne a b = bin cne a b
+abbrev pub vlt : Val → Val → Val
+vlt a b = bin clt a b
+
+-- `a + b` does not overflow 64 bits (a, b < 2^64): the wrapping sum is at least a
+abbrev pub noCarry : Val → Val → Val
+noCarry a b = vle a (bin oadd a b)
+
+-- ---- locals
+abbrev pub L_OP : ℕ
+L_OP = 0
+abbrev pub L_K : ℕ
+L_K = 1
+abbrev pub L_SLOT : ℕ
+L_SLOT = 2
+abbrev pub L_TS : ℕ
+L_TS = 3
+abbrev pub L_REQ : ℕ
+L_REQ = 4
+abbrev pub L_DELAY : ℕ
+L_DELAY = 5
+abbrev pub L_S : ℕ
+L_S = 6
+abbrev pub L_NAV : ℕ
+L_NAV = 7
+abbrev pub L_A : ℕ
+L_A = 8
+abbrev pub L_B : ℕ
+L_B = 9
+abbrev pub L_Q : ℕ
+L_Q = 10
+abbrev pub L_I : ℕ
+L_I = 11
+
+-- ---- 128-bit mulDiv: local dst := floor(a * b / d); fails with `e` when d = 0 or the quotient
+-- does not fit 64 bits (lean-svm `mulDiv64`). Long multiplication over 32-bit limbs into (hi, lo),
+-- then (hi < d) a 64-step restoring division of hi:lo by d. Locals 20..39.
+abbrev pub M32 : Val
+M32 = lit 4294967295
+
+unfoldable pub mulDivP : Val → Val → Val → ℕ → ℕ → Prog
+mulDivP a b d dst e = seqs
+  [ set 37 a, set 38 b, set 39 d
+  , req (vne (loc 39) (lit 0)) e
+  , set 20 (bin oand (loc 37) M32), set 21 (bin oshr (loc 37) (lit 32))
+  , set 22 (bin oand (loc 38) M32), set 23 (bin oshr (loc 38) (lit 32))
+  , set 24 (bin omul (loc 20) (loc 22)), set 25 (bin omul (loc 20) (loc 23))
+  , set 26 (bin omul (loc 21) (loc 22)), set 27 (bin omul (loc 21) (loc 23))
+  , set 28 (bin oadd (bin oadd (bin oshr (loc 24) (lit 32)) (bin oand (loc 25) M32)) (bin oand (loc 26) M32))
+  , set 29 (bin oor (bin oand (loc 24) M32) (bin oshl (loc 28) (lit 32)))
+  , set 30 (bin oadd (bin oadd (loc 27) (bin oshr (loc 25) (lit 32))) (bin oadd (bin oshr (loc 26) (lit 32)) (bin oshr (loc 28) (lit 32))))
+  , req (vlt (loc 30) (loc 39)) e
+  , set 31 (loc 30), set 32 (lit 0)
+  , loop 64 33 (seqs
+      [ set 36 (bin oand (bin oshr (loc 29) (bin osub (lit 63) (loc 33))) (lit 1))
+      , set 34 (bin oshr (loc 31) (lit 63))
+      , set 31 (bin oadd (bin oshl (loc 31) (lit 1)) (loc 36))
+      , set 32 (bin oshl (loc 32) (lit 1))
+      , ite (vor (vne (loc 34) (lit 0)) (vle (loc 39) (loc 31)))
+          (seqs [ set 31 (bin osub (loc 31) (loc 39)), set 32 (bin oor (loc 32) (lit 1)) ]) skip ])
+  , set dst (loc 32) ]
+
+-- ---- Op 3 CloseReceipt. Accounts: 0 receipt (W), 1 owner (W, S). Data [3].
+unfoldable pub closeP : Prog
+closeP = seqs
+  [ req (vle (lit 2) nacc) E_KEYS
+  , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
+  , req (writable 0) E_ACCDATA
+  , req (writable 1) E_ACCDATA
+  , req (signer 1) E_SIG
+  , req (keq (kOwner 0) kProg) E_OWNER
+  , req (veq (dlen 0) (lit 136)) E_ACCDATA
+  , req (veq (dat 0 4 (lit 0)) (lit MAGIC_INS_RECPT)) E_MAGIC
+  , req (keq (kFld 0 48) (kKey 1)) E_OWNERMM
+  , req (veq (dat 0 8 (lit 8)) (lit 0)) E_SHARES
+  , req (noCarry (lam 1) (lam 0)) E_OVERFLOW
+  , loop 17 L_I (wfld 0 8 (bin omul (loc L_I) (lit 8)) (lit 0))
+  , wfld 0 4 (lit 0) (lit MAGIC_CLOSED)
+  , set L_A (bin oadd (lam 1) (lam 0))
+  , wlam 1 (loc L_A)
+  , wlam 0 (lit 0) ]
+
+-- ---- Op 5 CancelWithdraw. Accounts: 0 receipt (W), 1 owner (S). Data [5].
+unfoldable pub cancelP : Prog
+cancelP = seqs
+  [ req (vle (lit 2) nacc) E_KEYS
+  , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
+  , req (writable 0) E_ACCDATA
+  , req (signer 1) E_SIG
+  , req (keq (kOwner 0) kProg) E_OWNER
+  , req (veq (dlen 0) (lit 136)) E_ACCDATA
+  , req (veq (dat 0 4 (lit 0)) (lit MAGIC_INS_RECPT)) E_MAGIC
+  , req (keq (kFld 0 48) (kKey 1)) E_OWNERMM
+  , clock L_SLOT L_TS
+  , wfld 0 8 (lit 88) (lit 0)
+  , wfld 0 8 (lit 112) (lit 0)
+  , wfld 0 8 (lit 96) (lit 0)
+  , wfld 0 8 (lit 120) (lit 0)
+  , wfld 0 8 (lit 104) (loc L_SLOT) ]
+
+-- ---- Op 4 RequestWithdraw. Accounts: 0 pool, 1 receipt (W), 2 owner (S), 3 mkt. Data [4, shares u64].
+-- The pool kind (byte 5 of account 0, if present) is peeked first, as `peekPoolKind`.
+unfoldable pub requestP : Prog
+requestP = seqs
+  [ ite (vle (lit 1) nacc) (ite (vlt (lit 5) (dlen 0)) (set L_K (dat 0 1 (lit 5))) skip) skip
+  , req (vle (lit 4) nacc) E_KEYS
+  , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
+  , req (vnot (vor (keq (kKey 2) (kKey 0)) (keq (kKey 2) (kKey 1)))) E_ALIAS
+  , req (vnot (vor (keq (kKey 3) (kKey 0)) (vor (keq (kKey 3) (kKey 1)) (keq (kKey 3) (kKey 2))))) E_ALIAS
+  , req (vle (lit 9) ixlen) E_IXDATA
+  , req (writable 1) E_ACCDATA
+  , req (signer 2) E_SIG
+  -- checkInsPool
+  , req (keq (kOwner 0) kProg) E_OWNER
+  , req (vle (lit 168) (dlen 0)) E_ACCDATA
+  , req (veq (dat 0 4 (lit 0)) (lit MAGIC_INS_POOL)) E_MAGIC
+  -- the receipt
+  , req (keq (kOwner 1) kProg) E_OWNER
+  , req (veq (dlen 1) (lit 136)) E_ACCDATA
+  , req (veq (dat 1 4 (lit 0)) (lit MAGIC_INS_RECPT)) E_MAGIC
+  , req (keq (kFld 1 16) (kKey 0)) E_POOLMM
+  , req (keq (kFld 1 48) (kKey 2)) E_OWNERMM
+  , set L_REQ (ixd 8 (lit 1))
+  , req (vne (loc L_REQ) (lit 0)) E_PARAMS
+  , set L_DELAY (dat 0 8 (lit 152))
+  , req (vne (loc L_DELAY) (lit 0)) E_PARAMS
+  , req (keq (kKey 3) (kFld 0 88)) E_MKTMM
+  , set L_S (dat 0 8 (lit 16))
+  , req (vne (loc L_S) (lit 0)) E_NONZERO
+  , req (vle (loc L_REQ) (dat 1 8 (lit 8))) E_FUNDS
+  , req (veq (dat 1 8 (lit 88)) (lit 0)) E_PENDING
+  -- NAV at request: 0 unless mkt is a live Core market of the pool's bound instance
+  , ite (vand (keq (kOwner 3) (kFld 0 24)) (vle (lit 464) (dlen 3)))
+      (ite (vand (veq (dat 3 4 (lit 0)) (lit MAGIC_MARKET)) (veq (dat 3 8 (lit 8)) (dat 0 8 (lit 160))))
+        (ite (veq (loc L_K) (lit 0))
+          (seqs [ set L_A (dat 3 8 (lit 184)), set L_B (dat 3 8 (lit 360))
+                , req (noCarry (loc L_A) (loc L_B)) E_OVERFLOW
+                , set L_NAV (bin oadd (loc L_A) (loc L_B)) ])
+          (set L_NAV (dat 3 8 (lit 400))))
+        skip)
+      skip
+  , mulDivP (loc L_REQ) (loc L_NAV) (loc L_S) L_Q E_OVERFLOW
+  , clock L_SLOT L_TS
+  , req (noCarry (loc L_SLOT) (loc L_DELAY)) E_OVERFLOW
+  , wfld 1 8 (lit 88) (loc L_REQ)
+  , wfld 1 8 (lit 112) (loc L_SLOT)
+  , wfld 1 8 (lit 96) (bin oadd (loc L_SLOT) (loc L_DELAY))
+  , wfld 1 8 (lit 120) (loc L_Q) ]
+
+-- ---- the entrypoint
+unfoldable pub insProg : Prog
+insProg = seqs
+  [ req (vle (lit 1) ixlen) E_IXDATA
+  , set L_OP (ixd 1 (lit 0))
+  , ite (veq (loc L_OP) (lit 3)) closeP
+      (ite (veq (loc L_OP) (lit 4)) requestP
+        (ite (veq (loc L_OP) (lit 5)) cancelP (fail E_INSTR))) ]
+
+pub insProg-wf : wfP insProg ≡ true
+unfolding insProg closeP cancelP requestP mulDivP seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
+insProg-wf = refl
+
+pub insElf : List ℕ
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP seqs
+insElf = elf (compile insProg)

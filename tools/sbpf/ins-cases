@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""ins-cases OUT.json: InsuranceModule ops 3/4/5 cases for the sbpf harness. Instructions come from
+percolator-cli's own builders (tools/sbpf/ins-cli.mts; env PERCOLATOR_CLI, TSX); cases the CLI refuses
+to build by design (aliased accounts, zero shares, short data, missing accounts) are hand-built and
+marked so. Keys: harness accounts are seeded by name (sha256(name) -> ed25519), computed here with nacl."""
+import hashlib, json, os, subprocess, sys
+from nacl.signing import SigningKey
+
+def kp(name): return SigningKey(hashlib.sha256(name.encode()).digest()).verify_key.encode().hex()
+PROG = kp("program")
+u8 = lambda v: bytes([v]); u32 = lambda v: v.to_bytes(4, "little"); u64 = lambda v: v.to_bytes(8, "little")
+K = lambda h: bytes.fromhex(h)
+MAGIC_POOL, MAGIC_REC, MAGIC_MKT = 0x50534E49, 0x52534E49, 0x50544B4D
+SLOT = 1000
+
+def pool(kind=0, cooldown=0, delay=100, total=10**6, perc=None, market=None, market_id=7, size=168, magic=MAGIC_POOL):
+    d = bytearray(max(size, 168))
+    d[0:4] = u32(magic); d[4] = 254; d[5] = kind; d[8:16] = u64(cooldown); d[16:24] = u64(total)
+    d[24:56] = K(perc or kp("perc")); d[56:88] = K(kp("dex")); d[88:120] = K(market or kp("mkt"))
+    d[120:152] = K(kp("mint")); d[152:160] = u64(delay); d[160:168] = u64(market_id)
+    return bytes(d[:size])
+
+def receipt(pool_key, owner=None, shares=5000, pending=0, size=136, magic=MAGIC_REC):
+    d = bytearray(max(size, 136))
+    d[0:4] = u32(magic); d[4:8] = u32(3); d[8:16] = u64(shares); d[16:48] = K(pool_key)
+    d[48:80] = K(owner or kp("owner")); d[80:88] = u64(500); d[88:96] = u64(pending)
+    d[96:104] = u64(900 if pending else 0); d[104:112] = u64(400); d[112:120] = u64(800 if pending else 0)
+    d[120:128] = u64(77 if pending else 0); d[128:136] = u64(4000)
+    return bytes(d[:size])
+
+def market(ins=2 * 10**6, fronted=5 * 10**5, buf=3 * 10**6, market_id=7, magic=MAGIC_MKT, size=464):
+    d = bytearray(size)
+    if size >= 4: d[0:4] = u32(magic)
+    if size >= 16: d[8:16] = u64(market_id)
+    if size >= 192: d[184:192] = u64(ins)
+    if size >= 368: d[360:368] = u64(fronted)
+    if size >= 408: d[400:408] = u64(buf)
+    return bytes(d)
+
+def cli(reqs):
+    tsx = os.environ.get("TSX") or os.path.join(os.environ["PERCOLATOR_CLI"], "node_modules/.bin/tsx")
+    here = os.path.dirname(os.path.abspath(__file__))
+    r = subprocess.run([tsx, os.path.join(here, "ins-cli.mts")], input=json.dumps(reqs), capture_output=True, text=True, check=True)
+    return json.loads(r.stdout)
+
+CASES = []
+def add(name, ix, accounts, hand=False):
+    """ix: {data, keys}; accounts: name -> dict(key?, owner, lamports, data). Metas follow ix.keys."""
+    by_key = {}
+    for n, a in accounts.items():
+        by_key.setdefault(a.get("key") or kp(n), n)
+    accs, metas, seen = [], [], set()
+    for k in ix["keys"]:
+        n = by_key[k["key"]]
+        metas.append(n)
+        if n in seen:
+            continue
+        seen.add(n)
+        a = dict(accounts[n]); a["name"] = n
+        if "key" in a: a["key"] = "hex:" + a["key"]
+        a["signer"] = any(x["signer"] for x in ix["keys"] if x["key"] == k["key"])
+        a["writable"] = any(x["writable"] for x in ix["keys"] if x["key"] == k["key"])
+        a["data"] = a.get("data", b"").hex()
+        accs.append(a)
+    CASES.append({"name": name + (" [hand]" if hand else ""), "data": ix["data"], "accounts": accs, "metas": metas, "clock": {"slot": SLOT, "unix_timestamp": 1700000000}})
+
+def std_accounts(pool_key, pool_data, rec_data, mkt_data=None, mkt_owner="perc", own_lam=10**9, rec_lam=2_000_000, rec_owner="$prog", pool_owner="$prog"):
+    a = {"pool": {"key": pool_key, "owner": pool_owner, "lamports": 3_000_000, "data": pool_data},
+         "receipt": {"owner": rec_owner, "lamports": rec_lam, "data": rec_data},
+         "owner": {"owner": "system", "lamports": own_lam},
+         "mkt": {"owner": mkt_owner, "lamports": 5_000_000, "data": mkt_data if mkt_data is not None else market()},
+         "perc": {"owner": "system", "lamports": 1_000_000}}
+    return a
+
+def hand(data, keys):  # keys: list of (name_or_hex, signer, writable)
+    return {"data": data.hex(), "keys": [{"key": (k if len(k) == 64 else kp(k)), "signer": s, "writable": w} for k, s, w in keys]}
+
+def build():
+    R, O, M = kp("receipt"), kp("owner"), kp("mkt")
+    base = dict(prog=PROG, receipt=R, owner=O)
+    # ---- the CLI's instructions
+    reqs = {
+        "close": dict(base, op="close"), "cancel": dict(base, op="cancel"),
+        "req5": dict(base, op="request", market=M, cooldown=0, delay=100, kind=0, shares=5),
+        "req3000": dict(base, op="request", market=M, cooldown=0, delay=100, kind=0, shares=3000),
+        "reqbuf": dict(base, op="request", market=M, cooldown=0, delay=100, kind=1, shares=3000),
+        "reqbig": dict(base, op="request", market=M, cooldown=0, delay=100, kind=0, shares=str(2**63 + 12345)),
+        "reqmax": dict(base, op="request", market=M, cooldown=0, delay=100, kind=0, shares=str(2**64 - 1)),
+        "reqcd": dict(base, op="request", market=M, cooldown=50, delay=100, kind=0, shares=3000),
+        "reqhuge": dict(base, op="request", market=M, cooldown=0, delay=str(2**64 - 1), kind=0, shares=3000),
+        "req5000": dict(base, op="request", market=M, cooldown=0, delay=100, kind=0, shares=5000),
+        "req5001": dict(base, op="request", market=M, cooldown=0, delay=100, kind=0, shares=5001),
+    }
+    ixs = dict(zip(reqs, cli(list(reqs.values()))))
+    for k, v in ixs.items():
+        if "error" in v: sys.exit(f"cli refused {k}: {v['error']}")
+    P = ixs["req5"]["keys"][0]["key"]          # the pool PDA (kind 0, cooldown 0, delay 100)
+    PB = ixs["reqbuf"]["keys"][0]["key"]       # the buffer pool PDA
+    PC = ixs["reqcd"]["keys"][0]["key"]
+    PH = ixs["reqhuge"]["keys"][0]["key"]
+    rec_pending = receipt(P, pending=3000)
+
+    # ---- Op 3 CloseReceipt
+    empty = receipt(P, shares=0)
+    add("close-ok", ixs["close"], std_accounts(P, pool(), empty))
+    add("close-e-shares", ixs["close"], std_accounts(P, pool(), receipt(P)))
+    add("close-e-magic", ixs["close"], std_accounts(P, pool(), receipt(P, shares=0, magic=1)))
+    add("close-e-size", ixs["close"], std_accounts(P, pool(), receipt(P, shares=0, size=144)))
+    add("close-e-owner-mm", ixs["close"], std_accounts(P, pool(), receipt(P, shares=0, owner=kp("other"))))
+    add("close-e-foreign", ixs["close"], std_accounts(P, pool(), empty, rec_owner="perc"))
+    add("close-e-overflow", ixs["close"], std_accounts(P, pool(), empty, own_lam=2**64 - 1_000_000))
+    add("close-e-not-signer", hand(b"\x03", [("receipt", False, True), ("owner", False, True)]), std_accounts(P, pool(), empty), True)
+    add("close-e-owner-ro", hand(b"\x03", [("receipt", False, True), ("owner", True, False)]), std_accounts(P, pool(), empty), True)
+    add("close-e-receipt-ro", hand(b"\x03", [("receipt", False, False), ("owner", True, True)]), std_accounts(P, pool(), empty), True)
+    add("close-e-alias", hand(b"\x03", [("owner", True, True), ("owner", True, True)]), std_accounts(P, pool(), empty), True)
+    add("close-e-1acc", hand(b"\x03", [("receipt", False, True)]), std_accounts(P, pool(), empty), True)
+
+    # ---- Op 5 CancelWithdraw
+    add("cancel-ok", ixs["cancel"], std_accounts(P, pool(), rec_pending))
+    add("cancel-ok-nothing-pending", ixs["cancel"], std_accounts(P, pool(), receipt(P)))
+    add("cancel-e-magic", ixs["cancel"], std_accounts(P, pool(), receipt(P, pending=3000, magic=0)))
+    add("cancel-e-size", ixs["cancel"], std_accounts(P, pool(), receipt(P, pending=3000, size=135)))
+    add("cancel-e-owner-mm", ixs["cancel"], std_accounts(P, pool(), receipt(P, pending=3000, owner=kp("other"))))
+    add("cancel-e-foreign", ixs["cancel"], std_accounts(P, pool(), rec_pending, rec_owner="system"))
+    add("cancel-e-not-signer", hand(b"\x05", [("receipt", False, True), ("owner", False, False)]), std_accounts(P, pool(), rec_pending), True)
+    add("cancel-e-ro", hand(b"\x05", [("receipt", False, False), ("owner", True, False)]), std_accounts(P, pool(), rec_pending), True)
+    add("cancel-e-alias", hand(b"\x05", [("owner", True, True), ("owner", True, True)]), std_accounts(P, pool(), rec_pending), True)
+    add("cancel-e-1acc", hand(b"\x05", [("receipt", False, True)]), std_accounts(P, pool(), rec_pending), True)
+
+    # ---- Op 4 RequestWithdraw
+    rq = ixs["req3000"]
+    add("req-ok", rq, std_accounts(P, pool(), receipt(P)))
+    add("req-ok-small", ixs["req5"], std_accounts(P, pool(), receipt(P)))
+    add("req-ok-all", ixs["req5000"], std_accounts(P, pool(), receipt(P)))
+    add("req-ok-buffer", ixs["reqbuf"], std_accounts(PB, pool(kind=1), receipt(PB)))
+    add("req-ok-dead-mkt-owner", rq, std_accounts(P, pool(), receipt(P), mkt_owner="system"))
+    add("req-ok-dead-mkt-closed", rq, std_accounts(P, pool(), receipt(P), mkt_data=b""))
+    add("req-ok-dead-mkt-short", rq, std_accounts(P, pool(), receipt(P), mkt_data=market(size=463)))
+    add("req-ok-mkt-magic", rq, std_accounts(P, pool(), receipt(P), mkt_data=market(magic=5)))
+    add("req-ok-mkt-reborn", rq, std_accounts(P, pool(), receipt(P), mkt_data=market(market_id=8)))
+    add("req-ok-128bit", ixs["reqbig"], std_accounts(P, pool(total=2**64 - 5), receipt(P, shares=2**64 - 7), mkt_data=market(ins=2**63, fronted=2**62 + 99)))
+    add("req-ok-128bit-b", ixs["reqmax"], std_accounts(P, pool(total=2**64 - 1), receipt(P, shares=2**64 - 1), mkt_data=market(ins=2**64 - 3, fronted=2)))
+    add("req-e-muldiv", ixs["reqbig"], std_accounts(P, pool(total=3), receipt(P, shares=2**64 - 7), mkt_data=market(ins=2**40, fronted=0)))
+    add("req-e-nav-overflow", rq, std_accounts(P, pool(), receipt(P), mkt_data=market(ins=2**64 - 10, fronted=10)))
+    add("req-ok-nav-edge", rq, std_accounts(P, pool(), receipt(P), mkt_data=market(ins=2**64 - 11, fronted=10)))
+    add("req-e-slot-overflow", ixs["reqhuge"], std_accounts(PH, pool(delay=2**64 - 1), receipt(PH)))
+    add("req-ok-cooldown-pool", ixs["reqcd"], std_accounts(PC, pool(cooldown=50), receipt(PC)))
+    add("req-e-funds", ixs["req5001"], std_accounts(P, pool(), receipt(P)))
+    add("req-e-pending", rq, std_accounts(P, pool(), rec_pending))
+    add("req-e-total-zero", rq, std_accounts(P, pool(total=0), receipt(P)))
+    add("req-e-no-delay", rq, std_accounts(P, pool(delay=0), receipt(P)))
+    add("req-e-mkt-mm", rq, std_accounts(P, pool(market=kp("other")), receipt(P)))
+    add("req-e-pool-magic", rq, std_accounts(P, pool(magic=9), receipt(P)))
+    add("req-e-pool-size", rq, std_accounts(P, pool(size=167), receipt(P)))
+    add("req-e-pool-tiny", rq, std_accounts(P, pool(size=4), receipt(P)))
+    add("req-e-pool-foreign", rq, std_accounts(P, pool(), receipt(P), pool_owner="system"))
+    add("req-e-rec-foreign", rq, std_accounts(P, pool(), receipt(P), rec_owner="system"))
+    add("req-e-rec-size", rq, std_accounts(P, pool(), receipt(P, size=137)))
+    add("req-e-rec-magic", rq, std_accounts(P, pool(), receipt(P, magic=MAGIC_POOL)))
+    add("req-e-rec-pool-mm", rq, std_accounts(P, pool(), receipt(PB)))
+    add("req-e-rec-owner-mm", rq, std_accounts(P, pool(), receipt(P, owner=kp("other"))))
+    pk_ = lambda n: P if n == "pool" else n
+    hk = lambda ks: [(pk_(n), s, w) for n, s, w in ks]
+    std4 = [("pool", False, False), ("receipt", False, True), ("owner", True, False), ("mkt", False, False)]
+    add("req-e-zero-shares", hand(b"\x04" + u64(0), hk(std4)), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-short-data", hand(b"\x04" + u64(3000)[:7], hk(std4)), std_accounts(P, pool(), receipt(P)), True)
+    add("req-ok-long-data", hand(b"\x04" + u64(3000) + b"\x99", hk(std4)), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-not-signer", hand(b"\x04" + u64(3000), hk([std4[0], std4[1], ("owner", False, False), std4[3]])), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-rec-ro", hand(b"\x04" + u64(3000), hk([std4[0], ("receipt", False, False), std4[2], std4[3]])), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-3acc", hand(b"\x04" + u64(3000), hk(std4[:3])), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-alias-01", hand(b"\x04" + u64(3000), hk([std4[0], ("pool", False, True), std4[2], std4[3]])), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-alias-32", hand(b"\x04" + u64(3000), hk([std4[0], std4[1], std4[2], ("owner", True, False)])), std_accounts(P, pool(), receipt(P)), True)
+    add("req-e-alias-21", hand(b"\x04" + u64(3000), hk([std4[0], std4[1], ("receipt", False, True), std4[3]])), std_accounts(P, pool(), receipt(P)), True)
+    # ---- dispatch
+    add("e-empty-data", hand(b"", [("receipt", False, True), ("owner", True, False)]), std_accounts(P, pool(), rec_pending), True)
+    add("e-bad-op", hand(b"\x06", [("receipt", False, True), ("owner", True, False)]), std_accounts(P, pool(), rec_pending), True)
+
+build()
+json.dump({"features": os.environ.get("FEATURES", "simd0460"), "cases": CASES}, open(sys.argv[1], "w"), indent=1)
+print(len(CASES), "cases")
