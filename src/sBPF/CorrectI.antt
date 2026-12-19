@@ -1,0 +1,116 @@
+-- COMPILE-OK FOR PROGRAMS WITH CPIs, on antt-rt's host: the invoke-free parts by svm.sBPF.Lift from
+-- compile-ok's cp-ok, each invoke by svm.sBPF.CpiEnc (the code before the syscall) and
+-- svm.sBPF.CpiRun (the syscall), composed over seq / ite. No lamport write (wlam) runs between the
+-- last CPI (or the start) and a CPI: the host's account table (lamports as last synced) must agree
+-- with the program's.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, key, nAccs, Res, ok, err, bind
+from svm.sBPF.Prog use Prog, PS, Env, exec, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
+from svm.sBPF.CpiDec use bind-inv, ok-inj, err-ok
+
+-- ---- what invoke-free code without lamport writes does to the accounts: data bytes of the
+-- instruction's accounts, nothing else
+unfoldable pub pureP : Prog → Bool
+pureP (seq p q) = pureP p && pureP q
+pureP (ite v p q) = pureP p && pureP q
+pureP (loop n k b) = pureP b
+pureP (wlam i v) = false
+pureP (invoke pid ms ds sd) = false
+pureP p = true
+
+abbrev pub BO : Ix → Db → Db → Type 0
+BO ix db db' = ((k : ℕ) → record (db' k) { bytes = (db k).bytes } ≡ db k) × ((k : ℕ) → svm.Account.mem k ix.accs ≡ false → db' k ≡ db k)
+
+pub bo-refl : (ix : Ix) (db : Db) → BO ix db db
+bo-refl ix db = ((λ k. refl), (λ k e. refl))
+
+pub bo-trans : (ix : Ix) (a b c : Db) → BO ix a b → BO ix b c → BO ix a c
+bo-trans ix a b c h1 h2 =
+  ((λ k. ap (λ x. record x { bytes = (a k).bytes }) (h2.0 k) ∙ h1.0 k), (λ k e. h2.1 k e ∙ h1.1 k e))
+
+pub bo-put : (ix : Ix) (db : Db) (i w o v : ℕ) → i < nAccs ix → BO ix db (svm.Account.put w db (key ix i) o v)
+unfolding svm.Account.put svm.Account.setData svm.Account.upd
+bo-put ix db i w o v hi =
+  let mk : svm.Account.mem (key ix i) ix.accs ≡ true = unfold key in svm.Serial.mem-get ix.accs i hi in
+  ((λ k. svm.sBPF.Tail.by-cases (eqb k (key ix i)) (λ e. rw (e, (native.Bool.eqb-eq-true_iff k (key ix i)).0 e) refl) (λ e. rw e refl)),
+   (λ k e. svm.sBPF.Tail.by-cases (eqb k (key ix i))
+     (λ q. let mk' : svm.Account.mem k ix.accs ≡ true = std.Path.subst (λ x. svm.Account.mem x ix.accs ≡ true) (sym ((native.Bool.eqb-eq-true_iff k (key ix i)).0 q)) mk in
+       absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) (sym e ∙ mk') svm.sBPF.Isa.u0))
+     (λ q. rw q refl)))
+
+pub withDb-inv : (l : svm.sBPF.Prog.Loc) (rd : Res Db) (r : PS) → svm.sBPF.Prog.withDb l rd ≡ ok r → (d : Db) × (rd ≡ ok d) × (r.0 ≡ d)
+unfolding svm.sBPF.Prog.withDb
+withDb-inv l (ok d) r e = (d, refl, ap (λ z. z.0) (sym (ok-inj _ _ e)))
+withDb-inv l (err c) r e = absurd (err-ok c r e)
+
+pub cond-ok : {A : Type 0} (t : Bool) (x : Res A) (c : ℕ) (b : A) → cond t x (err c) ≡ ok b → x ≡ ok b
+cond-ok t x c b e = (svm.sBPF.CpiDec.cond-inv t x c b e).1
+
+pub wdata-inv : (e : Env) (db : Db) (i w off v : ℕ) (d : Db) → svm.sBPF.Prog.wdata e db i w off v ≡ ok d
+  → (i < nAccs e.ix) × (d ≡ svm.Account.put w db (key e.ix i) off v)
+unfolding svm.sBPF.Prog.wdata
+wdata-inv e db i w off v d h =
+  let r1 = bind-inv _ _ d h in
+  let hi = svm.sBPF.CpiEnc.acc-lt e.ix i r1.0 r1.1 in
+  let ek : r1.0 ≡ key e.ix i = ok-inj _ _ (sym r1.1 ∙ svm.sBPF.Correct.accChk-ok e.ix i hi) in
+  let c1 = cond-ok _ _ svm.sBPF.Prog.E_IMMUTABLE d r1.2 in
+  let c2 = cond-ok _ _ svm.sBPF.Prog.E_SMALL d c1 in
+  (hi, sym (ok-inj _ _ c2) ∙ ap (λ k. svm.Account.put w db k off v) ek)
+
+pub cond-t : {A : Type 0} (b : Bool) (x y z : A) → b ≡ true → cond b x y ≡ z → x ≡ z
+cond-t true x y z q h = h
+cond-t false x y z q h = absurd (std.Path.subst (λ c. cond c ⊥ svm.sBPF.Isa.One) q svm.sBPF.Isa.u0)
+
+pub cond-f : {A : Type 0} (b : Bool) (x y z : A) → b ≡ false → cond b x y ≡ z → y ≡ z
+cond-f false x y z q h = h
+cond-f true x y z q h = absurd (std.Path.subst (λ c. cond c svm.sBPF.Isa.One ⊥) q svm.sBPF.Isa.u0)
+
+pub iter-bo : (e : Env) (b : Prog) (n k : ℕ) (f : ℕ) (t r : PS) → ((u u' : PS) → exec e b u ≡ ok u' → BO e.ix u.0 u'.0)
+  → svm.sBPF.Prog.iterL (λ x. exec e b x) n k f t ≡ ok r → BO e.ix t.0 r.0
+unfolding svm.sBPF.Prog.iterL
+iter-bo e b n k zero t r hb h = std.Path.subst (λ z. BO e.ix t.0 z.0) (ok-inj _ _ h) (bo-refl e.ix t.0)
+iter-bo e b n k (suc f) t r hb h = svm.sBPF.Tail.by-cases (ltb (t.1 k) n)
+  (λ q. let r1 = bind-inv _ _ r (cond-t _ _ _ _ q h) in
+    bo-trans e.ix t.0 r1.0.0 r.0 (hb t r1.0 r1.1) (iter-bo e b n k f (r1.0.0, svm.sBPF.Prog.setL r1.0.1 k (svm.sBPF.Isa.wadd (r1.0.1 k) 1)) r hb r1.2))
+  (λ q. std.Path.subst (λ z. BO e.ix t.0 z.0) (ok-inj _ _ (cond-f _ _ _ _ q h)) (bo-refl e.ix t.0))
+
+pub exec-bo : (e : Env) (p : Prog) (s r : PS) → pureP p ≡ true → exec e p s ≡ ok r → BO e.ix s.0 r.0
+unfolding pureP exec
+exec-bo e skip s r pp h = std.Path.subst (λ z. BO e.ix s.0 z.0) (ok-inj _ _ h) (bo-refl e.ix s.0)
+exec-bo e (seq p q) s r pp h =
+  let r1 = bind-inv _ _ r h in
+  bo-trans e.ix s.0 r1.0.0 r.0 (exec-bo e p s r1.0 (svm.sBPF.Correct.and-l pp) r1.1) (exec-bo e q r1.0 r (svm.sBPF.Correct.and-r {a = pureP p} pp) r1.2)
+exec-bo e (set n v) s r pp h = let r1 = bind-inv (svm.sBPF.Prog.ev e s.0 s.1 v) _ r h in std.Path.subst (λ z. BO e.ix s.0 z.0) (ok-inj _ _ r1.2) (bo-refl e.ix s.0)
+exec-bo e (ite v p q) s r pp h =
+  let r1 = bind-inv (svm.sBPF.Prog.ev e s.0 s.1 v) _ r h in
+  svm.sBPF.Tail.by-cases (eqb r1.0 0)
+    (λ z. exec-bo e q s r (svm.sBPF.Correct.and-r {a = pureP p} pp) (cond-t (eqb r1.0 0) (exec e q s) (exec e p s) (ok r) z r1.2))
+    (λ z. exec-bo e p s r (svm.sBPF.Correct.and-l pp) (cond-f (eqb r1.0 0) (exec e q s) (exec e p s) (ok r) z r1.2))
+exec-bo e (fail c) s r pp h = absurd (err-ok c r h)
+exec-bo e (wfld i w o v) s r pp h =
+  let r1 = bind-inv (svm.sBPF.Prog.ev e s.0 s.1 o) _ r h in let r2 = bind-inv (svm.sBPF.Prog.ev e s.0 s.1 v) _ r r1.2 in
+  let wd = withDb-inv s.1 _ r r2.2 in let wi = wdata-inv e s.0 i w r1.0 r2.0 wd.0 wd.1 in
+  std.Path.subst (λ z. BO e.ix s.0 z) (sym (wd.2 ∙ wi.1)) (bo-put e.ix s.0 i w r1.0 r2.0 wi.0)
+exec-bo e (wkey i o kr) s r pp h =
+  let r1 = bind-inv (svm.sBPF.Prog.kref e s.0 kr) _ r h in
+  let wd = withDb-inv s.1 _ r r1.2 in let wi = wdata-inv e s.0 i 32 o r1.0 wd.0 wd.1 in
+  std.Path.subst (λ z. BO e.ix s.0 z) (sym (wd.2 ∙ wi.1)) (bo-put e.ix s.0 i 32 o r1.0 wi.0)
+exec-bo e (wlam i v) s r pp h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) pp svm.sBPF.Isa.u0)
+exec-bo e (loop n k b) s r pp h = iter-bo e b n k n (s.0, svm.sBPF.Prog.setL s.1 k 0) r (λ u u' x. exec-bo e b u u' pp x) h
+exec-bo e (clock a b) s r pp h = std.Path.subst (λ z. BO e.ix s.0 z.0) (ok-inj _ _ h) (bo-refl e.ix s.0)
+exec-bo e (log5 a b c d f) s r pp h = std.Path.subst (λ z. BO e.ix s.0 z.0) (ok-inj _ _ h) (bo-refl e.ix s.0)
+exec-bo e (invoke pid ms ds sd) s r pp h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) pp svm.sBPF.Isa.u0)
+
+-- the host's stale table stays in agreement
+pub agb-bo : (ix : Ix) (A db db' : Db) → svm.sBPF.RtLift.AgB ix A db → BO ix db db' → ((k : ℕ) → length (db' k).bytes ≡ length (db k).bytes)
+  → svm.sBPF.RtLift.AgB ix A db'
+agb-bo ix A db db' ag bo ln k =
+  ((ap (λ x. record x { bytes = (db' k).bytes }) ((ag k).0) ∙ ap (λ x. record x { bytes = (db' k).bytes }) (sym (bo.0 k)),
+    (ag k).1 ∙ sym (ln k),
+    λ e. (ag k).2 e ∙ ap (λ x. x.bytes) (sym (bo.1 k e))))
