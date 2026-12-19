@@ -147,3 +147,35 @@ pub wdPre-wOk : (wOk 4 1 (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) �
 unfolding wOk offOk svm.sBPF.Examples.seqs svm.sBPF.Opt.MulDivF.mulDivF
 wdPre-wOk = (refl, refl, refl)
 
+
+-- a passed require: its value is nonzero, and the state is unchanged
+pub req-pass : (e : Env) (v : Val) (c : ℕ) (s r : PS) → exec e (svm.sBPF.Examples.req v c) s ≡ ok r
+  → (x : ℕ) × (svm.sBPF.Prog.ev e s.0 s.1 v ≡ ok x) × (eqb x 0 ≡ false) × (r ≡ s)
+unfolding exec
+req-pass e v c s r h =
+  let q = svm.Account.bind-ok (svm.sBPF.Prog.ev e s.0 s.1 v) (λ y. cond (eqb y 0) (exec e (fail c) s) (exec e skip s)) r h in
+  svm.sBPF.Tail.by-cases (eqb q.0 0)
+    (λ z. absurd (svm.sBPF.CpiDec.err-ok c r (sym (svm.sBPF.MulDiv.cond-t (eqb q.0 0) _ _ z) ∙ q.2)))
+    (λ z. (q.0, q.1, z, sym (svm.sBPF.CpiDec.ok-inj _ _ (sym (svm.sBPF.MulDiv.cond-f (eqb q.0 0) _ _ z) ∙ q.2))))
+
+pub b2n-ne0 : (b : Bool) → eqb (svm.sBPF.Prog.b2n b) 0 ≡ false → b ≡ true
+unfolding svm.sBPF.Prog.b2n
+b2n-ne0 true h = refl
+b2n-ne0 false h = absurd (svm.sBPF.CpiSeeds.ffs (sym h))
+
+-- a Withdraw that gets past its statements before the payout had distinct pool and receipt
+pub wd-distinct : (e : Env) (d : Db) (L : Loc) (r : PS) → exec e (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) (d, L) ≡ ok r
+  → key e.ix 1 ≡ key e.ix 0 → ⊥
+unfolding svm.sBPF.Examples.seqs exec
+wd-distinct e d L r h =
+  let R = λ (j : ℕ). svm.sBPF.Examples.seqs (drop j svm.sBPF.InsFull.withdrawPre) in
+  let q0 = svm.Account.bind-ok (exec e svm.sBPF.InsFull.peekK (d, L)) (λ t. exec e (R 1) t) r h in
+  let q1 = svm.Account.bind-ok (exec e (svm.sBPF.Examples.req (svm.sBPF.Ins.vle (lit 10) svm.sBPF.Prog.nacc) svm.sBPF.Ins.E_IXDATA) q0.0) (λ t. exec e (R 2) t) r q0.2 in
+  let p1 = req-pass e _ _ q0.0 q1.0 q1.1 in
+  let n10 : 10 ≤ nAccs e.ix = (leb-eq-true_iff _ _).0 (b2n-ne0 _ (std.Path.subst (λ y. eqb y 0 ≡ false) (svm.sBPF.CpiDec.ok-inj _ _ (sym p1.1 ∙ unfold svm.sBPF.Prog.ev svm.sBPF.Prog.binop in refl)) p1.2)) in
+  let s1 = q1.0 in
+  let q2 = svm.Account.bind-ok (exec e (svm.sBPF.Examples.req (svm.sBPF.Ins.vnot (svm.sBPF.Prog.keq (svm.sBPF.Prog.kKey 1) (svm.sBPF.Prog.kKey 0))) svm.sBPF.Ins.E_ALIAS) s1) (λ t. exec e (R 3) t) r q1.2 in
+  let p2 = req-pass e _ _ s1 q2.0 q2.1 in
+  let ek = svm.sBPF.InsBridge.ev-not e s1.0 s1.1 _ _ (svm.sBPF.InsBridge.ev-keq e s1.0 s1.1 _ _ _ _ (svm.sBPF.InsBridge.kref-key e s1.0 1 (omega n10)) (svm.sBPF.InsBridge.kref-key e s1.0 0 (omega n10))) in
+  let nb : not (eqb (key e.ix 1) (key e.ix 0)) ≡ true = b2n-ne0 _ (std.Path.subst (λ y. eqb y 0 ≡ false) (svm.sBPF.CpiDec.ok-inj _ _ (sym p2.1 ∙ ek)) p2.2) in
+  λ z. svm.sBPF.CpiSeeds.ffs (sym (ap not ((eqb-eq-true_iff _ _).1 z)) ∙ nb)
