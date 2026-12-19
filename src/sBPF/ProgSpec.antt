@@ -585,3 +585,26 @@ pub applyC-split : (e : Env) (xs ys : List CEff) (c : Ix) (db post : Db) → app
 unfolding applyC
 applyC-split e xs ys c db post h = let a = svm.Account.bind-ok _ _ post (sym (applyC-app e xs (cpi c ∷ ys) db) ∙ h) in
   let b = svm.Account.bind-ok _ _ post a.2 in (a.0, b.0, a.1, b.1, b.2)
+
+-- ---- helpers for reading extractions
+-- a handler's environment as a function of the instruction alone
+abbrev pub envOf : Ix → Env
+envOf ix = record { ix = ix; ts = 0; callee = λ i d. err 0 }
+
+-- account k repeats an earlier one: k = j for some j < k
+unfoldable pub anyB : ℕ → (ℕ → Bool) → Bool
+anyB zero f = false
+anyB (suc k) f = f 0 || anyB k (λ j. f (suc j))
+
+pub mem-take : (x : ℕ) (l : List ℕ) (k : ℕ) → k ≤ length l → svm.Account.mem x (native.List.take k l) ≡ anyB k (λ j. eqb x (native.List.get_or l j 0))
+unfolding svm.Account.mem anyB native.List.take native.List.get_or
+mem-take x l zero h = refl
+mem-take x [] (suc k) h = absurd (omega h)
+mem-take x (y ∷ l) (suc k) h = ap (λ z. eqb x y || z) (mem-take x l k omega)
+
+pub isDup-k : (ix : Ix) (k : ℕ) → k ≤ nAccs ix → svm.Account.isDup ix k ≡ anyB k (λ j. eqb (key ix k) (key ix j))
+unfolding svm.Account.isDup key
+isDup-k ix k h = mem-take (native.List.get_or ix.accs k 0) ix.accs k h
+
+pub unfolding SPEC = (ex, exE, exC, evL, kL, wdataL, failOf, accT, iteL, iterLg, anyB, svm.sBPF.Examples.seqs, svm.sBPF.Prog.binop, svm.sBPF.Prog.b2n,
+  svm.sBPF.Prog.fits, svm.sBPF.Prog.setL, svm.sBPF.Prog.canChange, svm.Contract.apply, svm.Contract.apply1)

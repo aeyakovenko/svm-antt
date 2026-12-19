@@ -673,3 +673,17 @@ run-effs e p db post nc h = let b = svm.Account.bind-ok _ _ post h in
 pub run-free : (I : Db → Type 0) (rs : List (ℕ × ℕ)) (e : Env) (p : Prog) (db post : Db) → svm.Contract.DepOn I rs → svm.sBPF.ProgSpec.noCpi p ≡ true
   → svm.Contract.missOffs (svm.sBPF.ProgSpec.exE e p (db, λ j. 0)) rs ≡ true → svm.sBPF.Prog.runP e p db ≡ ok post → I db → I post
 run-free I rs e p db post dep nc m h a = std.Path.subst I (sym (run-effs e p db post nc h)) (svm.Contract.eff-free I rs _ db dep m a)
+
+-- opaque kernels: each mark j < N read as one step, its own result (no premise); a kernel's exec-level lemma (e.g.
+-- svm.sBPF.MulDiv.mulDivP-ok: exec ≡ cond c (ok x) (err ec)) then reads it with resL-cond
+abbrev pub kOpaque : Env → ℕ → (ℕ → Prog) → KS
+kOpaque e N T = record { N = N; T = T; Sp = λ j s. svm.sBPF.ProgSpec.resL (exec e (T j) s) s }
+
+pub kOpaque-ok : (e : Env) (N : ℕ) (T : ℕ → Prog) → KOk e (kOpaque e N T)
+kOpaque-ok e N T j l s = svm.sBPF.ProgSpec.res-L (exec e (T j) s) s
+
+pub resL-cond : {A : Type 0} (c : Bool) (x d : A) (ec : ℕ) → allOk (svm.sBPF.ProgSpec.resL (cond c (ok x) (err ec)) d).0 ≡ true
+  → (c ≡ true) × ((svm.sBPF.ProgSpec.resL (cond c (ok x) (err ec)) d).1 ≡ x)
+unfolding svm.sBPF.ProgSpec.resL allOk
+resL-cond true x d ec h = (refl, refl)
+resL-cond false x d ec h = svm.sBPF.CorrectI.ff h
