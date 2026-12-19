@@ -187,7 +187,8 @@ leafK F v c = leafF F v c
 
 -- the same for v an OR tree: an operand b that cannot fail need not be evaluated once an earlier one is set
 unfoldable pub orFail : List Fact → Val → ℕ → List Insn
-orFail F (bin oor a b) c = cond (noFail F b) (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)
+orFail F (bin oor a b) c = cond (svm.sBPF.Opt.KChain.kchOK F (bin oor a b)) (svm.sBPF.Opt.KChain.kch F (bin oor a b) c)
+  (cond (noFail F b) (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c))
 orFail F v c = leafK F v c
 
 -- `req (vnot (vor …)) c`, i.e. ite (v = 0) skip (fail c) with v an OR: tested operand by operand
@@ -1077,44 +1078,55 @@ leafK-ok X C F (keq a b) c o wx co f wv c0 cl h db L = go (svm.sBPF.Opt.Keq.fast
     go false e h2 = leafF-ok X C F (keq a b) c o wx co f wv c0 cl h2 db L
 leafK-ok X C F v c o wx co f wv c0 cl h db L = leafF-ok X C F v c o wx co f wv c0 cl h db L
 
+pub orGo-ok : (X : Ctx) (C : Cfg) (F : List Fact) (a b : Val) (c o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV (bin oor a b) 0 ≡ true
+  → 0 < c → c < U64 → (db : Db) (L : Loc) → (k : Bool) → noFail F b ≡ k → In C o (cond k (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c))
+  → ((o2 : ℕ) → In C o2 (orFail F a c) → Spec C o2 (orFail F a c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L a ≡ ok 0)) (OrFail X db L a c))
+  → ((o2 : ℕ) → In C o2 (orFail F b c) → Spec C o2 (orFail F b c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L b ≡ ok 0)) (OrFail X db L b c))
+  → Spec C o (cond k (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)) (Rep X db L)
+      (λ t. Rep X db L t × (ev (envOf X) db L (bin oor a b) ≡ ok 0)) (OrFail X db L (bin oor a b) c)
+unfolding binop
+orGo-ok X C F a b c o wx co f wv c0 cl db L true e h2 iha ihb =
+  let A : List Insn = orFail F a c in let B : List Insn = orFail F b c in
+  let nb = noFail-ok X db L F b e f in
+  spec-seq C o A B _ (λ t. Rep X db L t × (ev (envOf X) db L a ≡ ok 0)) _ _
+    (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z)
+       (λ t z. (z.0, mapA t nb z.1))
+       (iha o (in-l C o A B h2)))
+    (λ s e2 z.
+       spec-mono C (o + length A) B _ _ _ _ _ _ (λ s2 z2. z2)
+         (λ t zz. (zz.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 0 z.1 zz.1))
+         (λ t zz. (zz.0, mapB t z.1 zz.1))
+         (ihb (o + length A) (in-r C o A B h2)) s e2 z.0)
+  where
+    mapA : (t : St) → ((y : ℕ) × (ev (envOf X) db L b ≡ ok y)) → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L a ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L a ≡ err (t.regs 0)))
+      → ((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0))
+    mapA t nb (inl q) = inl (q.0, (binop oor q.1.0 nb.0, svm.sBPF.Correct.ev-bin X db L oor a b q.1.0 nb.0 q.1.1 nb.1, or-nz q.1.0 nb.0 (inl q.1.2)))
+    mapA t nb (inr q) = inr (svm.sBPF.Correct.ev-bin-erra X db L oor a b (t.regs 0) q)
+    mapB : (t : St) → ev (envOf X) db L a ≡ ok 0
+      → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L b ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L b ≡ err (t.regs 0)))
+      → ((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0))
+    mapB t ea (inl q) = inl (q.0, (binop oor 0 q.1.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 q.1.0 ea q.1.1, or-nz 0 q.1.0 (inr q.1.2)))
+    mapB t ea (inr q) = inr (svm.sBPF.Correct.ev-bin-errb X db L oor a b 0 (t.regs 0) ea q)
+orGo-ok X C F a b c o wx co f wv c0 cl db L false e h2 iha ihb = leafF-ok X C F (bin oor a b) c o wx co f wv c0 cl h2 db L
+
 pub orFail-ok : (X : Ctx) (C : Cfg) (F : List Fact) (v : Val) (c o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV v 0 ≡ true
   → 0 < c → c < U64 → In C o (orFail F v c) → (db : Db) (L : Loc)
   → Spec C o (orFail F v c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L v ≡ ok 0)) (OrFail X db L v c)
 unfolding orFail binop
 orFail-ok X C F (bin oor a b) c o wx co f wv c0 cl h db L =
   let wb = svm.sBPF.Correct.wf-bin oor a b 0 wv in
-  go (noFail F b) refl h
+  kgo (svm.sBPF.Opt.KChain.kchOK F (bin oor a b)) refl h
     (λ o2 h2. orFail-ok X C F a c o2 wx co f wb.1 c0 cl h2 db L)
     (λ o2 h2. orFail-ok X C F b c o2 wx co f (wfV-dn b 1 0 omega wb.2) c0 cl h2 db L)
   where
-    go : (k : Bool) → noFail F b ≡ k → In C o (cond k (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c))
+    kgo : (k : Bool) → svm.sBPF.Opt.KChain.kchOK F (bin oor a b) ≡ k
+      → In C o (cond k (svm.sBPF.Opt.KChain.kch F (bin oor a b) c) (cond (noFail F b) (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)))
       → ((o2 : ℕ) → In C o2 (orFail F a c) → Spec C o2 (orFail F a c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L a ≡ ok 0)) (OrFail X db L a c))
       → ((o2 : ℕ) → In C o2 (orFail F b c) → Spec C o2 (orFail F b c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L b ≡ ok 0)) (OrFail X db L b c))
-      → Spec C o (cond k (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)) (Rep X db L)
+      → Spec C o (cond k (svm.sBPF.Opt.KChain.kch F (bin oor a b) c) (cond (noFail F b) (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c))) (Rep X db L)
           (λ t. Rep X db L t × (ev (envOf X) db L (bin oor a b) ≡ ok 0)) (OrFail X db L (bin oor a b) c)
-    go true e h2 iha ihb =
-      let A : List Insn = orFail F a c in let B : List Insn = orFail F b c in
-      let nb = noFail-ok X db L F b e f in
-      spec-seq C o A B _ (λ t. Rep X db L t × (ev (envOf X) db L a ≡ ok 0)) _ _
-        (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z)
-           (λ t z. (z.0, mapA t nb z.1))
-           (iha o (in-l C o A B h2)))
-        (λ s e2 z.
-           spec-mono C (o + length A) B _ _ _ _ _ _ (λ s2 z2. z2)
-             (λ t zz. (zz.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 0 z.1 zz.1))
-             (λ t zz. (zz.0, mapB t z.1 zz.1))
-             (ihb (o + length A) (in-r C o A B h2)) s e2 z.0)
-      where
-        mapA : (t : St) → ((y : ℕ) × (ev (envOf X) db L b ≡ ok y)) → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L a ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L a ≡ err (t.regs 0)))
-          → ((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0))
-        mapA t nb (inl q) = inl (q.0, (binop oor q.1.0 nb.0, svm.sBPF.Correct.ev-bin X db L oor a b q.1.0 nb.0 q.1.1 nb.1, or-nz q.1.0 nb.0 (inl q.1.2)))
-        mapA t nb (inr q) = inr (svm.sBPF.Correct.ev-bin-erra X db L oor a b (t.regs 0) q)
-        mapB : (t : St) → ev (envOf X) db L a ≡ ok 0
-          → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L b ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L b ≡ err (t.regs 0)))
-          → ((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0))
-        mapB t ea (inl q) = inl (q.0, (binop oor 0 q.1.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 q.1.0 ea q.1.1, or-nz 0 q.1.0 (inr q.1.2)))
-        mapB t ea (inr q) = inr (svm.sBPF.Correct.ev-bin-errb X db L oor a b 0 (t.regs 0) ea q)
-    go false e h2 iha ihb = leafF-ok X C F (bin oor a b) c o wx co f wv c0 cl h2 db L
+    kgo true e h1 iha ihb = svm.sBPF.Opt.KChain.kch-ok X C F (bin oor a b) c o wx co f e c0 cl h1 db L
+    kgo false e h1 iha ihb = orGo-ok X C F a b c o wx co f wv c0 cl db L (noFail F b) refl h1 iha ihb
 orFail-ok X C F v c o wx co f wv c0 cl h db L = leafK-ok X C F v c o wx co f wv c0 cl h db L
 
 -- the general if-then-else, given the branches' blocks

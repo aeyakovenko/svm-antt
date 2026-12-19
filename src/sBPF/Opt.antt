@@ -2,6 +2,7 @@
 pub mod Unroll
 pub mod Facts
 pub mod Keq
+pub mod KChain
 pub mod Expr
 pub mod Fast
 pub mod EqI
