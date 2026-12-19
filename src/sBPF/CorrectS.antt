@@ -2,7 +2,7 @@
 -- code never faults. Syscall-free pieces are lifted from the reference machine whose host refuses
 -- everything (svm.sBPF.RtLift.refCfgZ: the runtime's run is the reference's, exactly); clock and
 -- log5 are the runtime host's own (rtHost-clock / rtHost-log64, given their 140 / 100 CU).
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use ltb, eqb
 from native.List use length
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
@@ -441,3 +441,86 @@ pub insFull-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runt
 insFull-runCode-S S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb =
   runCode-S S clk c call tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
     (insFull-noInv X (svm.Bytes.rd 1 X.ix.ixd 0) refl op X.db0 (λ m. 0)) insFull-okS (rw insFull-cost kb)
+
+-- ==== NON-VACUITY: a CloseReceipt (op 3) of an empty receipt, whose run succeeds
+abbrev pub wRcp : svm.Account.Account
+wRcp = record { lamports = 5; owner = 2; executable = false
+  ; bytes = svm.Bytes.wr 32 (svm.Bytes.wr 4 (native.List.replicate 136 0) 0 svm.sBPF.Ins.MAGIC_INS_RECPT) 48 13 }
+
+abbrev pub wDb : Db
+wDb k = cond (eqb k 19) wRcp (cond (eqb k 13) (record { lamports = 7; owner = 0; executable = false; bytes = [] }) svm.Account.empty)
+
+abbrev pub wIx3 : Ix
+wIx3 = record { prog = 2; accs = 19 ∷ 13 ∷ []; signers = 13 ∷ []; writable = 19 ∷ 13 ∷ []; ixd = 3 ∷ []; slot = 5; slot_ok = omega }
+
+abbrev pub wX3 : svm.sBPF.Sim.Ctx
+wX3 = record { ix = wIx3; db0 = wDb; ts = 7; callee = λ cix d. err 0 }
+
+unfoldable pub resOut : Res Db → List ℕ
+resOut (ok g) = (g 19).lamports ∷ (g 13).lamports ∷ svm.Bytes.rd 4 (g 19).bytes 0 ∷ []
+resOut (err c) = 999 ∷ c ∷ []
+
+unfoldable pub fromOk : Res Db → Db
+fromOk (ok g) = g
+fromOk (err c) = wDb
+
+abbrev pub g3 : Db
+g3 = fromOk (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf wX3) svm.sBPF.InsFull.insFull wDb)
+
+unfolding KW = (fromOk, resOut, svm.sBPF.Prog.runP, svm.sBPF.Prog.exec, svm.sBPF.Prog.ev, svm.sBPF.Prog.setL, svm.sBPF.Prog.b2n, svm.sBPF.Prog.binop,
+  svm.sBPF.Prog.accChk, svm.sBPF.Prog.fits, svm.sBPF.Prog.kref, svm.sBPF.Prog.canChange, svm.sBPF.Prog.wdata, svm.sBPF.Prog.withDb, svm.sBPF.Prog.iterL,
+  svm.sBPF.InsFull.insFull, svm.sBPF.Ins.closeP, svm.sBPF.Examples.seqs, svm.Account.key, svm.Account.isSigner, svm.Account.isWritable, svm.Account.isDup,
+  svm.Account.mem, svm.Account.fld, svm.Account.put, svm.Account.setData, svm.Account.upd, svm.Bytes.rd, svm.Bytes.wr, svm.Bytes.byte, native.List.replicate,
+  svm.sBPF.Isa.wadd, svm.sBPF.Isa.wsub, svm.sBPF.Isa.wmul)
+
+-- it succeeds: the receipt is closed (tombstoned, its lamports to the owner)
+pub w3-reach : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf wX3) svm.sBPF.InsFull.insFull wDb ≡ ok g3
+unfolding KW
+w3-reach = refl
+
+pub w3-moved : ((g3 19).lamports ≡ 0) × ((g3 13).lamports ≡ 12)
+unfolding KW
+w3-moved = (refl, refl)
+
+pub wf3 : svm.sBPF.Correct.WfX wX3
+unfolding svm.Serial.image svm.Serial.slots svm.Serial.slotAt svm.Serial.slotHdr svm.Serial.slotTail svm.Serial.fullSlot svm.Account.isDup svm.Account.isSigner svm.Account.isWritable svm.Account.key svm.Account.mem svm.Bytes.le svm.Bytes.wr svm.Serial.firstIdx native.List.replicate
+wf3 = (omega, (native.Bool.ltb-eq-true_iff _ _).0 refl, λ i h. kk i h, omega, λ k. own k, omega)
+  where
+    kk : (i : ℕ) → i < 2 → svm.Account.key wIx3 i < 2 ^ 256
+    kk zero h = omega
+    kk (suc zero) h = omega
+    kk (suc (suc i)) h = absurd (omega h)
+    own : (k : ℕ) → (wDb k).owner < 2 ^ 256
+    own k = svm.sBPF.Tail.by-cases (eqb k 19) (λ q. rw q omega) (λ q. rw q (svm.sBPF.Tail.by-cases (eqb k 13) (λ q2. rw q2 omega) (λ q2. rw q2 omega)))
+
+pub cnd : (Q : svm.Account.Account → Type 0) (k : ℕ) → Q wRcp → Q (record { lamports = 7; owner = 0; executable = false; bytes = [] }) → Q svm.Account.empty → Q (wDb k)
+cnd Q k a b c = svm.sBPF.Tail.by-cases (eqb k 19) (λ q. rw q a) (λ q. rw q (svm.sBPF.Tail.by-cases (eqb k 13) (λ q2. rw q2 b) (λ q2. rw q2 c)))
+
+-- the certified bytes on it, with 30,100 CU: they HALT, with r0 = 0 and exactly g3 imaged
+pub close-witness : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 g3)
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
+         call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
+unfolding svm.Bytes.rd svm.Bytes.byte
+close-witness S call tx stack = go (insFull-runCode-S S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 })
+    call tx stack 30100 wX3 refl refl refl wf3 (λ k. cnd (λ a. a.lamports < svm.sBPF.Isa.U64) k omega omega omega)
+    (λ k e. cnd (λ a. a.executable ≡ false) k refl refl refl) omega omega omega omega)
+  where
+    go : ((N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × RtOutS wX3 svm.sBPF.InsFull.insFull t
+          × ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
+               call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t))
+      → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 g3)
+        × ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
+             call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
+    go (N, t, o, h) = fin N t o.0 o.1 h
+      where
+        fin : (N : ℕ) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → t.stat ≡ svm.sBPF.Isa.halted
+          → (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf wX3) svm.sBPF.InsFull.insFull wDb ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 db'))
+              ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf wX3) svm.sBPF.InsFull.insFull wDb ≡ err (t.regs 0)))
+          → ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
+               call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
+          → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 g3)
+            × ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
+                 call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
+        fin N t hl (inl s) h = (N, t, hl, s.2, s.3 ∙ ap (svm.Serial.image wIx3) (svm.sBPF.CpiDec.ok-inj _ _ (sym s.1 ∙ w3-reach)), h)
+        fin N t hl (inr e) h = absurd (svm.sBPF.CpiDec.err-ok _ g3 (sym e ∙ w3-reach))
