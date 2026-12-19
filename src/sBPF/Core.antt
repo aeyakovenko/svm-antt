@@ -5,6 +5,9 @@ pub mod Life
 pub mod Oracle
 pub mod Market
 pub mod Kernel
+pub mod Fresh
+pub mod Trade
+pub mod Clear
 pub mod Refresh
 pub mod Main
 pub mod Measure

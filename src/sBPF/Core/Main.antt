@@ -1,5 +1,7 @@
 -- Core's entrypoint (percolator-lean `Percolator/Core/Dispatch.lean`): data[0] selects the handler; an
 -- empty instruction fails invalidInstructionData, an unknown (or not yet ported) opcode invalidInstruction.
+-- Op 11 (`Core.Trade.trade`) is written but not dispatched: without procedures its expanded source is too
+-- large to compile (docs/sBPF-core.md).
 from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 from svm.sBPF.Prog use Prog, lit, loc, ixlen, ixd, set, ite, fail
@@ -13,6 +15,8 @@ from svm.sBPF.Core.Vault use depositPool, depositCollateral
 from svm.sBPF.Core.Oracle use updateOracle
 from svm.sBPF.Core.Market use createMarket
 from svm.sBPF.Core.Refresh use refreshLeg
+from svm.sBPF.Core.Trade use trade
+from svm.sBPF.Core.Clear use clearDeadLeg
 from svm.sBPF.Core.Life use initPortfolio, startWindDown, resolveMarket, claimResolved, closeAccount, setPortfolioMatcher
 
 abbrev pub L_OP : ℕ
@@ -28,13 +32,14 @@ core = seqs
     (ite (veq (loc L_OP) (lit 6)) depositCollateral
     (ite (veq (loc L_OP) (lit 8)) (depositPool M_insurance D_totalInsurance)
     (ite (veq (loc L_OP) (lit 10)) refreshLeg
+    (ite (veq (loc L_OP) (lit 13)) clearDeadLeg
     (ite (veq (loc L_OP) (lit 14)) startWindDown
     (ite (veq (loc L_OP) (lit 16)) resolveMarket
     (ite (veq (loc L_OP) (lit 17)) claimResolved
     (ite (veq (loc L_OP) (lit 19)) closeAccount
     (ite (veq (loc L_OP) (lit 22)) setPortfolioMatcher
     (ite (veq (loc L_OP) (lit 24)) (depositPool M_buffer D_totalBuffer)
-    (fail invalidInstruction)))))))))))) ]
+    (fail invalidInstruction))))))))))))) ]
 
 pub coreElf : List ℕ
 unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen elf svm.sBPF.Elf.text svm.sBPF.Elf.enc core refreshLeg createMarket updateOracle depositPool depositCollateral initPortfolio startWindDown resolveMarket claimResolved closeAccount setPortfolioMatcher mulDivF svm.sBPF.MulDiv.mulDivP seqs svm.sBPF.Core.Common.keyIn svm.sBPF.Core.Common.nonDups

@@ -455,6 +455,36 @@ case("rf-ee-status-noleg", B, R10, bytes([10]), over={"mkt": {"data": patch(B["m
 case("rf-ee-mktmm-flag", T, R10, bytes([10, 5]), over={"pfl1": {"data": patch(T["pfl1"]["data"], L0 + 40, b"\x01")}})
 case("rf-ee-dexmm-status", T, R10, bytes([10]), over={"mkt": {"data": patch(patch(T["mkt"]["data"], 24, b"\x01"), 4, b"\x03")}})
 
+
+# ---- Op 13 ClearDeadLeg
+R13 = [("dex", 0, 1), ("mkt", 0, 1), ("pfl1", 0, 1)]
+R13s = [("dex", 0, 1), ("mkt", 0, 1), ("pfl2", 0, 1)]
+mWDt = patch(T["mkt"]["data"], 4, b"\x01")
+case("cl-ok-winddown", T, R13, bytes([13]), over={"mkt": {"data": mWDt}})
+case("cl-ok-winddown-short", T, R13s, bytes([13]), over={"mkt": {"data": mWDt}})
+case("cl-ok-winddown-gain", T, R13, bytes([13]), over={"mkt": {"data": mk_k(KZ + 10**10, KZ - 10**10, mWDt)}})
+case("cl-ok-winddown-loss", T, R13s, bytes([13]), over={"mkt": {"data": mk_k(KZ + 10**10, KZ - 10**10, mWDt)}})
+case("cl-ok-winddown-bankrupt", T, R13s, bytes([13]), over={"mkt": {"data": mk_k(KZ + 10**16, KZ - 10**16, mWDt)}})
+mPart = patch(mWDt, 224, u64(30_000_000))
+case("cl-ok-winddown-partial", T, R13, bytes([13]), over={"mkt": {"data": mPart}})
+mDust = patch(T["mkt"]["data"], 224, u64(30_000_000))
+pDust = patch(T["pfl1"]["data"], L0 + 48, u64(2))
+case("cl-ok-active-dust", T, R13, bytes([13]), over={"mkt": {"data": mDust}, "pfl1": {"data": pDust}})
+case("cl-e-active-nodust", T, R13, bytes([13]))
+case("cl-ok-active-zero-oi", T, R13, bytes([13]), over={"mkt": {"data": patch(T["mkt"]["data"], 208, u64(0))}})
+case("cl-e-active-dust-raw", T, R13, bytes([13]), over={"mkt": {"data": patch(mDust, 224, u64(1))}, "pfl1": {"data": pDust}})
+case("cl-ok-active-dust-bankrupt", T, R13, bytes([13]), over={"mkt": {"data": mk_k(KZ - 10**16, KZ + 10**16, mDust)}, "pfl1": {"data": pDust}})
+case("cl-ok-bankrupt-empties-buffer", T, R13s, bytes([13]), over={"mkt": {"data": patch(mk_k(KZ + 10**16, KZ - 10**16, mWDt), 400, u64(5))}, "dex": {"data": patch(T["dex"]["data"], 128, u64(5))}})
+case("cl-e-flat", T, R13, bytes([13]), over={"mkt": {"data": mWDt}, "pfl1": {"data": pFlat}})
+case("cl-e-noleg", B, R13, bytes([13]), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x01")}})
+case("cl-e-resolved", T, R13, bytes([13]), over={"mkt": {"data": patch(T["mkt"]["data"], 4, b"\x02")}})
+case("cl-e-mktmm", T, R13, bytes([13]), over={"mkt": {"data": mWDt}, "pfl1": {"data": patch(T["pfl1"]["data"], L0 + 30, b"\x01")}})
+case("cl-e-activelegs", T, R13, bytes([13]), over={"mkt": {"data": patch(mWDt, 288, u64(0))}})
+case("cl-e-ro", T, R13, bytes([13]), over={"mkt": {"data": mWDt, "writable": False}})
+case("cl-e-2acc", T, R13, bytes([13]), drop=2)
+case("cl-ee-flat-resolved", T, R13, bytes([13]), over={"mkt": {"data": patch(T["mkt"]["data"], 4, b"\x02")}, "pfl1": {"data": pFlat}})
+case("cl-ee-nodust-legs", T, R13, bytes([13]), over={"mkt": {"data": patch(T["mkt"]["data"], 288, u64(0))}})
+
 # ---- dispatch
 R0 = [("dex", 0, 1)]
 for op in [1, 3, 15, 18, 20, 26, 255]:

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""emit-core SRC NAME OUT.so [STEPS]: tools/sbpf/emit with a raised step limit (Core's ELFs need more than the
+default 50M steps to normalize). Runs from the repository root."""
+import os, subprocess, sys
+src, name, out = sys.argv[1:4]
+steps = sys.argv[4] if len(sys.argv) > 4 else "2000000000"
+out = os.path.abspath(out)
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+DEF = "/home/ubuntu/build-tree/rattle-src/rattle/antt/target/release/antt"
+antt = os.environ.get("ANTT") or (DEF if os.path.exists(DEF) else "antt")
+os.chdir(root)
+r = subprocess.run([antt, "nf", "--whole", "--step-limit", steps, src, name], capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit(f"antt nf failed ({r.returncode}):\n{r.stderr[-2000:]}{r.stdout[-2000:]}")
+import re
+txt = r.stdout.split("\n")
+txt = " ".join(l for l in txt if not l.startswith(src))
+if not re.fullmatch(r"[\s0-9∷\[\]()]*", txt):
+    sys.exit(f"{name} is not a closed list (of lists) of numbers: ...{txt[-200:]}")
+data = bytes(int(t) for t in re.findall(r"[0-9]+", txt))
+open(out, "wb").write(data)
+print(f"{out}: {len(data)} bytes")

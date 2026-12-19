@@ -58,6 +58,8 @@ abbrev pub adlHaircutActive : ℕ
 adlHaircutActive = 115
 abbrev pub portfolioFull : ℕ
 portfolioFull = 124
+abbrev pub execPriceClamp : ℕ
+execPriceClamp = 130
 abbrev pub oracleClamp : ℕ
 oracleClamp = 104
 abbrev pub oiLimitExceeded : ℕ
@@ -116,6 +118,18 @@ abbrev pub SLOTS_PER_8H : ℕ
 SLOTS_PER_8H = 72000
 abbrev pub PREM_ZERO : ℕ
 PREM_ZERO = 0x4000000000000000
+abbrev pub MAX_RAW : ℕ
+MAX_RAW = 10000000000000000
+abbrev pub ADL_ONE : ℕ
+ADL_ONE = 1000000000
+abbrev pub ADL_MIN : ℕ
+ADL_MIN = 1000000
+abbrev pub K_ZERO : ℕ
+K_ZERO = 0x4000000000000000
+abbrev pub MAX_PREM_WEIGHT_E6 : ℕ
+MAX_PREM_WEIGHT_E6 = 250000
+abbrev pub SIDE_SHORT : ℕ
+SIDE_SHORT = 2
 abbrev pub U64MAX : ℕ
 U64MAX = 18446744073709551615
 

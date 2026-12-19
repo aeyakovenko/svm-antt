@@ -1,0 +1,422 @@
+-- Core's trade kernels (percolator-lean `Kernels.lean` `tradeCore`, `tradeNettedCore` and their helpers)
+-- and op 11 Trade (`TradeAndLiqOps.lean` `handleTrade`) as Prog; percolator-antt `perc.CoreTrade`
+-- (tradeOpen, tradeClose, tradeHand, tradeNet, tradeHead).
+-- A kernel is a fragment over literal accounts: d = 0 (Dex), m = 1 (Market), and the two portfolios fL / fS.
+-- Its arguments are locals: A_MODE, A_WIDE (allowWideClose), A_QTY, A_EXEC. tradeCore's own values live
+-- in 160 .. 189 (the settlement kernels use 100 .. 158, mulDivs 1 .. 59).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond
+from svm.sBPF.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, signer, writable, keq, bin, kw, kKey, kFld, oadd, osub, omul, odiv,
+  skip, seq, set, ite, fail, wfld, loop, clock
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.Ins use vnot, vand, vor, vle, veq, vne, vlt, noCarry
+from svm.sBPF.Core.Common use E_KEYS, E_IXDATA, E_SIG, E_ACCDATA, E_OVERFLOW, invalidStatus, invalidParams, insufficientFunds,
+  aliasedAccounts, dexMismatch, ownerMismatch, marketMismatch, legNotFound, invalidSide, oiLimitExceeded, adlHaircutActive,
+  portfolioFull, execPriceClamp, nonDupP, ownedMagic, crDex, addF, subF, mulDiv, mulDivCeil, keyAt, legF,
+  MKT_SIZE, MAGIC_MARKET, PFL_SIZE, MAGIC_PORTFOLIO, POS_SCALE, BPS_DEN, MAX_PRICE, MAX_MKT_NOTIONAL, MAX_RAW, ADL_ONE,
+  K_ZERO, PREM_ZERO, MAX_PREM_WEIGHT_E6, MAX_LEGS, STATUS_ACTIVE, STATUS_WINDDOWN, SIDE_FLAT, SIDE_LONG, SIDE_SHORT,
+  D_totalCapital, D_totalRewards, M_status, M_marketId, M_dex, M_markPrice, M_maxMoveBps, M_imBps, M_mmBps, M_tradeFeeBps,
+  M_maxOi, M_oiLong, M_oiShort, M_rawBasisLong, M_rawBasisShort, M_adlLong, M_adlShort, M_kLong, M_kShort, M_activeLegs,
+  M_rewardAccrued, M_fundingCfg, M_premiumEwma, F_dex, F_owner, F_cap,
+  G_active, G_side, G_marketId, G_market, G_rawBasis, G_entryK, G_posPnl, G_cachedMm, G_cachedIm, G_lastRefreshSlot, G_lockedMm
+from svm.sBPF.Core.Life use findLeg, freeLegIfEmpty, L_IDX, L_K
+from svm.sBPF.Core.Kernel use LEG, CUR, minL, fd, syncLeg, settleLeg
+from svm.sBPF.Core.Fresh use oracleFresh, requireIm
+
+-- ---- argument locals (set by the caller)
+abbrev pub A_MODE : ℕ
+A_MODE = 60
+abbrev pub A_WIDE : ℕ
+A_WIDE = 61
+abbrev pub A_QTY : ℕ
+A_QTY = 62
+abbrev pub A_EXEC : ℕ
+A_EXEC = 63
+-- tradeCore's own
+abbrev pub T_ST : ℕ
+T_ST = 160
+abbrev pub T_MID : ℕ
+T_MID = 161
+abbrev pub T_SL : ℕ
+T_SL = 162
+abbrev pub T_SS : ℕ
+T_SS = 163
+abbrev pub T_OIL : ℕ
+T_OIL = 164
+abbrev pub T_OIS : ℕ
+T_OIS = 165
+abbrev pub T_RL : ℕ
+T_RL = 166
+abbrev pub T_RS : ℕ
+T_RS = 167
+abbrev pub T_MAXOI : ℕ
+T_MAXOI = 168
+abbrev pub T_OIL2 : ℕ
+T_OIL2 = 169
+abbrev pub T_OIS2 : ℕ
+T_OIS2 = 182
+abbrev pub T_ADDL : ℕ
+T_ADDL = 183
+abbrev pub T_ADDS : ℕ
+T_ADDS = 184
+abbrev pub T_RL2 : ℕ
+T_RL2 = 185
+abbrev pub T_RS2 : ℕ
+T_RS2 = 186
+abbrev pub T_ADLL : ℕ
+T_ADLL = 187
+abbrev pub T_ADLS : ℕ
+T_ADLS = 188
+abbrev pub T_MARK : ℕ
+T_MARK = 189
+abbrev pub T_FEE : ℕ
+T_FEE = 190
+-- kernel scratch (helpers' results)
+abbrev pub H_R : ℕ
+H_R = 8
+abbrev pub H_X : ℕ
+H_X = 9
+abbrev pub H_Y : ℕ
+H_Y = 10
+abbrev pub H_Z : ℕ
+H_Z = 11
+
+-- ---- pure helpers into dst (a local below 20 other than 1 .. 7, or above 59)
+-- `legCloseCap rawB oi raw`
+abbrev pub legCloseCap : Val → Val → Val → ℕ → Prog
+legCloseCap rawB oi raw dst = ite (veq raw (lit 0)) (set dst (lit 0))
+  (ite (vle raw oi) (set dst rawB) (seqs [ set 1 rawB, set 2 oi, set 3 raw, mulDiv 1 2 3 4, set dst (loc 4) ]))
+
+-- `deriveAdlU64 oi raw`
+abbrev pub deriveAdl : Val → Val → ℕ → Prog
+deriveAdl oi raw dst = ite (vor (veq raw (lit 0)) (vle raw oi)) (set dst (lit ADL_ONE))
+  (seqs [ set 1 (lit ADL_ONE), set 2 oi, set 3 raw, mulDiv 1 2 3 4, set dst (loc 4) ])
+
+-- `postAdlRawAddU64 qty oi raw`
+abbrev pub postAdlRawAdd : Val → Val → Val → ℕ → Prog
+postAdlRawAdd qty oi raw dst = ite (veq raw (lit 0)) (set dst qty) (seqs
+  [ req (vlt (lit 0) oi) adlHaircutActive
+  , ite (veq oi raw) (set dst qty) (seqs
+      [ req (vlt oi raw) invalidParams, set 1 qty, set 2 raw, set 3 oi, mulDiv 1 2 3 4
+      , ite (vlt (loc 4) qty) (set dst qty) (set dst (loc 4)) ]) ])
+
+-- `proportionalRawRedU64 qty rawLeg rawSide oiSide`
+abbrev pub propRawRed : Val → Val → Val → Val → ℕ → Prog
+propRawRed qty rawLeg rawSide oiSide dst = ite (vor (veq oiSide (lit 0)) (veq rawSide (lit 0))) (set dst rawLeg)
+  (ite (veq oiSide rawSide) (minL dst qty rawLeg) (seqs
+    [ set 1 qty, set 2 rawSide, set 3 oiSide, mulDivCeil 1 2 3 4
+    , ite (veq (loc 4) (lit 0)) (set 4 (lit 1)) skip, minL dst (loc 4) rawLeg ]))
+
+-- `sideCapAndRedU64 oiSide rMktSide rLeg qty` (values in locals above 59) into dst; cap in H_X
+abbrev pub sideCapAndRed : ℕ → ℕ → ℕ → ℕ → ℕ → Prog
+sideCapAndRed oi rm rl q dst = seqs
+  [ req (vand (vand (vle (loc q) (loc oi)) (vlt (lit 0) (loc rl))) (vlt (lit 0) (loc rm))) invalidParams
+  , ite (veq (loc oi) (loc rm)) (minL H_X (loc rl) (loc oi))
+      (seqs [ set 1 (loc rl), set 2 (loc oi), set 3 (loc rm), mulDiv 1 2 3 4, minL H_X (loc 4) (loc oi) ])
+  , req (vle (loc q) (loc H_X)) invalidParams
+  , propRawRed (loc q) (loc rl) (loc rm) (loc oi) H_Y
+  , ite (veq (loc q) (loc H_X)) (set dst (loc rl)) (set dst (loc H_Y))
+  , req (vand (vand (vlt (lit 0) (loc dst)) (vle (loc dst) (loc rl))) (vle (loc dst) (loc rm))) invalidParams ]
+
+-- `findOrAllocLegSlot p mktKey mid` (market account 1, mid in T_MID) into dst
+abbrev pub findOrAlloc : ℕ → ℕ → Prog
+findOrAlloc p dst = seqs
+  [ findLeg p T_MID
+  , ite (vlt (loc L_IDX) (lit MAX_LEGS))
+      (seq (req (keyAt p (legF L_IDX G_market) 1) marketMismatch) (set dst (loc L_IDX)))
+      (seqs
+        [ set L_IDX (lit MAX_LEGS)
+        , loop MAX_LEGS L_K (ite (vand (veq (loc L_IDX) (lit MAX_LEGS)) (veq (dat p 1 (legF L_K G_active)) (lit 0))) (set L_IDX (loc L_K)) skip)
+        , req (vlt (loc L_IDX) (lit MAX_LEGS)) portfolioFull
+        , set dst (loc L_IDX)
+        , wfld p 1 (legF dst G_active) (lit 1), wfld p 1 (legF dst G_side) (lit SIDE_FLAT)
+        , wfld p 8 (legF dst G_marketId) (loc T_MID)
+        , wfld p 8 (legF dst G_market) (kw 1 0), wfld p 8 (legF dst (G_market + 8)) (kw 1 1)
+        , wfld p 8 (legF dst (G_market + 16)) (kw 1 2), wfld p 8 (legF dst (G_market + 24)) (kw 1 3)
+        , wfld p 8 (legF dst G_rawBasis) (lit 0), wfld p 8 (legF dst G_entryK) (lit K_ZERO)
+        , wfld p 8 (legF dst G_posPnl) (lit 0), wfld p 8 (legF dst G_cachedMm) (lit 0), wfld p 8 (legF dst G_cachedIm) (lit 0)
+        , wfld p 8 (legF dst G_lastRefreshSlot) (lit 0), wfld p 8 (legF dst G_lockedMm) (lit 0) ]) ]
+
+-- `applyExecSpread m fA fB qty execPrice clampSpread`: when execPrice > mark, fA pays fB the spread, else fB pays fA
+abbrev pub execSpread : ℕ → ℕ → Val → Prog
+execSpread fA fB clamp = ite (veq (loc A_EXEC) (lit 0)) skip (seqs
+  [ set H_Z (fd 1 M_markPrice)
+  , ite (veq (loc A_EXEC) (loc H_Z)) skip (seqs
+      [ ite (vlt (loc H_Z) (loc A_EXEC)) (set H_Y (bin osub (loc A_EXEC) (loc H_Z))) (set H_Y (bin osub (loc H_Z) (loc A_EXEC)))
+      , ite clamp (seqs [ set 1 (loc H_Z), set 2 (bin osub (fd 1 M_imBps) (fd 1 M_mmBps)), set 3 (lit BPS_DEN), mulDiv 1 2 3 4
+                        , req (vle (loc H_Y) (loc 4)) execPriceClamp ]) skip
+      , set 1 (loc A_QTY), set 2 (loc H_Y), set 3 (lit POS_SCALE), mulDivCeil 1 2 3 4
+      , ite (vlt (lit 0) (loc 4))
+          (ite (vlt (loc H_Z) (loc A_EXEC))
+            (seqs ([ set H_X (fd fA F_cap), req (vle (loc 4) (loc H_X)) insufficientFunds, wfld fA 8 (lit F_cap) (bin osub (loc H_X) (loc 4)) ]
+              ++ addF 6 fB F_cap (loc 4)))
+            (seqs ([ set H_X (fd fB F_cap), req (vle (loc 4) (loc H_X)) insufficientFunds, wfld fB 8 (lit F_cap) (bin osub (loc H_X) (loc 4)) ]
+              ++ addF 6 fA F_cap (loc 4)))) skip ]) ])
+
+-- `computeMarginReq qty markP tradeFeeBps` into T_FEE (qty > 0)
+abbrev pub feeP : Prog
+feeP = seqs [ set 1 (loc A_QTY), set 2 (loc T_MARK), set 3 (lit POS_SCALE), mulDivCeil 1 2 3 4
+            , set 1 (loc 4), set 2 (fd 1 M_tradeFeeBps), set 3 (lit BPS_DEN), mulDivCeil 1 2 3 4, set T_FEE (loc 4) ]
+
+-- `creditTradeFee d m fee`
+abbrev pub creditFee : Val → Prog
+creditFee fee = seqs (subF 6 0 D_totalCapital fee ++ addF 6 1 M_rewardAccrued fee ++ addF 6 0 D_totalRewards fee)
+
+-- `updatePremiumEwma m qty execPrice markP oiRef` (oiRef a value)
+abbrev pub premiumFill : Val → Prog
+premiumFill oiRef = ite (vor (vor (veq (loc A_EXEC) (lit 0)) (veq (loc T_MARK) (lit 0))) (veq oiRef (lit 0))) skip
+  (ite (veq (fd 1 M_fundingCfg) (lit 0)) skip (seqs
+    [ ite (vle (loc T_MARK) (loc A_EXEC)) (set H_X (bin osub (loc A_EXEC) (loc T_MARK))) (set H_X (bin osub (loc T_MARK) (loc A_EXEC)))
+    , set H_X (bin odiv (bin omul (loc H_X) (lit POS_SCALE)) (loc T_MARK))
+    , set H_Y (bin omul (fd 1 M_maxMoveBps) (lit 100))
+    , set H_Z (fd 1 M_premiumEwma), ite (veq (loc H_Z) (lit 0)) (set H_Z (lit PREM_ZERO)) skip
+    , minL H_X (loc H_X) (loc H_Y)
+    , ite (vle (loc T_MARK) (loc A_EXEC)) (set H_X (bin oadd (lit PREM_ZERO) (loc H_X))) (set H_X (bin osub (lit PREM_ZERO) (loc H_X)))
+    , set H_Y (bin odiv (bin omul (loc A_QTY) (lit POS_SCALE)) oiRef), minL H_Y (loc H_Y) (lit MAX_PREM_WEIGHT_E6)
+    , ite (vle (loc H_Z) (loc H_X))
+        (set H_Z (bin oadd (loc H_Z) (bin odiv (bin omul (bin osub (loc H_X) (loc H_Z)) (loc H_Y)) (lit POS_SCALE))))
+        (set H_Z (bin osub (loc H_Z) (bin odiv (bin omul (bin osub (loc H_Z) (loc H_X)) (loc H_Y)) (lit POS_SCALE))))
+    , wfld 1 8 (lit M_premiumEwma) (loc H_Z) ]))
+
+-- `creditLegRaw m p slot targetSide rawAdd CUR` (slot, rawAdd in locals)
+abbrev pub creditLeg : ℕ → ℕ → ℕ → ℕ → Prog
+creditLeg p slot side add = seqs (
+  [ set LEG (loc slot)
+  , ite (veq (dat p 1 (legF LEG G_side)) (lit SIDE_FLAT))
+      (seqs ([ wfld p 1 (legF LEG G_side) (lit side)
+             , wfld p 8 (legF LEG G_entryK) (cond (native.Bool.eqb side SIDE_LONG) (fd 1 M_kLong) (fd 1 M_kShort)) ]
+             ++ addF 6 1 M_activeLegs (lit 1))) skip
+  , set 6 (dat p 8 (legF LEG G_rawBasis)), req (noCarry (loc 6) (loc add)) E_OVERFLOW
+  , wfld p 8 (legF LEG G_rawBasis) (bin oadd (loc 6) (loc add))
+  , syncLeg 1 p ])
+
+-- `debitLegRaw m p slot rawSub CUR`
+abbrev pub debitLeg : ℕ → ℕ → ℕ → Prog
+debitLeg p slot sub = seqs
+  [ set LEG (loc slot)
+  , set 7 (bin osub (dat p 8 (legF LEG G_rawBasis)) (loc sub))
+  , wfld p 8 (legF LEG G_rawBasis) (loc 7)
+  , ite (veq (loc 7) (lit 0)) (seqs (wfld p 1 (legF LEG G_side) (lit SIDE_FLAT) ∷ subF 6 1 M_activeLegs (lit 1))) skip
+  , syncLeg 1 p ]
+
+-- `freeLegIfEmpty p slot`
+abbrev pub freeLeg : ℕ → ℕ → Prog
+freeLeg p slot = seq (set L_IDX (loc slot)) (freeLegIfEmpty p)
+
+-- `settleAndRefreshLeg d m p slot CUR false`
+abbrev pub settleNo : ℕ → ℕ → Prog
+settleNo p slot = seq (set LEG (loc slot)) (settleLeg 0 1 p false)
+
+-- ---- `bilateralReduceCore m fL fS slotL slotS qty redL redS CUR true` (redL, redS in T_ADDL, T_ADDS)
+abbrev pub bilateralReduce : ℕ → ℕ → Prog
+bilateralReduce fL fS = seqs
+  [ set T_OIL (fd 1 M_oiLong), set T_OIS (fd 1 M_oiShort), set T_RL (fd 1 M_rawBasisLong), set T_RS (fd 1 M_rawBasisShort)
+  , req (vand (vand (vand (vle (loc A_QTY) (loc T_OIL)) (vle (loc A_QTY) (loc T_OIS))) (vand (vlt (lit 0) (loc T_ADDL)) (vlt (lit 0) (loc T_ADDS))))
+              (vand (vle (loc T_ADDL) (loc T_RL)) (vle (loc T_ADDS) (loc T_RS)))) invalidParams
+  , set T_RL2 (dat fL 8 (legF T_SL G_rawBasis)), set T_RS2 (dat fS 8 (legF T_SS G_rawBasis))
+  , req (vand (vand (vle (loc T_ADDL) (loc T_RL2)) (vle (loc T_ADDS) (loc T_RS2))) (vand (vle (loc T_RL2) (loc T_RL)) (vle (loc T_RS2) (loc T_RS)))) invalidParams
+  , set T_OIL2 (bin osub (loc T_OIL) (loc A_QTY)), set T_OIS2 (bin osub (loc T_OIS) (loc A_QTY))
+  , req (vand (vle (loc T_OIL2) (bin osub (loc T_RL) (loc T_ADDL))) (vle (loc T_OIS2) (bin osub (loc T_RS) (loc T_ADDS)))) invalidParams
+  , set T_RL2 (bin osub (loc T_RL2) (loc T_ADDL)), set T_RS2 (bin osub (loc T_RS2) (loc T_ADDS))   -- rLegL', rLegS'
+  -- redL'
+  , set T_ADLL (loc T_ADDL)
+  , ite (vlt (lit 0) (loc T_RL2)) (seqs
+      [ legCloseCap (loc T_RL2) (loc T_OIL2) (bin osub (loc T_RL) (loc T_ADDL)) H_R
+      , ite (vlt (lit 0) (loc T_RS2)) (req (vlt (lit 0) (loc H_R)) invalidParams)
+          (ite (veq (loc H_R) (lit 0)) (set T_ADLL (dat fL 8 (legF T_SL G_rawBasis))) skip) ]) skip
+  -- redS'
+  , set T_ADLS (loc T_ADDS)
+  , ite (vlt (lit 0) (loc T_RS2)) (seqs
+      [ legCloseCap (loc T_RS2) (loc T_OIS2) (bin osub (loc T_RS) (loc T_ADDS)) H_R
+      , ite (vlt (lit 0) (loc T_RL2)) (req (vlt (lit 0) (loc H_R)) invalidParams)
+          (ite (veq (loc H_R) (lit 0)) (set T_ADLS (dat fS 8 (legF T_SS G_rawBasis))) skip) ]) skip
+  , set T_RL (bin osub (loc T_RL) (loc T_ADLL)), set T_RS (bin osub (loc T_RS) (loc T_ADLS))
+  , req (vand (vle (loc T_OIL2) (loc T_RL)) (vle (loc T_OIS2) (loc T_RS))) invalidParams
+  , deriveAdl (loc T_OIL2) (loc T_RL) T_ADDL, deriveAdl (loc T_OIS2) (loc T_RS) T_ADDS
+  , wfld 1 8 (lit M_oiLong) (loc T_OIL2), wfld 1 8 (lit M_oiShort) (loc T_OIS2)
+  , wfld 1 8 (lit M_rawBasisLong) (loc T_RL), wfld 1 8 (lit M_rawBasisShort) (loc T_RS)
+  , wfld 1 8 (lit M_adlLong) (loc T_ADDL), wfld 1 8 (lit M_adlShort) (loc T_ADDS)
+  , debitLeg fL T_SL T_ADLL, debitLeg fS T_SS T_ADLS ]
+
+-- ---- tradeCore mode 0: open / increase
+abbrev pub tradeOpen : ℕ → ℕ → List ℕ → Prog
+tradeOpen fL fS arr = seqs
+  [ req (veq (loc T_ST) (lit STATUS_ACTIVE)) invalidStatus
+  , oracleFresh 1
+  , findOrAlloc fL T_SL, findOrAlloc fS T_SS
+  , set H_X (dat fL 1 (legF T_SL G_side)), req (vor (veq (loc H_X) (lit SIDE_FLAT)) (veq (loc H_X) (lit SIDE_LONG))) invalidSide
+  , set H_X (dat fS 1 (legF T_SS G_side)), req (vor (veq (loc H_X) (lit SIDE_FLAT)) (veq (loc H_X) (lit SIDE_SHORT))) invalidSide
+  , settleNo fL T_SL, settleNo fS T_SS
+  , execSpread fL fS (lit 1)
+  , set T_OIL (fd 1 M_oiLong), set T_OIS (fd 1 M_oiShort), set T_RL (fd 1 M_rawBasisLong), set T_RS (fd 1 M_rawBasisShort)
+  , set T_MAXOI (fd 1 M_maxOi)
+  , req (noCarry (loc T_OIL) (loc A_QTY)) E_OVERFLOW, set T_OIL2 (bin oadd (loc T_OIL) (loc A_QTY))
+  , req (noCarry (loc T_OIS) (loc A_QTY)) E_OVERFLOW, set T_OIS2 (bin oadd (loc T_OIS) (loc A_QTY))
+  , req (vand (vle (loc T_OIL2) (loc T_MAXOI)) (vle (loc T_OIS2) (loc T_MAXOI))) oiLimitExceeded
+  , set T_MARK (fd 1 M_markPrice)
+  , ite (vlt (loc T_OIS2) (loc T_OIL2)) (set T_MAXOI (loc T_OIL2)) (set T_MAXOI (loc T_OIS2))
+  , set 1 (loc T_MAXOI), set 2 (loc T_MARK), set 3 (lit POS_SCALE), mulDivCeil 1 2 3 4
+  , req (vle (loc 4) (lit MAX_MKT_NOTIONAL)) oiLimitExceeded
+  , postAdlRawAdd (loc A_QTY) (loc T_OIL) (loc T_RL) T_ADDL
+  , postAdlRawAdd (loc A_QTY) (loc T_OIS) (loc T_RS) T_ADDS
+  , req (noCarry (loc T_RL) (loc T_ADDL)) E_OVERFLOW, set T_RL2 (bin oadd (loc T_RL) (loc T_ADDL))
+  , req (noCarry (loc T_RS) (loc T_ADDS)) E_OVERFLOW, set T_RS2 (bin oadd (loc T_RS) (loc T_ADDS))
+  , req (vand (vand (vle (loc T_RL2) (lit MAX_RAW)) (vle (loc T_RS2) (lit MAX_RAW))) (vand (vle (loc T_OIL2) (loc T_RL2)) (vle (loc T_OIS2) (loc T_RS2)))) oiLimitExceeded
+  , deriveAdl (loc T_OIL2) (loc T_RL2) T_ADLL, deriveAdl (loc T_OIS2) (loc T_RS2) T_ADLS
+  , set H_X (dat fL 8 (legF T_SL G_rawBasis)), req (noCarry (loc H_X) (loc T_ADDL)) E_OVERFLOW, set T_OIL (bin oadd (loc H_X) (loc T_ADDL))
+  , set H_X (dat fS 8 (legF T_SS G_rawBasis)), req (noCarry (loc H_X) (loc T_ADDS)) E_OVERFLOW, set T_OIS (bin oadd (loc H_X) (loc T_ADDS))
+  , legCloseCap (loc T_OIL) (loc T_OIL2) (loc T_RL2) H_Y, legCloseCap (loc T_OIS) (loc T_OIS2) (loc T_RS2) H_Z
+  , req (vand (vlt (lit 0) (loc H_Y)) (vlt (lit 0) (loc H_Z))) invalidParams
+  , feeP
+  , ite (vlt (lit 0) (loc T_FEE)) (seqs
+      [ set H_X (fd fL F_cap), set H_Y (fd fS F_cap)
+      , req (vand (vle (loc T_FEE) (loc H_X)) (vle (loc T_FEE) (loc H_Y))) insufficientFunds
+      , wfld fL 8 (lit F_cap) (bin osub (loc H_X) (loc T_FEE)), wfld fS 8 (lit F_cap) (bin osub (loc H_Y) (loc T_FEE))
+      , req (noCarry (loc T_FEE) (loc T_FEE)) E_OVERFLOW, set T_FEE (bin oadd (loc T_FEE) (loc T_FEE))
+      , creditFee (loc T_FEE)
+      , premiumFill (loc T_MAXOI) ]) skip
+  , wfld 1 8 (lit M_oiLong) (loc T_OIL2), wfld 1 8 (lit M_oiShort) (loc T_OIS2)
+  , wfld 1 8 (lit M_rawBasisLong) (loc T_RL2), wfld 1 8 (lit M_rawBasisShort) (loc T_RS2)
+  , wfld 1 8 (lit M_adlLong) (loc T_ADLL), wfld 1 8 (lit M_adlShort) (loc T_ADLS)
+  , creditLeg fL T_SL SIDE_LONG T_ADDL, creditLeg fS T_SS SIDE_SHORT T_ADDS
+  , requireIm fL arr, requireIm fS arr ]
+
+-- ---- tradeCore mode 1: bilateral close
+abbrev pub tradeClose : ℕ → ℕ → List ℕ → Prog
+tradeClose fL fS arr = seqs
+  [ req (vor (veq (loc T_ST) (lit STATUS_ACTIVE)) (veq (loc T_ST) (lit STATUS_WINDDOWN))) invalidStatus
+  , findLeg fL T_MID, set T_SL (loc L_IDX), findLeg fS T_MID, set T_SS (loc L_IDX)
+  , req (vand (vlt (loc T_SL) (lit MAX_LEGS)) (vlt (loc T_SS) (lit MAX_LEGS))) legNotFound
+  , req (keyAt fL (legF T_SL G_market) 1) marketMismatch, req (keyAt fS (legF T_SS G_market) 1) marketMismatch
+  , req (vand (veq (dat fL 1 (legF T_SL G_side)) (lit SIDE_LONG)) (veq (dat fS 1 (legF T_SS G_side)) (lit SIDE_SHORT))) invalidSide
+  , settleNo fL T_SL, settleNo fS T_SS
+  , set T_OIL (fd 1 M_oiLong), set T_OIS (fd 1 M_oiShort)
+  , set T_RL2 (dat fL 8 (legF T_SL G_rawBasis)), set T_RS2 (dat fS 8 (legF T_SS G_rawBasis))
+  , set T_RL (fd 1 M_rawBasisLong), set T_RS (fd 1 M_rawBasisShort)
+  , sideCapAndRed T_OIL T_RL T_RL2 A_QTY T_ADDL
+  , sideCapAndRed T_OIS T_RS T_RS2 A_QTY T_ADDS
+  , bilateralReduce fL fS
+  , execSpread fS fL (veq (loc A_WIDE) (lit 0))
+  , set T_MARK (fd 1 M_markPrice)
+  , ite (vand (vne (loc A_EXEC) (lit 0)) (vne (loc A_EXEC) (loc T_MARK)))
+      (ite (vlt (loc T_MARK) (loc A_EXEC)) (requireIm fS arr) (requireIm fL arr)) skip
+  , freeLeg fL T_SL, freeLeg fS T_SS ]
+
+-- ---- tradeCore mode 2 / 3: hand-off of a long (2) / short (3) position from fL (seller) to fS (buyer)
+abbrev pub tradeHand : ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Prog
+tradeHand fL fS arr side oiO rmO mode = seqs
+  [ req (vor (veq (loc T_ST) (lit STATUS_ACTIVE)) (veq (loc T_ST) (lit STATUS_WINDDOWN))) invalidStatus
+  , ite (veq (loc T_ST) (lit STATUS_ACTIVE)) (oracleFresh 1) skip
+  , set T_OIL (fd 1 oiO), set T_RL (fd 1 rmO)
+  , req (vand (vlt (lit 0) (loc T_OIL)) (vle (loc A_QTY) (loc T_OIL))) invalidParams
+  , findLeg fL T_MID, set T_SL (loc L_IDX)
+  , req (vlt (loc T_SL) (lit MAX_LEGS)) legNotFound
+  , req (keyAt fL (legF T_SL G_market) 1) marketMismatch
+  , req (veq (dat fL 1 (legF T_SL G_side)) (lit side)) invalidSide
+  , findOrAlloc fS T_SS
+  , set H_X (dat fS 1 (legF T_SS G_side)), req (vor (veq (loc H_X) (lit SIDE_FLAT)) (veq (loc H_X) (lit side))) invalidSide
+  , settleNo fL T_SL, settleNo fS T_SS
+  , set T_RL2 (dat fL 8 (legF T_SL G_rawBasis))
+  , sideCapAndRed T_OIL T_RL T_RL2 A_QTY T_ADDL
+  , set T_RS2 (bin osub (loc T_RL2) (loc T_ADDL))
+  , ite (vlt (lit 0) (loc T_RS2)) (seq (legCloseCap (loc T_RS2) (loc T_OIL) (loc T_RL) H_R) (req (vlt (lit 0) (loc H_R)) invalidParams)) skip
+  , debitLeg fL T_SL T_ADDL
+  , cond (native.Bool.eqb mode 2) (execSpread fS fL (lit 1)) (execSpread fL fS (lit 1))
+  , set T_MARK (fd 1 M_markPrice)
+  , feeP
+  , ite (vlt (lit 0) (loc T_FEE)) (seqs
+      [ set H_X (fd fS F_cap), req (vle (loc T_FEE) (loc H_X)) insufficientFunds
+      , wfld fS 8 (lit F_cap) (bin osub (loc H_X) (loc T_FEE))
+      , creditFee (loc T_FEE), premiumFill (loc T_OIL) ]) skip
+  , creditLeg fS T_SS side T_ADDL
+  , requireIm fS arr
+  , ite (vand (vne (loc A_EXEC) (lit 0)) (vne (loc A_EXEC) (loc T_MARK)))
+      (ite (cond (native.Bool.eqb mode 2) (vlt (loc A_EXEC) (loc T_MARK)) (vlt (loc T_MARK) (loc A_EXEC))) (requireIm fL arr) skip) skip
+  , freeLeg fL T_SL ]
+
+-- ---- `tradeCore d m fL fS args`
+unfoldable pub tradeCore : ℕ → ℕ → List ℕ → Prog
+tradeCore fL fS arr = seqs
+  [ req (vlt (lit 0) (loc A_QTY)) invalidParams
+  , set T_ST (dat 1 1 (lit M_status)), clock CUR 7, set T_MID (fd 1 M_marketId)
+  , ite (veq (loc A_MODE) (lit 0)) (tradeOpen fL fS arr)
+    (ite (veq (loc A_MODE) (lit 1)) (tradeClose fL fS arr)
+    (ite (veq (loc A_MODE) (lit 2)) (tradeHand fL fS arr SIDE_LONG M_oiLong M_rawBasisLong 2)
+    (ite (veq (loc A_MODE) (lit 3)) (tradeHand fL fS arr SIDE_SHORT M_oiShort M_rawBasisShort 3)
+      (fail invalidParams)))) ]
+
+-- ---- `legCloseCapU64 m p mid targetSide` into dst
+abbrev pub legCloseCapOf : ℕ → ℕ → ℕ → ℕ → Prog
+legCloseCapOf p side mid dst = seqs
+  [ findLeg p mid, set dst (lit 0)
+  , ite (vlt (loc L_IDX) (lit MAX_LEGS))
+      (ite (veq (dat p 1 (legF L_IDX G_side)) (lit side)) (seqs
+        [ set H_X (dat p 8 (legF L_IDX G_rawBasis))
+        , ite (veq (loc H_X) (lit 0)) skip (seqs
+            [ set H_Y (fd 1 (cond (native.Bool.eqb side SIDE_LONG) M_oiLong M_oiShort))
+            , set H_Z (fd 1 (cond (native.Bool.eqb side SIDE_LONG) M_rawBasisLong M_rawBasisShort))
+            , ite (vor (veq (loc H_Y) (lit 0)) (veq (loc H_Z) (lit 0))) skip
+                (ite (veq (loc H_Y) (loc H_Z)) (minL dst (loc H_X) (loc H_Y))
+                  (seqs [ set 1 (loc H_X), set 2 (loc H_Y), set 3 (loc H_Z), mulDiv 1 2 3 4, minL dst (loc 4) (loc H_Y) ])) ]) ]) skip) skip ]
+
+-- netted locals
+abbrev pub N_QTY : ℕ
+N_QTY = 64
+abbrev pub N_MID : ℕ
+N_MID = 65
+abbrev pub N_CB : ℕ
+N_CB = 66
+abbrev pub N_CS : ℕ
+N_CS = 67
+abbrev pub N_BOTH : ℕ
+N_BOTH = 68
+abbrev pub N_REM1 : ℕ
+N_REM1 = 69
+abbrev pub N_REM2 : ℕ
+N_REM2 = 70
+abbrev pub N_HO : ℕ
+N_HO = 71
+
+-- ---- `tradeNettedCore d m fBuyer fSeller args` (mode 4): close what both can, hand off, open the rest
+unfoldable pub tradeNetted : ℕ → ℕ → List ℕ → Prog
+tradeNetted fB fS arr = seqs
+  [ req (vlt (lit 0) (loc A_QTY)) invalidParams
+  , set N_QTY (loc A_QTY), set N_MID (fd 1 M_marketId)
+  , legCloseCapOf fB SIDE_SHORT N_MID N_CB, legCloseCapOf fS SIDE_LONG N_MID N_CS
+  , minL N_CS (loc N_CB) (loc N_CS), minL N_BOTH (loc N_QTY) (loc N_CS)
+  , ite (vlt (lit 0) (loc N_BOTH)) (seqs [ set A_MODE (lit 1), set A_QTY (loc N_BOTH), tradeCore fS fB arr ]) skip
+  , set N_REM1 (bin osub (loc N_QTY) (loc N_BOTH)), set N_REM2 (loc N_REM1)
+  , ite (vlt (lit 0) (loc N_REM1)) (seqs
+      [ legCloseCapOf fS SIDE_LONG N_MID N_CS, legCloseCapOf fB SIDE_SHORT N_MID N_CB
+      , ite (vlt (lit 0) (loc N_CS))
+          (seqs [ minL N_HO (loc N_REM1) (loc N_CS), set A_MODE (lit 2), set A_QTY (loc N_HO), tradeCore fS fB arr
+                , set N_REM2 (bin osub (loc N_REM1) (loc N_HO)) ])
+          (ite (vlt (lit 0) (loc N_CB))
+            (seqs [ minL N_HO (loc N_REM1) (loc N_CB), set A_MODE (lit 3), set A_QTY (loc N_HO), tradeCore fB fS arr
+                  , set N_REM2 (bin osub (loc N_REM1) (loc N_HO)) ]) skip) ]) skip
+  , ite (vlt (lit 0) (loc N_REM2)) (seqs [ set A_MODE (lit 0), set A_QTY (loc N_REM2), tradeCore fB fS arr ]) skip ]
+
+-- ---- Op 11 Trade. Accounts: 0 dex (W), 1 mkt (W), 2 pflL (W), 3 ownerL (S), 4 pflS (W), 5 ownerS (S; may be
+-- ownerL), then the trailing markets of the freshness checks. Data [11, mode u8, qty u64, execPrice u64?].
+abbrev pub tradeHead : List Prog
+tradeHead =
+  [ req (vle (lit 6) nacc) E_KEYS, nonDupP 1, nonDupP 2, nonDupP 3, nonDupP 4
+  , req (vnot (vor (vor (keq (kKey 5) (kKey 0)) (keq (kKey 5) (kKey 1))) (vor (keq (kKey 5) (kKey 2)) (keq (kKey 5) (kKey 4))))) aliasedAccounts
+  , req (vle (lit 10) ixlen) E_IXDATA
+  , req (signer 3) E_SIG, req (signer 5) E_SIG
+  , req (writable 0) E_ACCDATA, req (writable 1) E_ACCDATA, req (writable 2) E_ACCDATA, req (writable 4) E_ACCDATA
+  , req (vnot (keq (kKey 2) (kKey 4))) aliasedAccounts
+  , seqs crDex, seqs (ownedMagic 1 MKT_SIZE MAGIC_MARKET), seqs (ownedMagic 2 PFL_SIZE MAGIC_PORTFOLIO)
+  , seqs (ownedMagic 4 PFL_SIZE MAGIC_PORTFOLIO)
+  , req (keq (kFld 1 M_dex) (kKey 0)) dexMismatch, req (keq (kFld 2 F_dex) (kKey 0)) dexMismatch
+  , req (keq (kFld 4 F_dex) (kKey 0)) dexMismatch
+  , req (keq (kFld 2 F_owner) (kKey 3)) ownerMismatch, req (keq (kFld 4 F_owner) (kKey 5)) ownerMismatch ]
+
+unfoldable pub trade : Prog
+trade = seqs (tradeHead ++
+  [ set A_MODE (ixd 1 (lit 1)), set A_QTY (ixd 8 (lit 2))
+  , ite (vle (lit 18) ixlen) (set A_EXEC (ixd 8 (lit 10))) (set A_EXEC (lit 0))
+  , req (vle (loc A_EXEC) (lit MAX_PRICE)) invalidParams
+  , set A_WIDE (lit 1)
+  , ite (veq (loc A_MODE) (lit 4)) (tradeNetted 2 4 [ 1 ]) (tradeCore 2 4 [ 1 ]) ])

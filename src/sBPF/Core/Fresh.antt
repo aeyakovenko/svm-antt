@@ -1,0 +1,86 @@
+-- Core's portfolio freshness checks (percolator-lean `Kernels.lean` `verifyLegFreshAgainstMkt`,
+-- `verifyLegMktFresh`, `checkAllLegsFreshLoop`, `requirePortfolioIm`, `checkOracleFresh`) as Prog;
+-- percolator-antt `perc.CoreLiq.legMktFresh` / `freshAt`.
+-- INTERIM (Prog has no run-time account index yet, proposal P1 to antt-sbf): a leg's live market is
+-- searched among the literal accounts `arr` (Lean's `mktArr`); the search over the TRAILING accounts is
+-- not there, so a leg whose market is not in `arr` fails stalePortfolioLeg, which is Lean's outcome
+-- exactly when the instruction has no trailing account holding that market.
+from Prim.Native.Nat use ℕ, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond
+from svm.sBPF.Prog use Prog, Val, lit, loc, dat, dlen, keq, bin, kOwner, kProg, oadd, osub, skip, seq, set, ite, fail, loop
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.Ins use vnot, vand, vor, vle, veq, vne, vlt, noCarry
+from svm.sBPF.Core.Common use E_OWNER, E_ACCDATA, E_OVERFLOW, invalidMagic, insufficientMargin, stalePortfolioLeg, oracleStale,
+  keyAt, legF, MKT_SIZE, MAGIC_MARKET, POS_SCALE, K_SCALE, SIDE_FLAT, SIDE_LONG, MAX_LEGS,
+  M_lastOracleSlot, M_maxStaleness, M_markPrice, M_imBps, M_mmBps, M_oiLong, M_oiShort, M_rawBasisLong, M_rawBasisShort,
+  M_kLong, M_kShort, M_minMm, F_lockedMm, F_cap, F_im,
+  G_active, G_side, G_bankruptMark, G_postOracle, G_market, G_rawBasis, G_entryK, G_posPnl, G_cachedMm, G_cachedIm,
+  G_lastRefreshSlot, G_lockedMm
+from svm.sBPF.Core.Kernel use CUR, fd, effQtyCeil, marginAdl, mulDivCeilSat
+
+-- the fresh loop's leg counter
+abbrev pub FK : ℕ
+FK = 159
+
+-- `checkOracleFresh m CUR`
+abbrev pub oracleFresh : ℕ → Prog
+oracleFresh m = seqs
+  [ set 6 (fd m M_lastOracleSlot)
+  , ite (vle (loc 6) (loc CUR)) (set 7 (bin osub (loc CUR) (loc 6))) (set 7 (lit 0))
+  , req (vle (loc 7) (fd m M_maxStaleness)) oracleStale ]
+
+-- `verifyLegFreshAgainstMkt p lp m CUR requireLocked` for leg slot FK of portfolio p against market account m
+abbrev pub freshAgainst : ℕ → ℕ → Bool → Prog
+freshAgainst p m locked = seqs
+  [ req (keq (kOwner m) kProg) E_OWNER, req (veq (dlen m) (lit MKT_SIZE)) E_ACCDATA
+  , req (veq (dat m 4 (lit 0)) (lit MAGIC_MARKET)) invalidMagic
+  , set 170 (dat p 1 (legF FK G_side))
+  , ite (veq (loc 170) (lit SIDE_LONG)) (set 171 (fd m M_kLong)) (set 171 (fd m M_kShort))
+  , set 172 (dat p 8 (legF FK G_entryK)), set 173 (dat p 1 (legF FK G_bankruptMark))
+  , ite (vor (veq (loc 173) (lit 0)) (lit (cond locked 1 0)))
+      (seqs
+        [ req (veq (loc 173) (lit 0)) insufficientMargin
+        , req (veq (loc 172) (loc 171)) stalePortfolioLeg
+        , req (vor (vne (fd m M_lastOracleSlot) (loc CUR)) (veq (dat p 1 (legF FK G_postOracle)) (lit 1))) stalePortfolioLeg
+        , set 174 (dat p 8 (legF FK G_rawBasis))
+        , ite (veq (loc 170) (lit SIDE_LONG)) (seq (set 175 (fd m M_oiLong)) (set 176 (fd m M_rawBasisLong)))
+                                             (seq (set 175 (fd m M_oiShort)) (set 176 (fd m M_rawBasisShort)))
+        , set 177 (fd m M_markPrice), set 178 (fd m M_minMm)
+        , effQtyCeil (loc 174) (loc 175) (loc 176) 179
+        , marginAdl (loc 179) (loc 175) (loc 176) (loc 177) (fd m M_mmBps) (loc 178) 180
+        , ite (vand (vlt (lit 0) (loc 174)) (vlt (loc 180) (loc 178))) (set 180 (loc 178)) skip
+        , req (veq (dat p 8 (legF FK G_cachedMm)) (loc 180)) stalePortfolioLeg
+        , cond locked (seqs
+            [ marginAdl (loc 179) (loc 175) (loc 176) (loc 177) (fd m M_imBps) (loc 178) 181
+            , ite (vand (vlt (lit 0) (loc 174)) (vlt (loc 181) (loc 178))) (set 181 (loc 178)) skip
+            , req (veq (dat p 8 (legF FK G_cachedIm)) (loc 181)) stalePortfolioLeg ]) skip ])
+      (seqs
+        [ req (vlt (loc 171) (loc 172)) stalePortfolioLeg
+        , set 1 (dat p 8 (legF FK G_rawBasis)), set 2 (bin osub (loc 172) (loc 171)), set 3 (lit (POS_SCALE * K_SCALE))
+        , mulDivCeilSat
+        , set 6 (dat p 8 (legF FK G_posPnl)), set 7 (fd p F_cap), req (noCarry (loc 6) (loc 7)) E_OVERFLOW
+        , set 6 (bin oadd (loc 6) (loc 7)), set 7 (dat p 8 (legF FK G_lockedMm)), req (noCarry (loc 6) (loc 7)) E_OVERFLOW
+        , req (vlt (bin oadd (loc 6) (loc 7)) (loc 4)) stalePortfolioLeg ]) ]
+
+-- `verifyLegMktFresh`: the first account of `arr` holding the leg's market, else (INTERIM) stalePortfolioLeg
+unfoldable pub findIn : ℕ → List ℕ → Bool → Prog
+findIn p [] locked = fail stalePortfolioLeg
+findIn p (m ∷ ms) locked = ite (keyAt p (legF FK G_market) m) (freshAgainst p m locked) (findIn p ms locked)
+
+-- `checkAllLegsFreshLoop p freshCtx CUR 0 requireLocked` (freshCtx != 0)
+abbrev pub freshLoop : ℕ → List ℕ → Bool → Prog
+freshLoop p arr locked = loop MAX_LEGS FK
+  (ite (vne (dat p 1 (legF FK G_active)) (lit 0))
+    (ite (vne (dat p 1 (legF FK G_side)) (lit SIDE_FLAT))
+      (seqs
+        [ req (veq (dat p 8 (legF FK G_lastRefreshSlot)) (loc CUR)) stalePortfolioLeg
+        , cond locked (req (vand (veq (dat p 1 (legF FK G_bankruptMark)) (lit 0)) (vle (dat p 8 (legF FK G_cachedMm)) (dat p 8 (legF FK G_lockedMm)))) insufficientMargin) skip
+        , findIn p arr locked ]) skip) skip)
+
+-- `requirePortfolioIm p freshCtx CUR`
+abbrev pub requireIm : ℕ → List ℕ → Prog
+requireIm p arr = seqs
+  [ freshLoop p arr true
+  , set 6 (fd p F_cap), set 7 (fd p F_lockedMm), req (noCarry (loc 6) (loc 7)) E_OVERFLOW
+  , req (vle (fd p F_im) (bin oadd (loc 6) (loc 7))) insufficientMargin ]
