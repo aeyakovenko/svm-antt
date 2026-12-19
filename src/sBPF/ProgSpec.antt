@@ -109,3 +109,94 @@ ev-evL e db l (svm.sBPF.Prog.keq a b) = let x = kL e db a in let y = kL e db b i
 ev-evL e db l (svm.sBPF.Prog.bin op a b) = let x = evL e db l a in let y = evL e db l b in
   gbind x.0 x.1 _ _ (ev-evL e db l a) ∙ ap (gthen x.0) (gbind y.0 y.1 _ _ (ev-evL e db l b)) ∙ gg x.0 y.0 _
 ev-evL e db l (svm.sBPF.Prog.kw i k) = acc-bind e.ix i _
+
+-- ---- statements
+-- a data write's tests (account, permission, bounds) and the written state
+unfoldable pub wdataL : Env → Db → ℕ → ℕ → ℕ → ℕ → Lg Db
+wdataL e db i w off v = (accT e.ix i ++ ((svm.sBPF.Prog.canChange e db i (key e.ix i), E_IMMUTABLE) ∷ (fits off w (length (db (key e.ix i)).bytes), E_SMALL) ∷ []),
+  put w db (key e.ix i) off v)
+
+pub wdata-L : (e : Env) (db : Db) (i w off v : ℕ) → svm.sBPF.Prog.wdata e db i w off v ≡ gthen (wdataL e db i w off v).0 (ok (wdataL e db i w off v).1)
+unfolding svm.sBPF.Prog.wdata wdataL gthen
+wdata-L e db i w off v = acc-bind e.ix i _ ∙ gg (accT e.ix i) ((svm.sBPF.Prog.canChange e db i (key e.ix i), E_IMMUTABLE) ∷ (fits off w (length (db (key e.ix i)).bytes), E_SMALL) ∷ []) (put w db (key e.ix i) off v)
+
+pub withDb-g : (l : Loc) (cs : List (Bool × ℕ)) (x : Res Db) → svm.sBPF.Prog.withDb l (gthen cs x) ≡ gthen cs (svm.sBPF.Prog.withDb l x)
+unfolding gthen svm.sBPF.Prog.withDb
+withDb-g l [] x = refl
+withDb-g l ((true, c) ∷ cs) x = withDb-g l cs x
+withDb-g l ((false, c) ∷ cs) x = refl
+
+-- a whole result as tests: none when it succeeds, its error when not (the CPI, for now)
+unfoldable pub resL : {A : Type 0} → Res A → A → Lg A
+resL (ok a) d = ([], a)
+resL (err c) d = ((false, c) ∷ [], d)
+
+pub res-L : {A : Type 0} (r : Res A) (d : A) → r ≡ gthen (resL r d).0 (ok (resL r d).1)
+unfolding resL gthen
+res-L (ok a) d = refl
+res-L (err c) d = refl
+
+-- a loop: the rounds' tests in order
+unfoldable pub iterLg : (PS → Lg PS) → ℕ → ℕ → ℕ → PS → Lg PS
+iterLg f n k zero t = ([], t)
+iterLg f n k (suc fu) t = cond (ltb (t.1 k) n)
+  ((f t).0 ++ (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).0,
+   (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1)
+  ([], t)
+
+-- THE LOGGED SEMANTICS
+unfoldable pub ex : Env → Prog → PS → Lg PS
+ex e svm.sBPF.Prog.skip s = ([], s)
+ex e (svm.sBPF.Prog.seq p q) s = ((ex e p s).0 ++ (ex e q (ex e p s).1).0, (ex e q (ex e p s).1).1)
+ex e (svm.sBPF.Prog.set n v) s = ((evL e s.0 s.1 v).0, (s.0, setL s.1 n (evL e s.0 s.1 v).1))
+ex e (svm.sBPF.Prog.ite v p q) s = ((evL e s.0 s.1 v).0 ++ (cond (eqb (evL e s.0 s.1 v).1 0) (ex e q s) (ex e p s)).0,
+  (cond (eqb (evL e s.0 s.1 v).1 0) (ex e q s) (ex e p s)).1)
+ex e (svm.sBPF.Prog.fail c) s = ((false, c) ∷ [], s)
+ex e (svm.sBPF.Prog.wfld i w o v) s = ((evL e s.0 s.1 o).0 ++ ((evL e s.0 s.1 v).0 ++ (wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).0),
+  ((wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).1, s.1))
+ex e (svm.sBPF.Prog.wkey i o r) s = ((kL e s.0 r).0 ++ (wdataL e s.0 i 32 o (kL e s.0 r).1).0, ((wdataL e s.0 i 32 o (kL e s.0 r).1).1, s.1))
+ex e (svm.sBPF.Prog.wlam i v) s = ((evL e s.0 s.1 v).0 ++ accT e.ix i, (upd s.0 (key e.ix i) (record (s.0 (key e.ix i)) { lamports = (evL e s.0 s.1 v).1 }), s.1))
+ex e (svm.sBPF.Prog.loop n k b) s = iterLg (λ t. ex e b t) n k n (s.0, setL s.1 k 0)
+ex e (svm.sBPF.Prog.clock a b) s = ([], (s.0, setL (setL s.1 a e.ix.slot) b e.ts))
+ex e (svm.sBPF.Prog.log5 a b c d f) s = ([], s)
+ex e (svm.sBPF.Prog.invoke pid ms ds sd) s = resL (exec e (svm.sBPF.Prog.invoke pid ms ds sd) s) s
+
+pub cond-g : (c : Bool) (P Q : Res PS) (X Y : Lg PS) → P ≡ gthen X.0 (ok X.1) → Q ≡ gthen Y.0 (ok Y.1)
+  → cond c P Q ≡ gthen (cond c X Y).0 (ok (cond c X Y).1)
+cond-g true P Q X Y hp hq = hp
+cond-g false P Q X Y hp hq = hq
+
+pub iter-g : (f : PS → Res PS) (g : PS → Lg PS) → ((t : PS) → f t ≡ gthen (g t).0 (ok (g t).1)) → (n k fu : ℕ) (t : PS)
+  → svm.sBPF.Prog.iterL f n k fu t ≡ gthen (iterLg g n k fu t).0 (ok (iterLg g n k fu t).1)
+unfolding svm.sBPF.Prog.iterL iterLg gthen
+iter-g f g h n k zero t = refl
+iter-g f g h n k (suc fu) t = cond-g (ltb (t.1 k) n) _ _ _ _
+  (gbind (g t).0 (g t).1 _ _ (h t) ∙ ap (gthen (g t).0) (iter-g f g h n k fu _) ∙ gg (g t).0 _ _) refl
+
+-- THE THEOREM: a run is its tests, then its final state
+pub exec-ex : (e : Env) (p : Prog) (s : PS) → exec e p s ≡ gthen (ex e p s).0 (ok (ex e p s).1)
+unfolding exec ex gthen svm.sBPF.Prog.withDb
+exec-ex e svm.sBPF.Prog.skip s = refl
+exec-ex e (svm.sBPF.Prog.seq p q) s = gbind (ex e p s).0 (ex e p s).1 _ _ (exec-ex e p s) ∙ ap (gthen (ex e p s).0) (exec-ex e q _) ∙ gg (ex e p s).0 _ _
+exec-ex e (svm.sBPF.Prog.set n v) s = gbind (evL e s.0 s.1 v).0 (evL e s.0 s.1 v).1 _ _ (ev-evL e s.0 s.1 v)
+exec-ex e (svm.sBPF.Prog.ite v p q) s = gbind (evL e s.0 s.1 v).0 (evL e s.0 s.1 v).1 _ _ (ev-evL e s.0 s.1 v)
+  ∙ ap (gthen (evL e s.0 s.1 v).0) (cond-g (eqb (evL e s.0 s.1 v).1 0) _ _ (ex e q s) (ex e p s) (exec-ex e q s) (exec-ex e p s)) ∙ gg (evL e s.0 s.1 v).0 _ _
+exec-ex e (svm.sBPF.Prog.fail c) s = refl
+exec-ex e (svm.sBPF.Prog.wfld i w o v) s =
+  let a = evL e s.0 s.1 o in let b = evL e s.0 s.1 v in let d = wdataL e s.0 i w a.1 b.1 in
+  gbind a.0 a.1 _ _ (ev-evL e s.0 s.1 o) ∙ ap (gthen a.0) (gbind b.0 b.1 _ _ (ev-evL e s.0 s.1 v)
+    ∙ ap (gthen b.0) (ap (svm.sBPF.Prog.withDb s.1) (wdata-L e s.0 i w a.1 b.1) ∙ withDb-g s.1 d.0 (ok d.1)) ∙ gg b.0 d.0 _) ∙ gg a.0 _ _
+exec-ex e (svm.sBPF.Prog.wkey i o r) s =
+  let x = kL e s.0 r in let d = wdataL e s.0 i 32 o x.1 in
+  gbind x.0 x.1 _ _ (kref-kL e s.0 r) ∙ ap (gthen x.0) (ap (svm.sBPF.Prog.withDb s.1) (wdata-L e s.0 i 32 o x.1) ∙ withDb-g s.1 d.0 (ok d.1)) ∙ gg x.0 d.0 _
+exec-ex e (svm.sBPF.Prog.wlam i v) s = gbind (evL e s.0 s.1 v).0 (evL e s.0 s.1 v).1 _ _ (ev-evL e s.0 s.1 v)
+  ∙ ap (gthen (evL e s.0 s.1 v).0) (acc-bind e.ix i _) ∙ gg (evL e s.0 s.1 v).0 (accT e.ix i) _
+exec-ex e (svm.sBPF.Prog.loop n k b) s = iter-g (λ t. exec e b t) (λ t. ex e b t) (λ t. exec-ex e b t) n k n _
+exec-ex e (svm.sBPF.Prog.clock a b) s = refl
+exec-ex e (svm.sBPF.Prog.log5 a b c d f) s = refl
+exec-ex e (svm.sBPF.Prog.invoke pid ms ds sd) s = res-L _ s
+
+-- a program's result: its tests from the initial state, then its final accounts
+pub runP-ex : (e : Env) (p : Prog) (db : Db) → svm.sBPF.Prog.runP e p db ≡ gthen (ex e p (db, λ j. 0)).0 (ok (ex e p (db, λ j. 0)).1.0)
+unfolding svm.sBPF.Prog.runP
+runP-ex e p db = gbind (ex e p (db, λ j. 0)).0 (ex e p (db, λ j. 0)).1 _ _ (exec-ex e p (db, λ j. 0))
