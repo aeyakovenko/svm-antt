@@ -44,7 +44,7 @@ slotHdr s w k a = [ 255, bit s, bit w, bit a.executable, 0, 0, 0, 0 ] ++ (le 32 
 
 -- realloc room, alignment, rent epoch
 unfoldable pub slotTail : ℕ → List ℕ
-slotTail len = replicate (maxPermittedDataIncrease + ((len + 7) / 8 * 8 - len)) 0 ++ le 8 0
+slotTail len = replicate (maxPermittedDataIncrease + ((len + 7) / 8 * 8 - len)) 0 ++ le 8 18446744073709551615
 
 unfoldable pub fullSlot : Bool → Bool → ℕ → Account → List ℕ
 fullSlot s w k a = slotHdr s w k a ++ (a.bytes ++ slotTail (length a.bytes))
@@ -63,7 +63,20 @@ unfoldable pub slots : Ix → Db → ℕ → ℕ → List ℕ
 slots ix db j zero = []
 slots ix db j (suc n) = slotAt ix db j ++ slots ix db (suc j) n
 
--- the serialized input of instruction `ix` over database `db`
+-- SIMD-0449 (`direct_account_pointers_in_program_input`, live): after the program id, zero bytes
+-- to the next multiple of 8 of the buffer offset, then one u64 per instruction account: the VM
+-- address (MM_INPUT + offset) of its slot, a duplicate's being its first occurrence's slot
+-- (serialization.rs 538-600; confirmed on LiteSVM, tools/difftest --probe-tail)
+unfoldable pub ptrs : Ix → Db → ℕ → ℕ → List ℕ
+ptrs ix db j zero = []
+ptrs ix db j (suc n) = le 8 (17179869184 + 8 + length (slots ix db 0 (firstIdx (key ix j) ix.accs))) ++ ptrs ix db (suc j) n
+
+unfoldable pub ptrTail : Ix → Db → List ℕ
+ptrTail ix db = let L = 8 + length (slots ix db 0 (nAccs ix)) + 8 + ixLen ix + 32 in
+  replicate ((L + 7) / 8 * 8 - L) 0 ++ ptrs ix db 0 (nAccs ix)
+
+-- the serialized input of instruction `ix` over database `db`, up to the program id (the part every
+-- program reads; the byte-level refinement and the compiler proofs are stated over it)
 unfoldable pub image : Ix → Db → List ℕ
 image ix db = le 8 (nAccs ix) ++ (slots ix db 0 (nAccs ix) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)))
 
@@ -548,3 +561,7 @@ firstIdx-get (x ∷ xs) (suc j) m p =
 pub firstIdx-nodup : (ix : Ix) (i : ℕ) → isDup ix i ≡ false → i < nAccs ix → firstIdx (key ix i) ix.accs ≡ i
 unfolding key isDup
 firstIdx-nodup ix i d h = firstIdx-get ix.accs i d h
+
+-- THE WHOLE serialized input as mainnet builds it: `image` and the SIMD-0449 pointer array
+unfoldable pub imageFull : Ix → Db → List ℕ
+imageFull ix db = image ix db ++ ptrTail ix db
