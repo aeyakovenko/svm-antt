@@ -23,6 +23,9 @@ ops (0-2) are next.
 | `src/sBPF/Examples.antt` | example programs (`sinkProg` exercises every construct) |
 | `src/sBPF/Diff.antt` | summaries for differential tests: `runP`, and the machine on the compiled code (`runM`) |
 | `src/sBPF/Hoare.antt` | M4: block-spec calculus over `Isa.run` (sequence, guard, skip, if-then-else, ghost/pure rules, per-instruction steps, region loads/stores) |
+| `src/sBPF/StepB.antt` | step bounds: forward segments within their length (truncation), bounded specs `SpecB` (seq / ite / one) |
+| `src/sBPF/MeterSim.antt` | the instruction meter by simulation: `simN`, the host law of the runtime's host (`rt-law`), the callee premise `CallLaw` |
+| `src/sBPF/Meter.antt` | **the budget statement** `runCodeM-S`; the shipped module's ops at `KIns X`; `meter-check`'s evaluations |
 | `src/sBPF/Words.antt` | M4: little-endian word splitting (32-byte values as four u64 words, xor/or zero test, Clock buffer) |
 | `src/sBPF/Layout.antt` | M4: the serialized image and the loader's permission table at every address the code touches |
 | `src/sBPF/Sim.antt` | M4: the simulation relation `Rep` (machine state ↔ Prog state) and its laws |
@@ -137,7 +140,7 @@ and duplicate stubs).
 | `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
 | `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |
 | `Prog` semantics | the meaning of programs | it is the specification |
-| compute budget | the strict theorems' "costP p ≤ cu ⇒ halts" counts syscall and CPI charges only. There is no per-instruction meter (RUNTIME.md D15), and the CPI callee consumes 0 CU (`liftC`); on chain Core and SPL draw from the same meter before the event log | a statement about this model's budget, not the on-chain one |
+| compute budget | the metered machine (`Machine.rtCfgM`: 1 CU before each instruction, on the meter the syscalls charge; spent: PFC) and the callee's CU (`Ctx.cuse`, charged by `liftC` on the same meter) are the model; the callee's CU is a premise (`CUB X B`: at most B per call, within the CPI budget CPI_COST = 10,000), not derived from Core's bytes | `tools/sbpf/meter-check` (LiteSVM: 1192 ok / 1191 PFC / 1092 CBE on close-ok) |
 | callees of CPIs | Core and SPL Token run as their percolator-antt / svm-antt models (`perc.Global.coreCallee`, `svm.Spl.tokenProgram`), not as their deployed bytes | Core in Prog (later) replaces Core's model by certified bytes; SPL Token stays a model. Differential tests and the devnet runs swap only the InsuranceModule ELF |
 
 ### Size (lines of AnTT)
@@ -397,17 +400,17 @@ Open:
 
 `CorrectS.runCode-S`: on antt-rt's machine, a program that takes no invoke on its path (`NoInvAt`) and has at least `costP p` compute units HALTS, with the program's result (accounts imaged, r0 = 0) or its error code. There is no fault disjunct.
 
-`insFull-runCode-S` instantiates it for the shipped module: any instruction whose op byte is past 2 (CloseReceipt, RequestWithdraw, CancelWithdraw, or a rejected op), with cu ≥ 30,100 (`insFull-cost`: InitPool's three CPIs and its event, the largest path), halts. There is no premise on any callee.
+`Meter.ins345-bytesM` instantiates it (metered, below) for the shipped module: any instruction whose op byte is past 2 (CloseReceipt, RequestWithdraw, CancelWithdraw, or a rejected op) with `KIns X` CU halts (`insFull-cost` = 30,100: InitPool's three CPIs and its event, the largest path).
 
-Non-vacuity: `close-witness` is a concrete CloseReceipt whose Prog run succeeds by refl (receipt tombstoned, lamports to the owner). The bytes halt with r0 = 0 and exactly that state imaged.
+Non-vacuity: `Meter.close-witnessM` is a concrete CloseReceipt whose Prog run succeeds by refl (receipt tombstoned, lamports to the owner). With 49,636 CU the bytes halt with r0 = 0 and exactly that state imaged.
 
 How:
 - `CorrectI` is indexed by a strict flag `sm`: the fault disjunct is `RR sm` (One, or ⊥), and the budget `K` (Pre K ≤ cu, Post K − costP p ≤ cu) is tracked;
 - syscall-free pieces are lifted from `RtLift.refCfgZ`, a reference machine whose host refuses every syscall, so `HQ` is vacuous with R = ⊥ and the runtime's run is the reference's exactly (`leafS`);
 - clock and log5 use the runtime host's own answer given 140 / 100 CU (`clkS`, `logS`, over `CorrectP.clk-pre` / `clk-post` / `log-pre`);
-- the CU model is syscall and CPI charges only: the per-instruction meter is not modelled (RUNTIME.md D15).
+- these chains run on the unmetered machine (rtCfg); the metered statements follow by simulation (`MeterSim`, below).
 
-Deposit (op 1), strict: `InsS.deposit-runCode-S`, instantiated for the world in percolator-antt as `Bin.InsCall.deposit-runCode-S`. With ≥ 30,100 CU, the bytes halt with the handlers' result or their error, and abort only where the handlers err (a callee error: the strict fault side is `FR`, "faulted ⇒ Prog errs").
+Deposit (op 1), strict: `Meter.deposit-bytesM`, instantiated for the world in percolator-antt as `Bin.InsCall.deposit-runCode-S`. With `KIns X` CU, the bytes halt with the handlers' result or their error, and abort only where the handlers err (a callee error: the strict fault side is `FR`, "faulted ⇒ Prog errs").
 
 Pieces:
 - `CpiDec.decode-fwd`: decodeC accepts the frame cpPre writes;
@@ -415,40 +418,45 @@ Pieces:
 - `CorrectS.sys-okS` / `invS` (`AccS`);
 - `acc-of` / `acc-db0`: the stages from start facts.
 
-The extra premises are client / runtime facts: the transaction holds the CPI's accounts, the instruction grants its privileges, Core is not re-entered, depth < 5, and the accounts are short enough for the CPI's charges (CPI_COST = 10,000). `deposit-reachS` discharges them all for the funded Deposit at top level, and the bytes halt with r0 = 0 and exactly the CPI-moved state.
+The extra premises are client / runtime facts: the transaction holds the CPI's accounts, the instruction grants its privileges, Core is not re-entered, depth < 5, and the accounts are short enough for the CPI's charges plus the callee's CU bound B (`CUB X B`; stage charges + B ≤ CPI_COST = 10,000). `deposit-reachS` discharges them all for the funded Deposit at top level, and the bytes halt with r0 = 0 and exactly the CPI-moved state.
 
-Withdraw (op 2), strict: `WdStrict.withdraw-runCode-S` (seeds, frame and PDA tie: see the bridges section below).
+Withdraw (op 2), strict: `Meter.withdraw-bytesM` (seeds, frame and PDA tie: see the bridges section below).
 
-Status, ops 1-5 (Deposit, Withdraw, Close, Request, Cancel: every LP-fund op, the exit included): with ≥ 30,100 CU the shipped bytes HALT with exactly what `perc.Global.world` runs for the module, or its error, with no fault disjunct (`deposit-bytes-world`, `withdraw-bytes-world`, `ins345-bytes-world`). The CU model counts syscall and CPI charges only.
+Status, ops 1-5 (Deposit, Withdraw, Close, Request, Cancel: every LP-fund op, the exit included): on the metered machine with `KIns X` = 49,582 + 27 per account CU the shipped bytes HALT with exactly what `perc.Global.world` runs for the module, or its error, aborting only where the world errs (`deposit-bytes-world`, `withdraw-bytes-world`, `ins345-bytes-world`).
 
-Open:
-- the per-instruction CU meter (TCB, RUNTIME.md D15): 1 CU per executed sBPF instruction, a static worst-case count per op, a bound for the callees' charges;
-- InitPool (two-db Rep).
+Open: InitPool (two-db Rep).
 
-## The instruction meter (in progress, RUNTIME.md D15)
+## The instruction meter (RUNTIME.md D15)
 
-`Runtime.Machine.runCodeM`: the machine with Agave's instruction meter, 1 CU per executed instruction charged before it runs (`tick` / `stepM` / `runM`), on the same meter as the syscall and CPI charges; a spent meter faults with ProgramFailedToComplete. `tools/sbpf/meter-check` evaluates it (`sBPF.Meter.meterClose`) against LiteSVM on close-ok: 1192 CU in both (1092 instructions + the event's 100), and at budgets 1191 / 1092 both fail ProgramFailedToComplete / ComputationalBudgetExceeded.
+`Machine.rtCfgM` is rtCfg with Agave's instruction meter: `Isa.step` charges `CfgH.tick` before each instruction, 1 CU on `HS.cu` (the meter the syscalls and the CPI charge); a spent meter faults, which `endM` reports as ProgramFailedToComplete. `runCodeM` runs it. `tools/sbpf/meter-check` evaluates it (`Meter.meterClose`) against LiteSVM on close-ok: 1192 CU in both (1092 instructions + the event's 100); at 1191 / 1092 both fail ProgramFailedToComplete / ComputationalBudgetExceeded.
 
-Step bounds (`sBPF.StepB`): forward code (`fwdI`: jumps with forward offsets, no calls) moves the pc forward or stops at every step (`step-fw`); `spec-bound` turns a Spec proved on the code truncated after a forward segment into one that holds on the whole code within `length c` steps (the truncation makes the Spec's witness the first exit).
+THE BUDGET STATEMENT, `Meter.runCodeM-S`: with costP p + stepsS X p CU on the metered machine, the bytes halt with the program's result or its error code, aborting only where the program errs. For the shipped module (`insFull-M`, ops: `ins345-bytesM`, `deposit-bytesM`, `withdraw-bytesM`): `KIns X = 49,582 + 27 · nAccs` (30,100 + insnP insFull 19,468 + the prologue 12 + 27 · nAccs + the epilogue 2; `insnP-insFull`, `stepsS-ins`).
 
-Plan: (1) bounded leaves: compile-ok's leaf Specs instantiated at the truncated code, through `spec-bound`, for loop-free leaves; loops (Prog `loop`, the prologue's account walk, at most 255) counted by their iteration bound; (2) the strict chain (CorrectS) carries the step count, so a static `insnP p` joins `costP p`; (3) the metered run equals the unmetered one shifted by the steps once every host answer is shift-invariant in cu (clock, log, invoke with a callee charging at most B_core); (4) the ops 1-5 theorems at K = charges + B_core + insnP(insFull).
+The static count (`stepsS X p = prologueB (nAccs) + insnP p + 2`):
+- `StepB.SpecB`: a Spec with at most b steps; `specB-fwd` / `spec-bound`: a forward segment's Spec proved on the code truncated after it holds within its length (the truncation makes the witness the first exit); `specB-seq` / `specB-ite` (2 + max of the branches) / `specB-one`;
+- `CorrectP.cp-okB`: every well-formed statement within `insnP p` (leaves and expressions forward: `fwd-cv`, `fwd-leaf`; a loop n·(body + 6) + 3); `cp-okH` is its corollary;
+- the strict chain (`CorrectS.cpS-ok`) carries it: leaves through `Lift.spec-uB` (the runtime's run is as long as the reference's), clock / log5 by truncation, invoke as the forward pre-part (`fwd-pre`) + the syscall; `Prologue.prologue-okB` (one round of 27 per account); `epi-ok` (+2).
+
+The meter, by simulation (`MeterSim.simN`): the metered run is the unmetered one (`rtCfg`, where the chain is proved) with the meter d lower, or it faults where the unmetered run ends with less than its instruction count left (or faults itself). Premises: `HostLaw` (a syscall on a lower meter answers alike, the meter lowered alike, or refuses), proved for the runtime's host on Clock, sol_log_64_ and sol_invoke_signed_c (`rt-law`: only `charge` and the callee read the meter: `chg-law`, `cpiStep-law`, `cpi-law`), for code whose syscalls are those (`sysAll`, `insFull-sys` by refl); the callee premise `CallLaw` (`liftC-law`: the charging lift meets it). `compile-ok-S` exports the success path's meter (≥ cu − costP p), which rules out an early fault there.
+
+The callee's CU: `CpiStep.liftC u callee` charges `u cix d` before running the callee (`Ctx.cuse`); `CorrectS.CUB X B` bounds it, and the CPI budget premise is stage charges + B ≤ CPI_COST, so costP is unchanged. The witnesses use cuse = 0.
 
 ## Shipped bytes = the world's run (bridges)
 
-`perc.Bin.Ins.ins345-bytes-world`: on Close / Request / Cancel (op byte ≥ 3), with 30,100 CU, the shipped bytes halt with exactly what `perc.Global.world` runs for the module. The chain:
+`perc.Bin.Ins.ins345-bytes-world`: on Close / Request / Cancel (op byte ≥ 3), with `KIns X` CU on the metered machine, the shipped bytes halt with exactly what `perc.Global.world` runs for the module. The chain:
 - `InsS.insFull-is-ins`: the shipped module's Prog is the pilot `insProg` on op > 2;
 - `InsBridge.ins-bridge`: `insProg` = `insModel` (InsSpec);
 - `Bin.Ins.world-ins345`: the world's run of the module = `insModel` on op ≥ 3;
-- `CorrectS.insFull-runCode-S`.
+- `Meter.ins345-bytesM`.
 
 `perc.Bin.InsCall.deposit-bytes-world`: on Deposit (op byte 1), under `deposit-runCode-S`'s premises, the shipped bytes halt with exactly what the world runs for the module (its Deposit, with the CPI to the world's Core) or its error, and abort only where the world errs. The chain:
 - `InsBridgeD.deposit-bridge`: `depositL` from any locals with 1 / 13 zero = `InsSpec.deposit e.callee` (`InsBridgeD.insFull-deposit`: through the dispatcher). It is composed from parts `dep-p1` .. `dep-p6` and `dep-inv`, each a statement range proved equal to the model's requires (`gK cs r`, r behind the requires cs) in CPS form; every require is checked in the model's order, the effects are the model's (`checks-split`, `E5` / `E6`, `e5-rd`), and the CPI instruction is the model's `coreIx` (`cpi-dep`). Premises: program-owned accounts are not executable, keys < 2^256 (both in `WfX` / `NX`);
-- `InsS.deposit-bytes`: the strict run transported to `InsSpec.deposit X.callee` (`OutG`, `out-to`);
+- `Meter.deposit-bytesM`: the metered strict run transported to `InsSpec.deposit X.callee` (`OutG`, `out-to`);
 - `Bin.Ins.world-ins1` + `deposit-same`: the world's run of the module on op 1 is that Deposit with `X.callee` = the world's Core callee.
 
 Witness: `Bin.InsCall.deposit-world-witness`, where the world's run succeeds with `gDp` and the bytes meet every premise.
 
-`perc.Bin.InsCall.withdraw-bytes-world`: on Withdraw (op byte 2), when the bytes halt it is with exactly what the world runs for the module (its Withdraw: the burn, the queue consume, the pool-signed payout CPI to the world's Core) or its error. Chain: `InsBridgeW.withdraw-bridge` / `insFull-withdraw` (parts `wd-p1` .. `wd-p5`, `wd-inv`: the 677ca71 check order, the effects, all four seed variants of the CPI give the model's `withdrawCpi`), `InsS.out-toI`, `Bin.Ins.world-ins2` + `withdraw-same`. It is strict: the bytes halt without abort (`WdStrict.withdraw-runCode-S`). The pieces:
+`perc.Bin.InsCall.withdraw-bytes-world`: on Withdraw (op byte 2), when the bytes halt it is with exactly what the world runs for the module (its Withdraw: the burn, the queue consume, the pool-signed payout CPI to the world's Core) or its error. Chain: `InsBridgeW.withdraw-bridge` / `insFull-withdraw` (parts `wd-p1` .. `wd-p5`, `wd-inv`: the 677ca71 check order, the effects, all four seed variants of the CPI give the model's `withdrawCpi`), `InsS.out-toI`, `Bin.Ins.world-ins2` + `withdraw-same`. It is strict: the bytes halt without abort (`Meter.withdraw-bytesM`). The pieces:
 - the strict invoke chain takes signer seeds (`CpiSeeds.decode-fwd`: the runtime decodes the code's signer group and seed slices as `sgB`, the seeds' model bytes: a value's 8 bytes, an account's key, a data field; `cpi-stepS` / `sys-okS` / `invS` / `AccS` / `OkAt` take any seed list);
 - `CorrectS.acc-sd`: with one seed list, the stages pass when its PDA under S is the signer the privileges allow;
 - `WdStrict`: the statements before the payout never touch the pool's seed fields (bump 4, cooldown 8..16, delay 152..160: `keep-exec`, `wdPre-wOk`), and at the payout local 1 is the pool's kind and local 9 its delay (`wd-L1`, `wd-L9`), so the seed list the code signs with is the pool's own (`wdSdX`, `seedB-wd`); `withdrawP-okAt` / `insFull-okAt-wd` meet the premises at every invoke reached; `wd-acc` discharges the stages from start facts.
