@@ -56,3 +56,41 @@ cs-split N T p j l =
   (r.0, ap (λ z. prologue ++ (Cm ++ (TR0 ++ z))) r.1 ∙ sym (ap (λ z. prologue ++ z) (std.List.append_assoc Cm TR0 Y))
      ∙ sym (std.List.append_assoc prologue (Cm ++ TR0) Y) ∙ sym (std.List.append_assoc (preT N T p) (bodies T A j) X),
    native.List.length-append (preT N T p) _ ∙ ap (λ z. z + length (bodies T A j)) (len-pre N T p) ∙ len-bodies T A (baseT N T p) j)
+
+pub drop-app : (s t : List Insn) (k : ℕ) → drop (length s + k) (s ++ t) ≡ drop k t
+unfolding drop
+drop-app [] t k = ap (λ n. drop n t) (let e : 0 + k ≡ k = omega in e)
+drop-app (x ∷ s) t k = ap (λ n. drop n ((x ∷ s) ++ t)) (let e : suc (length s) + k ≡ suc (length s + k) = omega in e) ∙ drop-app s t k
+
+pub take-app : (s t : List Insn) → take (length s) (s ++ t) ≡ s
+take-app s t = native.List.take-append_of_le (length s) s t omega ∙ native.List.take-length s
+
+-- body j in the code: its renamed block at A j, then its trailer; A (j + 1) right after
+abbrev pub cB : ℕ → (ℕ → Prog) → Prog → ℕ → List Insn
+cB N T p j = cpT j (AT N T p) (T j)
+
+pub addr-next : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → AT N T p (suc j) ≡ AT N T p j + length (cB N T p j) + 2
+unfolding addrs
+addr-next N T p j = ap (λ z. AT N T p j + z) (sym (len-body T (AT N T p) j) ∙ native.List.length-append (std.List.map svm.sBPF.Proc.rn (cB N T p j)) TR0
+  ∙ ap (λ z. z + 2) (native.List.length-map (cB N T p j) svm.sBPF.Proc.rn)) ∙ omega
+
+pub lay-at : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N
+  → (compileT N T p ≡ take (AT N T p j) (compileT N T p) ++ (std.List.map svm.sBPF.Proc.rn (cB N T p j) ++ drop (AT N T p j + length (cB N T p j)) (compileT N T p)))
+    × (length (take (AT N T p j) (compileT N T p)) ≡ AT N T p j)
+    × (drop (AT N T p j + length (cB N T p j)) (compileT N T p) ≡ alu64 amov 0 (imm 0) ∷ (exit ∷ drop (suc (suc (AT N T p j + length (cB N T p j)))) (compileT N T p)))
+    × (AT N T p (suc j) ≡ AT N T p j + length (cB N T p j) + 2)
+lay-at N T p j l =
+  let A = AT N T p in let c = cB N T p j in let cs = compileT N T p in
+  let S = cs-split N T p j l in let Hd = preT N T p ++ bodies T A j in
+  let lc : length (std.List.map svm.sBPF.Proc.rn c) ≡ length c = native.List.length-map c svm.sBPF.Proc.rn in
+  let tk : take (A j) cs ≡ Hd = ap (take (A j)) S.1 ∙ ap (λ n. take n (Hd ++ (bodyC T A j ++ S.0))) (sym S.2) ∙ take-app Hd _ in
+  let bj : bodyC T A j ++ S.0 ≡ std.List.map svm.sBPF.Proc.rn c ++ (TR0 ++ S.0) = std.List.append_assoc (std.List.map svm.sBPF.Proc.rn c) TR0 S.0 in
+  let dr : (k : ℕ) → drop (A j + k) cs ≡ drop k (bodyC T A j ++ S.0) = λ k. ap (drop (A j + k)) S.1 ∙ ap (λ n. drop (n + k) (Hd ++ (bodyC T A j ++ S.0))) (sym S.2) ∙ drop-app Hd _ k in
+  let d2 : drop (A j + length c) cs ≡ TR0 ++ S.0 = dr (length c) ∙ ap (drop (length c)) bj ∙ ap (λ n. drop n (std.List.map svm.sBPF.Proc.rn c ++ (TR0 ++ S.0))) (sym lc ∙ let e : length (std.List.map svm.sBPF.Proc.rn c) ≡ length (std.List.map svm.sBPF.Proc.rn c) + 0 = omega in e)
+    ∙ drop-app (std.List.map svm.sBPF.Proc.rn c) _ 0 in
+  let d4 : drop (suc (suc (A j + length c))) cs ≡ S.0 = ap (λ n. drop n cs) (let e : suc (suc (A j + length c)) ≡ A j + (length c + 2) = omega in e) ∙ dr (length c + 2) ∙ ap (drop (length c + 2)) bj
+    ∙ ap (λ n. drop n (std.List.map svm.sBPF.Proc.rn c ++ (TR0 ++ S.0))) (ap (λ z. z + 2) (sym lc)) ∙ drop-app (std.List.map svm.sBPF.Proc.rn c) _ 2 in
+  (S.1 ∙ ap (λ z. z ++ (bodyC T A j ++ S.0)) (sym tk) ∙ ap (λ z. take (A j) cs ++ z) (bj ∙ ap (λ z. std.List.map svm.sBPF.Proc.rn c ++ z) (sym d2)),
+   ap length tk ∙ S.2,
+   d2 ∙ ap (λ z. alu64 amov 0 (imm 0) ∷ (exit ∷ z)) (sym d4),
+   addr-next N T p j)
