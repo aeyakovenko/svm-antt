@@ -108,17 +108,30 @@ negc clt = jge
 negc cle = jgt
 negc op = jeq
 
+-- a literal that fits a jump's 32-bit immediate
+unfoldable pub immOf : Val → Bool
+immOf (lit n) = ltb n 2147483648
+immOf v = false
+
+-- the negated comparison with its operands swapped (n cmp b tested as b against n)
+unfoldable pub negs : Op → Cnd
+negs ceq = jne
+negs cne = jeq
+negs clt = svm.sBPF.Isa.jle
+negs cle = svm.sBPF.Isa.jlt
+negs op = jeq
+
 -- the condition block of an `ite` and the test that picks the else-branch
 unfoldable pub condB : List Fact → Val → List Insn
-condB F (bin op a b) = cond (isCmp op) (opnds F a b 0) (cvO F (bin op a b) 0)
+condB F (bin op a b) = cond (isCmp op) (cond (immOf b) (cvO F a 0) (cond (immOf a) (cvO F b 0) (opnds F a b 0))) (cvO F (bin op a b) 0)
 condB F v = cvO F v 0
 
 unfoldable pub condK : Val → Cnd
-condK (bin op a b) = cond (isCmp op) (negc op) jeq
+condK (bin op a b) = cond (isCmp op) (cond (immOf b) (negc op) (cond (immOf a) (negs op) (negc op))) jeq
 condK v = jeq
 
 unfoldable pub condS : Val → Src
-condS (bin op a b) = cond (isCmp op) (reg 2) (imm 0)
+condS (bin op a b) = cond (isCmp op) (cond (immOf b) (imm (litOf b)) (cond (immOf a) (imm (litOf a)) (reg 2))) (imm 0)
 condS v = imm 0
 
 -- the branches: with an empty else-branch, a jump over the then-branch (no `ja 0`)
@@ -342,16 +355,114 @@ cond-fused X C F op a b o wx co f ic wv h db L =
        (λ o2 h2 T2. cvO-ok X C F wx co f a 0 o2 wb.1 h2 db L T2)
        (λ o2 h2 T2. cvO-ok X C F wx co f b 1 o2 wb.2 h2 db L T2))
 
+pub cmp-cndS : (op : Op) (x y : ℕ) → isCmp op ≡ true → svm.sBPF.Isa.cnd (negs op) y x ≡ eqb (binop op x y) 0
+unfolding isCmp negs binop b2n svm.sBPF.Isa.cnd
+cmp-cndS ceq x y h = go (eqb x y) (eqb y x) (grind_qf (native.Bool.eqb-eq-true_iff x y, native.Bool.eqb-eq-true_iff y x))
+  where
+    go : (c d : Bool) → c ≡ d → not d ≡ eqb (cond c 1 0) 0
+    go true true e = refl
+    go false false e = refl
+    go true false e = absurd cc
+    go false true e = absurd cc
+cmp-cndS cne x y h = go (eqb x y) (eqb y x) (grind_qf (native.Bool.eqb-eq-true_iff x y, native.Bool.eqb-eq-true_iff y x))
+  where
+    go : (c d : Bool) → c ≡ d → d ≡ eqb (cond (not c) 1 0) 0
+    go true true e = refl
+    go false false e = refl
+    go true false e = absurd cc
+    go false true e = absurd cc
+cmp-cndS clt x y h = go (ltb x y) (leb y x) (grind_qf (native.Bool.ltb-eq-true_iff x y, native.Bool.leb-eq-true_iff y x))
+  where
+    go : (c d : Bool) → (c ≡ not d) → d ≡ eqb (cond c 1 0) 0
+    go true false e = refl
+    go false true e = refl
+    go true true e = absurd cc
+    go false false e = absurd cc
+cmp-cndS cle x y h = go (leb x y) (ltb y x) (grind_qf (native.Bool.ltb-eq-true_iff y x, native.Bool.leb-eq-true_iff x y))
+  where
+    go : (c d : Bool) → (c ≡ not d) → d ≡ eqb (cond c 1 0) 0
+    go true false e = refl
+    go false true e = refl
+    go true true e = absurd cc
+    go false false e = absurd cc
+cmp-cndS op x y h = absurd cc
+
+pub and-t : {a b : Bool} → a ≡ true → b ≡ true → (a && b) ≡ true
+and-t {a} {b} x y = grind_qf
+
+-- a value well formed at a depth is well formed at any smaller one
+pub wfV-dn : (v : Val) (d e : ℕ) → e ≤ d → wfV v d ≡ true → wfV v e ≡ true
+unfolding wfV
+wfV-dn (svm.sBPF.Prog.ixd w o) d e le h = and-t (and-l h) (wfV-dn o d e le (and-r {a = isW w} h))
+wfV-dn (svm.sBPF.Prog.dat i w o) d e le h =
+  and-t (and-l h) (and-t (and-l (and-r {a = ltb i 64} h)) (wfV-dn o d e le (and-r {a = isW w} (and-r {a = ltb i 64} h))))
+wfV-dn (svm.sBPF.Prog.keq a b) d e le h =
+  and-t ((ltb-eq-true_iff e 32).1 (omega (lt-of {a = d} {b = 32} (and-l h)))) (and-r {a = ltb d 32} h)
+wfV-dn (bin op a b) d e le h =
+  and-t ((ltb-eq-true_iff e 32).1 (omega (lt-of {a = d} {b = 32} (and-l h))))
+    (and-t (wfV-dn a d e le (and-l (and-r {a = ltb d 32} h))) (wfV-dn b (suc d) (suc e) (omega le) (and-r {a = wfV a d} (and-r {a = ltb d 32} h))))
+wfV-dn v d e le h = h
+
+-- a comparison with a literal right operand: r1 := a, branch against the immediate
+pub cond-immR : (X : Ctx) (C : Cfg) (F : List Fact) (op : Op) (a : Val) (n o : ℕ) → WfX X → CfgOk X C → FOk X F
+  → isCmp op ≡ true → n < 2147483648 → wfV (bin op a (lit n)) 0 ≡ true → In C o (cvO F a 0) → (db : Db) (L : Loc)
+  → Spec C o (cvO F a 0) (Rep X db L) (CondPost X db L (bin op a (lit n)) (negc op) (imm n)) (FailV X db L (bin op a (lit n)))
+cond-immR X C F op a n o wx co f ic nl wv h db L =
+  let wb = svm.sBPF.Correct.wf-bin op a (lit n) 0 wv in
+  spec-mono C o (cvO F a 0) (Pre X db L T0 0) _ _ _ _ _ (λ s z. pre0 X db L s z)
+    (λ t z. (z.0, (binop op (t.regs 1) n,
+       (svm.sBPF.Correct.ev-bin X db L op a (lit n) (t.regs 1) n z.2 (unfold ev in refl),
+        unfold svm.sBPF.Isa.operand in rw (svm.sBPF.Correct.sext32-small n nl) (cmp-cnd op (t.regs 1) n ic)))))
+    (λ t z. (z.0, svm.sBPF.Correct.ev-bin-erra X db L op a (lit n) (t.regs 0) z.1))
+    (cvO-ok X C F wx co f a 0 o wb.1 h db L T0)
+
+-- a comparison with a literal left operand: r1 := b, branch on the swapped test against the immediate
+pub cond-immL : (X : Ctx) (C : Cfg) (F : List Fact) (op : Op) (n : ℕ) (b : Val) (o : ℕ) → WfX X → CfgOk X C → FOk X F
+  → isCmp op ≡ true → n < 2147483648 → wfV (bin op (lit n) b) 0 ≡ true → In C o (cvO F b 0) → (db : Db) (L : Loc)
+  → Spec C o (cvO F b 0) (Rep X db L) (CondPost X db L (bin op (lit n) b) (negs op) (imm n)) (FailV X db L (bin op (lit n) b))
+cond-immL X C F op n b o wx co f ic nl wv h db L =
+  let wb = svm.sBPF.Correct.wf-bin op (lit n) b 0 wv in
+  let wb0 : wfV b 0 ≡ true = wfV-dn b 1 0 omega wb.2 in
+  spec-mono C o (cvO F b 0) (Pre X db L T0 0) _ _ _ _ _ (λ s z. pre0 X db L s z)
+    (λ t z. (z.0, (binop op n (t.regs 1),
+       (svm.sBPF.Correct.ev-bin X db L op (lit n) b n (t.regs 1) (unfold ev in refl) z.2,
+        unfold svm.sBPF.Isa.operand in rw (svm.sBPF.Correct.sext32-small n nl) (cmp-cndS op n (t.regs 1) ic)))))
+    (λ t z. (z.0, svm.sBPF.Correct.ev-bin-errb X db L op (lit n) b n (t.regs 0) (unfold ev in refl) z.1))
+    (cvO-ok X C F wx co f b 0 o wb0 h db L T0)
+
+pub condCmpL-ok : (X : Ctx) (C : Cfg) (F : List Fact) (op : Op) (a b : Val) (o : ℕ) → WfX X → CfgOk X C → FOk X F
+  → isCmp op ≡ true → wfV (bin op a b) 0 ≡ true → (c : Bool) → immOf a ≡ c
+  → In C o (cond c (cvO F b 0) (opnds F a b 0)) → (db : Db) (L : Loc)
+  → Spec C o (cond c (cvO F b 0) (opnds F a b 0)) (Rep X db L)
+      (CondPost X db L (bin op a b) (cond c (negs op) (negc op)) (cond c (imm (litOf a)) (reg 2))) (FailV X db L (bin op a b))
+unfolding immOf litOf
+condCmpL-ok X C F op (lit n) b o wx co f ic wv true e h db L = cond-immL X C F op n b o wx co f ic (lt-of e) wv h db L
+condCmpL-ok X C F op a b o wx co f ic wv true e h db L = absurd cc
+condCmpL-ok X C F op a b o wx co f ic wv false e h db L = cond-fused X C F op a b o wx co f ic wv h db L
+
+pub condCmp-ok : (X : Ctx) (C : Cfg) (F : List Fact) (op : Op) (a b : Val) (o : ℕ) → WfX X → CfgOk X C → FOk X F
+  → isCmp op ≡ true → wfV (bin op a b) 0 ≡ true → (c : Bool) → immOf b ≡ c
+  → In C o (cond c (cvO F a 0) (cond (immOf a) (cvO F b 0) (opnds F a b 0))) → (db : Db) (L : Loc)
+  → Spec C o (cond c (cvO F a 0) (cond (immOf a) (cvO F b 0) (opnds F a b 0))) (Rep X db L)
+      (CondPost X db L (bin op a b) (cond c (negc op) (cond (immOf a) (negs op) (negc op))) (cond c (imm (litOf b)) (cond (immOf a) (imm (litOf a)) (reg 2))))
+      (FailV X db L (bin op a b))
+unfolding immOf litOf
+condCmp-ok X C F op a (lit n) o wx co f ic wv true e h db L = cond-immR X C F op a n o wx co f ic (lt-of e) wv h db L
+condCmp-ok X C F op a b o wx co f ic wv true e h db L = absurd cc
+condCmp-ok X C F op a b o wx co f ic wv false e h db L = condCmpL-ok X C F op a b o wx co f ic wv (immOf a) refl h db L
+
 pub condB-ok : (X : Ctx) (C : Cfg) (F : List Fact) (v : Val) (o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV v 0 ≡ true
   → In C o (condB F v) → (db : Db) (L : Loc)
   → Spec C o (condB F v) (Rep X db L) (CondPost X db L v (condK v) (condS v)) (FailV X db L v)
 unfolding condB condK condS
 condB-ok X C F (bin op a b) o wx co f wv h db L = go (isCmp op) refl h
   where
-    go : (c : Bool) → isCmp op ≡ c → In C o (cond c (opnds F a b 0) (cvO F (bin op a b) 0))
-      → Spec C o (cond c (opnds F a b 0) (cvO F (bin op a b) 0)) (Rep X db L)
-          (CondPost X db L (bin op a b) (cond c (negc op) jeq) (cond c (reg 2) (imm 0))) (FailV X db L (bin op a b))
-    go true e h2 = cond-fused X C F op a b o wx co f e wv h2 db L
+    go : (c : Bool) → isCmp op ≡ c
+      → In C o (cond c (cond (immOf b) (cvO F a 0) (cond (immOf a) (cvO F b 0) (opnds F a b 0))) (cvO F (bin op a b) 0))
+      → Spec C o (cond c (cond (immOf b) (cvO F a 0) (cond (immOf a) (cvO F b 0) (opnds F a b 0))) (cvO F (bin op a b) 0)) (Rep X db L)
+          (CondPost X db L (bin op a b) (cond c (cond (immOf b) (negc op) (cond (immOf a) (negs op) (negc op))) jeq)
+             (cond c (cond (immOf b) (imm (litOf b)) (cond (immOf a) (imm (litOf a)) (reg 2))) (imm 0))) (FailV X db L (bin op a b))
+    go true e h2 = condCmp-ok X C F op a b o wx co f e wv (immOf b) refl h2 db L
     go false e h2 = cond-plain X C F (bin op a b) o wx co f wv h2 db L
 condB-ok X C F v o wx co f wv h db L = cond-plain X C F v o wx co f wv h db L
 
