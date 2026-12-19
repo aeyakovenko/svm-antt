@@ -10,6 +10,7 @@ from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd
 from std.Option use Option
+from svm.sBPF.StepB use bcase
 from svm.Account use Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind, guard, allOk
 from svm.sBPF.Prog use Prog, Val, KRef, Env, PS, Loc, Op, setL, b2n, binop, fits, ev, kref, accChk, exec, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
@@ -232,3 +233,88 @@ exec-ex e (svm.sBPF.Prog.invoke pid ms ds sd) s = res-L _ s
 pub runP-ex : (e : Env) (p : Prog) (db : Db) → svm.sBPF.Prog.runP e p db ≡ gthen (ex e p (db, λ j. 0)).0 (ok (ex e p (db, λ j. 0)).1.0)
 unfolding svm.sBPF.Prog.runP
 runP-ex e p db = gbind (ex e p (db, λ j. 0)).0 (ex e p (db, λ j. 0)).1 _ _ (exec-ex e p (db, λ j. 0))
+
+-- ---- the effects: without a CPI, the final accounts are the initial ones under the effect list (data
+-- writes and lamport sets, in order; a fork's list is the taken side's)
+unfoldable pub noCpi : Prog → Bool
+noCpi (svm.sBPF.Prog.seq p q) = noCpi p && noCpi q
+noCpi (svm.sBPF.Prog.ite v p q) = noCpi p && noCpi q
+noCpi (svm.sBPF.Prog.loop n k b) = noCpi b
+noCpi (svm.sBPF.Prog.invoke pid ms ds sd) = false
+noCpi p = true
+
+unfoldable pub iterE : (PS → Lg PS) → (PS → List svm.Contract.Eff) → ℕ → ℕ → ℕ → PS → List svm.Contract.Eff
+iterE f g n k zero t = []
+iterE f g n k (suc fu) t = cond (ltb (t.1 k) n) (g t ++ iterE f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) []
+
+unfoldable pub exE : Env → Prog → PS → List svm.Contract.Eff
+exE e (svm.sBPF.Prog.seq p q) s = exE e p s ++ exE e q (ex e p s).1
+exE e (svm.sBPF.Prog.ite v p q) s = elim (failOf q) [ std.Option.some c ↦ exE e p s | std.Option.none ↦ elim (failOf p)
+  [ std.Option.some c ↦ exE e q s | std.Option.none ↦ cond (eqb (evL e s.0 s.1 v).1 0) (exE e q s) (exE e p s) ] ]
+exE e (svm.sBPF.Prog.wfld i w o v) s = svm.Contract.wfield w (key e.ix i) (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1 ∷ []
+exE e (svm.sBPF.Prog.wkey i o r) s = svm.Contract.wfield 32 (key e.ix i) o (kL e s.0 r).1 ∷ []
+exE e (svm.sBPF.Prog.wlam i v) s = svm.Contract.wlam (key e.ix i) (evL e s.0 s.1 v).1 ∷ []
+exE e (svm.sBPF.Prog.loop n k b) s = iterE (λ t. ex e b t) (λ t. exE e b t) n k n (s.0, setL s.1 k 0)
+exE e p s = []
+
+pub apply-app : (xs bs : List svm.Contract.Eff) (db : Db) → svm.Contract.apply (xs ++ bs) db ≡ svm.Contract.apply bs (svm.Contract.apply xs db)
+unfolding svm.Contract.apply
+apply-app [] bs db = refl
+apply-app (a ∷ xs) bs db = apply-app xs bs (svm.Contract.apply1 a db)
+
+pub iter-E : (f : PS → Lg PS) (g : PS → List svm.Contract.Eff) → ((t : PS) → (f t).1.0 ≡ svm.Contract.apply (g t) t.0)
+  → (n k fu : ℕ) (t : PS) → (iterLg f n k fu t).1.0 ≡ svm.Contract.apply (iterE f g n k fu t) t.0
+unfolding iterLg iterE svm.Contract.apply
+iter-E f g h n k zero t = refl
+iter-E f g h n k (suc fu) t = bcase-r (ltb (t.1 k) n) (iter-E f g h n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1)))
+  where
+    bcase-r : (b : Bool) → (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1.0
+        ≡ svm.Contract.apply (iterE f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) (f t).1.0 → (cond {A = Lg PS} b ((f t).0 ++ (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).0,
+        (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1) ([], t)).1.0
+      ≡ svm.Contract.apply (cond b (g t ++ iterE f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) []) t.0
+    bcase-r true ih = ih ∙ ap (svm.Contract.apply (iterE f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1)))) (h t) ∙ sym (apply-app (g t) (iterE f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) t.0)
+    bcase-r false ih = refl
+
+pub db-ex : (e : Env) (p : Prog) (s : PS) → noCpi p ≡ true → (ex e p s).1.0 ≡ svm.Contract.apply (exE e p s) s.0
+unfolding ex exE noCpi svm.Contract.apply svm.Contract.apply1 wdataL
+db-ex e svm.sBPF.Prog.skip s h = refl
+db-ex e (svm.sBPF.Prog.seq p q) s h = db-ex e q (ex e p s).1 (svm.sBPF.CorrectS.and-r2 h) ∙ ap (svm.Contract.apply (exE e q (ex e p s).1)) (db-ex e p s (svm.sBPF.Correct.and-l h))
+  ∙ sym (apply-app (exE e p s) (exE e q (ex e p s).1) s.0)
+db-ex e (svm.sBPF.Prog.ite v p q) s h = go (db-ex e p s (svm.sBPF.Correct.and-l h)) (db-ex e q s (svm.sBPF.CorrectS.and-r2 h)) (failOf p) (failOf q)
+  where
+    go : (ex e p s).1.0 ≡ svm.Contract.apply (exE e p s) s.0 → (ex e q s).1.0 ≡ svm.Contract.apply (exE e q s) s.0 → (fp fq : Option ℕ) → (iteL (evL e s.0 s.1 v) (ex e p s) (ex e q s) fp fq).1.0
+      ≡ svm.Contract.apply (elim fq [ std.Option.some c ↦ exE e p s | std.Option.none ↦ elim fp
+        [ std.Option.some c ↦ exE e q s | std.Option.none ↦ cond (eqb (evL e s.0 s.1 v).1 0) (exE e q s) (exE e p s) ] ]) s.0
+    go hp hq fp (std.Option.some c) = hp
+    go hp hq (std.Option.some c) std.Option.none = hq
+    go hp hq std.Option.none std.Option.none = cnd hp hq (eqb (evL e s.0 s.1 v).1 0)
+      where
+        cnd : (ex e p s).1.0 ≡ svm.Contract.apply (exE e p s) s.0 → (ex e q s).1.0 ≡ svm.Contract.apply (exE e q s) s.0
+          → (b : Bool) → (cond b (ex e q s) (ex e p s)).1.0 ≡ svm.Contract.apply (cond b (exE e q s) (exE e p s)) s.0
+        cnd hp hq true = hq
+        cnd hp hq false = hp
+db-ex e (svm.sBPF.Prog.set n v) s h = refl
+db-ex e (svm.sBPF.Prog.fail c) s h = refl
+db-ex e (svm.sBPF.Prog.wfld i w o v) s h = refl
+db-ex e (svm.sBPF.Prog.wkey i o r) s h = refl
+db-ex e (svm.sBPF.Prog.wlam i v) s h = refl
+db-ex e (svm.sBPF.Prog.loop n k b) s h = iter-E (λ t. ex e b t) (λ t. exE e b t) (λ t. db-ex e b t h) n k n _
+db-ex e (svm.sBPF.Prog.clock a b) s h = refl
+db-ex e (svm.sBPF.Prog.log5 a b c d f) s h = refl
+db-ex e (svm.sBPF.Prog.invoke pid ms ds sd) s h = svm.sBPF.CorrectI.ff h
+
+-- ---- reading a successful run: every test held, the state is ex's, and (no CPI) accounts outside the effect
+-- list's footprint are unchanged
+pub gthen-ok : {A : Type 0} (cs : List (Bool × ℕ)) (x : Res A) (a : A) → gthen cs x ≡ ok a → (allOk cs ≡ true) × (x ≡ ok a)
+unfolding gthen allOk
+gthen-ok [] x a h = (refl, h)
+gthen-ok ((true, c) ∷ cs) x a h = gthen-ok cs x a h
+gthen-ok ((false, c) ∷ cs) x a h = svm.sBPF.CorrectI.ff (ap (λ r. elim r [ ok z ↦ true | err z ↦ false ]) h)
+
+pub ex-ok : (e : Env) (p : Prog) (s t : PS) → exec e p s ≡ ok t → (allOk (ex e p s).0 ≡ true) × ((ex e p s).1 ≡ t)
+ex-ok e p s t h = let r = gthen-ok (ex e p s).0 (ok (ex e p s).1) t (sym (exec-ex e p s) ∙ h) in
+  (r.0, ap (λ z. elim z [ ok y ↦ y | err c ↦ (ex e p s).1 ]) r.1)
+
+pub ex-frame : (e : Env) (p : Prog) (s t : PS) (j : ℕ) → noCpi p ≡ true → exec e p s ≡ ok t
+  → svm.Account.mem j (svm.Contract.foot (exE e p s)) ≡ false → t.0 j ≡ s.0 j
+ex-frame e p s t j nc h m = ap (λ z. z.0 j) (sym (ex-ok e p s t h).1) ∙ ap (λ d. d j) (db-ex e p s nc) ∙ svm.Contract.apply-frame (exE e p s) s.0 j m
