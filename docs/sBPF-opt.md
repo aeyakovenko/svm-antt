@@ -220,7 +220,7 @@ statement once, as a shared block, and replaces each copy with a call site.
 |---|---|---|---|---|---|
 | `insFullElf` (plain compile) | 173,712 B | | | | — |
 | `insFullOptElf` (no sharing) | 91,872 B | 4,290 | 4,355 | 4,415 | 73/73 CPI, 104/104 |
-| `insFullShareElf`: alias checks 1–9 and mulDivF's body shared | **58,240 B** | **4,356** | **4,427** | **4,451** | 73/73 CPI (= lean r16), 104/104 |
+| `insFullShareElf`: alias checks 1–9, mulDivF's body and the repeated CPIs shared | **51,704 B** | **4,356** | **4,437** | **4,471** | 73/73 CPI (= lean r16), 104/104 |
 | lean r16 | 28,056 B | 4,561 | 4,662 | 4,503 | |
 
 - **mulDivF.** It copies its arguments to locals 56–58 and runs one argument-free body, `mdCore` (`mulDivF0` on 56–59).
@@ -232,6 +232,10 @@ statement once, as a shared block, and replaces each copy with a call site.
   - the first address goes to r3 instead of a stack temporary;
   - the word tests jump past the failure, with no 0/1 value.
   - Used by every single-key check, via `leafK` and `sc-ok`.
+- **CPIs.** `Opt/Hoist` moves a literal PDA seed value into local 190 around its invoke (`hoistP-ok`): the seed is
+  only evaluated, and the invoke keeps the locals. The pool-tag variants of wInvoke and sysSigned then contain the
+  same invoke, and `Share.invTpl` shares every CPI that occurs twice. The 73 CPI cases, PDA signing included, are
+  unchanged.
 - **Alias chains.** `req (vnot (keq a b1 ∨ … ∨ keq a bn))` keeps a's four words in r6–r9 (`Opt/KChain`, `kch-ok`).
   a is loaded once; each operand is then a table load plus four load-compare pairs.
 - **Proof status for InsFull.** The sharing checks hold by `refl` on the InsFull table (`insFullShare-sites`, `insFullShare-lay`). The end-to-end theorem waits for `invoke` to be `wfP`.
@@ -242,9 +246,9 @@ statement once, as a shared block, and replaces each copy with a call site.
 - The alias blocks: about 700 after `KChain`.
 - mdCore: 822.
 
-The invoke variants differ only in literal seeds, so sharing them needs InsFull (antt-sbf's file) to take the tag
-from a local and choose the delay seed with one `ite` around two invokes. Each invoke goes through `cp` (about 95
-instructions). An optimized invoke emitter would need antt-sbf's invoke proof first.
+After hoisting, each distinct CPI is compiled once. The floor with the current invoke code is about 50 KB. Each
+invoke goes through `cp` (about 95 instructions plus its metas, data and seeds). Getting much closer to lean's 28 KB
+needs a smaller invoke emitter, and that needs antt-sbf's invoke proof first.
 
 ## Remaining gap and next steps
 
