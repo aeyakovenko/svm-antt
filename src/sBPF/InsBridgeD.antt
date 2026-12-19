@@ -814,18 +814,17 @@ pub LQ-1 : (e : Env) (L : Loc) → LQ e L 1 ≡ L 1
 unfolding setL
 LQ-1 e L = svm.sBPF.Tail.by-cases (leb 17 (ixLen e.ix)) (λ q. rw q refl) (λ q. rw q refl)
 
-pub peek0 : (e : Env) (db : Db) (R : Prog)
-  → exec e (seq svm.sBPF.InsFull.peekK R) (db, λ j. 0) ≡ exec e R (db, setL (λ j. 0) 1 (svm.sBPF.InsSpec.kindOf e.ix db))
+pub peek0 : (e : Env) (db : Db) (L : Loc) (R : Prog) → L 1 ≡ 0
+  → exec e (seq svm.sBPF.InsFull.peekK R) (db, L) ≡ exec e R (db, setL L 1 (svm.sBPF.InsSpec.kindOf e.ix db))
 unfolding svm.sBPF.InsSpec.kindOf svm.sBPF.InsSpec.len
-peek0 e db R =
-  let L0 : Loc = λ j. 0 in
-  let z : setL L0 1 0 ≡ L0 = svm.sBPF.Opt.Frame.setL-self L0 1 in
+peek0 e db L R h1 =
+  let z : setL L 1 0 ≡ L = ap (λ v. setL L 1 v) (sym h1) ∙ svm.sBPF.Opt.Frame.setL-self L 1 in
   svm.sBPF.Tail.by-cases (leb 1 (nAccs e.ix))
-    (λ q. peek-ex e db L0 R ((leb-eq-true_iff _ _).0 q)
-      ∙ ap (λ L. exec e R (db, L)) (rw q (svm.sBPF.Tail.by-cases (ltb 5 (length (db (key e.ix 0)).bytes)) (λ q2. rw q2 refl) (λ q2. rw q2 (sym z)))))
-    (λ q. svm.sBPF.MulDiv.ex-seq e _ R (db, L0) (db, L0)
-        (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.nacc) _ skip db L0 false (unfold ev binop in rw q refl) ∙ unfold exec in refl)
-      ∙ ap (λ L. exec e R (db, L)) (rw q (sym z)))
+    (λ q. peek-ex e db L R ((leb-eq-true_iff _ _).0 q)
+      ∙ ap (λ L'. exec e R (db, L')) (rw q (svm.sBPF.Tail.by-cases (ltb 5 (length (db (key e.ix 0)).bytes)) (λ q2. rw q2 refl) (λ q2. rw q2 (sym z)))))
+    (λ q. svm.sBPF.MulDiv.ex-seq e _ R (db, L) (db, L)
+        (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.nacc) _ skip db L false (unfold ev binop in rw q refl) ∙ unfold exec in refl)
+      ∙ ap (λ L'. exec e R (db, L')) (rw q (sym z)))
 
 pub or9 : (x : ℕ) → (eqb x 9 || leb 17 x) ≡ true → 9 ≤ x
 or9 x h = svm.sBPF.Tail.by-cases (eqb x 9) (λ q. omega ((eqb-eq-true_iff x 9).0 q)) (λ q. omega ((leb-eq-true_iff 17 x).0 (std.Path.subst (λ b. (b || leb 17 x) ≡ true) q h)))
@@ -838,12 +837,13 @@ cc-of e db i nx w o = rw (w, (eqb-eq-true_iff _ _).1 o, nx (key e.ix i) o) refl
 -- ==== Op 1 Deposit: the Prog's run is the model's Deposit (the CPI callee is the environment's)
 pub deposit-bridge : (e : Env) (db : Db) → ((k : ℕ) → (db k).owner ≡ e.ix.prog → (db k).executable ≡ false)
   → ((i : ℕ) → i < nAccs e.ix → key e.ix i < W64 * W64 * W64 * W64)
-  → resDb (exec e (svm.sBPF.Examples.seqs svm.sBPF.InsFull.depositL) (db, λ j. 0)) ≡ svm.sBPF.InsSpec.deposit e.callee e.ix db
+  → (L : Loc) → L 1 ≡ 0 → L 13 ≡ 0
+  → resDb (exec e (svm.sBPF.Examples.seqs svm.sBPF.InsFull.depositL) (db, L)) ≡ svm.sBPF.InsSpec.deposit e.callee e.ix db
 unfolding svm.sBPF.Examples.seqs okAt svm.sBPF.InsSpec.nonDup svm.sBPF.InsSpec.poolChecks svm.sBPF.InsSpec.len svm.sBPF.InsSpec.depositCpi svm.sBPF.InsSpec.depositEffects
-deposit-bridge e db nx kb =
+deposit-bridge e db nx kb L0 z1 z13 =
   let ix = e.ix in let k = svm.sBPF.InsSpec.kindOf ix db in
   let p = key ix 0 in let r = key ix 1 in let m = key ix 4 in
-  let L0 : Loc = λ j. 0 in let L1 = setL L0 1 k in
+  let L1 = setL L0 1 k in
   let S = fld 8 db p 16 in let nav = svm.sBPF.InsSpec.dNav k db m in let amt = svm.Bytes.rd 8 ix.ixd 1 in let minSh = minShOf ix in
   let mn = svm.sBPF.InsSpec.minted S nav amt in let nt = svm.sBPF.InsSpec.newTotal S nav amt in
   let db5 = svm.Contract.apply (E5 ix db) db in
@@ -853,7 +853,7 @@ deposit-bridge e db nx kb =
   let Rs4 : List (Bool × ℕ) = C4 S nav amt minSh ++ Rs5 in
   let Rs3 : List (Bool × ℕ) = C3 k ix db ++ Rs4 in
   let Rs2 : List (Bool × ℕ) = C2 ix db ++ Rs3 in
-  ap resDb (peek0 e db (R 1))
+  ap resDb (peek0 e db L0 (R 1) z1)
   ∙ dep-p1 e db L1 kb
   ∙ gK-cong (C1 ix db) _ (gK Rs2 X) (λ h1.
     let c0 : (leb 10 (nAccs ix) && (eqb (ixLen ix) 9 || leb 17 (ixLen ix))) ≡ true = allOk-okAt (C1 ix db) 0 h1 in
@@ -869,7 +869,7 @@ deposit-bridge e db nx kb =
       dep-p3 e db (LQ e L1) k n10 l464 l168 (LQ-1 e L1 ∙ svm.sBPF.Opt.Frame.setL-at L0 1 k) (gK Rs4 X) (λ M3 a1 a4 a13 a7 a6 lv ro rl.
         let cc1 : svm.sBPF.Prog.canChange e db 1 r ≡ true = cc-of e db 1 nx w1 ro in
         let cc0 : svm.sBPF.Prog.canChange e db 0 p ≡ true = cc-of e db 0 nx w0 op in
-        dep-p4 e db M3 S nav amt minSh a6 a7 (a4 ∙ LQ-4 e L1) (a13 ∙ LQ-13 e L1 (setL-ne L0 1 k 13 (λ z. absurd omega))) (fld-lt 8 db p 16) lv (svm.Bytes.rd-lt 8 ix.ixd 1) (gK Rs5 X)
+        dep-p4 e db M3 S nav amt minSh a6 a7 (a4 ∙ LQ-4 e L1) (a13 ∙ LQ-13 e L1 (setL-ne L0 1 k 13 (λ z. absurd omega) ∙ z13)) (fld-lt 8 db p 16) lv (svm.Bytes.rd-lt 8 ix.ixd 1) (gK Rs5 X)
           (λ M4 b1 b4 b7 b10 b11 bm.
           dep-p5 e db M4 n10 rl cc1 (gK (C6 k ix db) X) (λ M5 c1 c4 c7 c10 c11.
             let rd8 : fld 8 db5 r 8 ≡ oldSh ix db = e5-rd ix db 8 omega refl in
@@ -886,3 +886,28 @@ deposit-bridge e db nx kb =
       ∙ sym (gK-app (C3 k ix db) Rs4 X))
     ∙ sym (gK-app (C2 ix db) Rs3 X))
   ∙ sym (deposit-gK e.callee ix db ∙ ap (λ cs. gK cs X) (checks-split k ix db) ∙ gK-app (C1 ix db) Rs2 X)
+
+-- the full module's dispatcher on op 1 runs Deposit from locals {0 ↦ 1}
+pub insFull-deposit : (e : Env) (db : Db) → ((k : ℕ) → (db k).owner ≡ e.ix.prog → (db k).executable ≡ false)
+  → ((i : ℕ) → i < nAccs e.ix → key e.ix i < W64 * W64 * W64 * W64) → 1 ≤ ixLen e.ix → svm.Bytes.rd 1 e.ix.ixd 0 ≡ 1
+  → runP e svm.sBPF.InsFull.insFull db ≡ svm.sBPF.InsSpec.deposit e.callee e.ix db
+unfolding runP svm.sBPF.InsFull.insFull svm.sBPF.Examples.seqs ev svm.sBPF.InsFull.depositP
+insFull-deposit e db nx kb l1 o1 =
+  let L0 : Loc = λ j. 0 in
+  let L1 = setL L0 0 1 in
+  let E = svm.sBPF.Ins.veq (loc 0) in
+  let ev = λ (n : ℕ). svm.sBPF.InsBridge.ev-eqlit e db L1 (loc 0) 1 n (unfold ev setL in refl) in
+  let D2 : Prog = ite (E (lit 2)) svm.sBPF.InsFull.withdrawP (ite (E (lit 3)) svm.sBPF.Ins.closeP (ite (E (lit 4)) svm.sBPF.Ins.requestP
+    (ite (E (lit 5)) svm.sBPF.Ins.cancelP (svm.sBPF.Prog.fail svm.sBPF.Ins.E_INSTR)))) in
+  let D1 : Prog = ite (E (lit 1)) svm.sBPF.InsFull.depositP D2 in
+  let D0 : Prog = ite (E (lit 0)) svm.sBPF.InsFull.initP D1 in
+  let X = svm.sBPF.InsSpec.deposit e.callee e.ix db in
+  let lb : leb 1 (ixLen e.ix) ≡ true = (leb-eq-true_iff _ _).1 l1 in
+  svm.sBPF.InsBridge.ex-reqc e _ svm.sBPF.Ins.E_IXDATA (seq (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) (seq D0 skip)) db L0 (leb 1 (ixLen e.ix)) X
+    (unfold ev binop in refl) (λ h1.
+    ap resDb (svm.sBPF.InsBridge.ex-set1 e db L0 0 _ 1 (seq D0 skip) (svm.sBPF.InsBridge.ev-ixd e db L0 1 0 l1 ∙ ap ok o1)
+      ∙ unfold exec in svm.sBPF.MulDiv.bind-ok-r (exec e D0 (db, L1))
+      ∙ svm.sBPF.MulDiv.ex-ite e (E (lit 0)) svm.sBPF.InsFull.initP D1 db L1 false (ev 0)
+      ∙ svm.sBPF.MulDiv.ex-ite e (E (lit 1)) svm.sBPF.InsFull.depositP D2 db L1 true (ev 1))
+    ∙ deposit-bridge e db nx kb L1 (unfold setL in refl) (unfold setL in refl))
+  ∙ svm.sBPF.MulDiv.cond-t (leb 1 (ixLen e.ix)) X _ lb
