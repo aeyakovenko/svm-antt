@@ -49,6 +49,14 @@ slotTail len = replicate (maxPermittedDataIncrease + ((len + 7) / 8 * 8 - len)) 
 unfoldable pub fullSlot : Bool → Bool → ℕ → Account → List ℕ
 fullSlot s w k a = slotHdr s w k a ++ (a.bytes ++ slotTail (length a.bytes))
 
+-- ---- THE TWO-DB INPUT: the slots laid out as `lay` serialized them (data length + realloc room),
+-- headers and data from the current `db` (an account grown by a CPI within its room)
+unfoldable pub slotTailL : ℕ → ℕ → List ℕ
+slotTailL len0 len = replicate (maxPermittedDataIncrease + ((len0 + 7) / 8 * 8 - len0) + len0 - len) 0 ++ le 8 18446744073709551615
+
+unfoldable pub fullSlotL : Bool → Bool → ℕ → Account → ℕ → List ℕ
+fullSlotL s w k a len0 = slotHdr s w k a ++ (a.bytes ++ slotTailL len0 (length a.bytes))
+
 -- index of the first occurrence of `k`
 unfoldable pub firstIdx : ℕ → List ℕ → ℕ
 firstIdx k [] = 0
@@ -57,6 +65,14 @@ firstIdx k (x ∷ xs) = cond (eqb k x) 0 (suc (firstIdx k xs))
 unfoldable pub slotAt : Ix → Db → ℕ → List ℕ
 slotAt ix db j = cond (isDup ix j) (le 8 (firstIdx (key ix j) ix.accs))
   (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)))
+
+unfoldable pub slotAtL : Ix → Db → Db → ℕ → List ℕ
+slotAtL ix lay db j = cond (isDup ix j) (le 8 (firstIdx (key ix j) ix.accs))
+  (fullSlotL (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)) (length (lay (key ix j)).bytes))
+
+unfoldable pub slotsL : Ix → Db → Db → ℕ → ℕ → List ℕ
+slotsL ix lay db j zero = []
+slotsL ix lay db j (suc n) = slotAtL ix lay db j ++ slotsL ix lay db (suc j) n
 
 -- the slots of accounts j .. j+n-1
 unfoldable pub slots : Ix → Db → ℕ → ℕ → List ℕ
@@ -79,6 +95,22 @@ ptrTail ix db = let L = 8 + length (slots ix db 0 (nAccs ix)) + 8 + ixLen ix + 3
 -- program reads; the byte-level refinement and the compiler proofs are stated over it)
 unfoldable pub image : Ix → Db → List ℕ
 image ix db = le 8 (nAccs ix) ++ (slots ix db 0 (nAccs ix) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)))
+
+unfoldable pub imageL : Ix → Db → Db → List ℕ
+imageL ix lay db = le 8 (nAccs ix) ++ (slotsL ix lay db 0 (nAccs ix) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)))
+
+-- lengths kept: the two-db input is the image
+pub slotsL-same : (ix : Ix) (lay db : Db) → ((k : ℕ) → length (db k).bytes ≡ length (lay k).bytes) → (j n : ℕ) → slotsL ix lay db j n ≡ slots ix db j n
+unfolding slotsL slots slotAtL slotAt fullSlotL fullSlot slotTailL slotTail
+slotsL-same ix lay db e j zero = refl
+slotsL-same ix lay db e j (suc n) =
+  let z : maxPermittedDataIncrease + ((length (lay (key ix j)).bytes + 7) / 8 * 8 - length (lay (key ix j)).bytes) + length (lay (key ix j)).bytes - length (db (key ix j)).bytes
+        ≡ maxPermittedDataIncrease + ((length (db (key ix j)).bytes + 7) / 8 * 8 - length (db (key ix j)).bytes) = rw (e (key ix j)) omega in
+  rw (z, slotsL-same ix lay db e (suc j) n) refl
+
+pub imageL-same : (ix : Ix) (lay db : Db) → ((k : ℕ) → length (db k).bytes ≡ length (lay k).bytes) → imageL ix lay db ≡ image ix db
+unfolding imageL image
+imageL-same ix lay db e = rw (slotsL-same ix lay db e 0 (nAccs ix)) refl
 
 -- where account i's slot starts, and its data
 unfoldable pub slotAddr : Ix → Db → ℕ → ℕ
