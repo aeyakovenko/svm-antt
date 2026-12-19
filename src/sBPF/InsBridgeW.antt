@@ -201,3 +201,110 @@ wd-delay e db M n10 l168 lr m4 m2 T kt =
         ∙ kt (setL M9 10 18446744073709551615) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl)
             (unfold setL in refl) (unfold setL in refl) (unfold setL in rw q refl)
         ∙ rw (ne0f delay q) refl)
+
+-- ---- PART 4 (statements 40..43): the live cash, the pro-rata payout, the cap, the minimum payout
+abbrev pub cashS : Prog
+cashS = ite (svm.sBPF.Ins.vand (keq (svm.sBPF.Prog.kOwner 4) (kKey 9)) (svm.sBPF.Ins.vle (lit 464) (dlen 4)))
+  (ite (svm.sBPF.Ins.vand (svm.sBPF.Ins.veq (dat 4 4 (lit 0)) (lit svm.sBPF.Ins.MAGIC_MARKET)) (svm.sBPF.Ins.veq (dat 4 8 (lit 8)) (dat 0 8 (lit 160))))
+    (ite (svm.sBPF.Ins.veq (loc 1) (lit 0)) (set 11 (dat 4 8 (lit 184))) (set 11 (dat 4 8 (lit 400)))) skip) skip
+
+abbrev pub CashR : Env → Db → Loc → ℕ → Type 0
+CashR e db M k = (M' : Loc) × (exec e cashS (db, M) ≡ ok (db, M')) × (M' 11 ≡ svm.sBPF.InsSpec.wCash k e.ix db)
+  × ((j : ℕ) → (j ≡ 11 → ⊥) → M' j ≡ M j)
+
+pub cash-ok : (e : Env) (db : Db) (M : Loc) (k : ℕ) → 10 ≤ nAccs e.ix → 168 ≤ length (db (key e.ix 0)).bytes → M 1 ≡ k → M 11 ≡ 0 → CashR e db M k
+unfolding svm.sBPF.InsSpec.wCash svm.sBPF.InsSpec.cashOff
+cash-ok e db M k n10 l168 m1 m11 =
+  let ix = e.ix in let m = key ix 4 in let p = key ix 0 in let pp = key ix 9 in
+  let c1 = eqb (db m).owner pp && leb 464 (length (db m).bytes) in
+  let ev1 : ev e db M (svm.sBPF.Ins.vand (keq (svm.sBPF.Prog.kOwner 4) (kKey 9)) (svm.sBPF.Ins.vle (lit 464) (dlen 4))) ≡ ok (b2n c1) =
+    svm.sBPF.InsBridge.ev-and e db M _ _ _ _ (ev-keq e db M _ _ _ _ (svm.sBPF.InsBridge.kref-owner e db 4 (omega n10)) (kref-key e db 9 (omega n10)))
+      (svm.sBPF.InsBridge.ev-lelit e db M 464 (dlen 4) _ (svm.sBPF.InsBridge.ev-dlen e db M 4 (omega n10))) in
+  let Kp : Prog = ite (svm.sBPF.Ins.veq (loc 1) (lit 0)) (set 11 (dat 4 8 (lit 184))) (set 11 (dat 4 8 (lit 400))) in
+  let Ip : Prog = ite (svm.sBPF.Ins.vand (svm.sBPF.Ins.veq (dat 4 4 (lit 0)) (lit svm.sBPF.Ins.MAGIC_MARKET)) (svm.sBPF.Ins.veq (dat 4 8 (lit 8)) (dat 0 8 (lit 160)))) Kp skip in
+  let none : svm.sBPF.InsSpec.liveMkt db m pp p ≡ false → exec e cashS (db, M) ≡ ok (db, M) → CashR e db M k = λ b x.
+    (M, x, m11 ∙ rw b refl, λ j h. refl) in
+  svm.sBPF.Tail.by-cases c1
+    (λ q1.
+      let lm : 464 ≤ length (db m).bytes = (leb-eq-true_iff _ _).0 (svm.sBPF.InsBridge.and-r _ _ q1) in
+      let c2 = eqb (fld 4 db m 0) 1347701581 && eqb (fld 8 db m 8) (fld 8 db p 160) in
+      let ev2 : ev e db M (svm.sBPF.Ins.vand (svm.sBPF.Ins.veq (dat 4 4 (lit 0)) (lit svm.sBPF.Ins.MAGIC_MARKET)) (svm.sBPF.Ins.veq (dat 4 8 (lit 8)) (dat 0 8 (lit 160)))) ≡ ok (b2n c2) =
+        svm.sBPF.InsBridge.ev-and e db M _ _ _ _ (svm.sBPF.InsBridge.ev-eqlit e db M _ _ _ (svm.sBPF.InsBridge.ev-dat e db M 4 4 0 (omega n10) (omega lm)))
+          (svm.sBPF.InsBridge.ev-eq2 e db M _ _ _ _ (svm.sBPF.InsBridge.ev-dat e db M 4 8 8 (omega n10) (omega lm)) (svm.sBPF.InsBridge.ev-dat e db M 0 8 160 (omega n10) (omega l168))) in
+      let pl : svm.sBPF.InsSpec.liveMkt db m pp p ≡ c2 = svm.sBPF.InsBridge.live-t db m pp p q1 in
+      let x1 : exec e cashS (db, M) ≡ exec e Ip (db, M) = svm.sBPF.MulDiv.ex-ite e _ Ip skip db M c1 ev1 ∙ svm.sBPF.MulDiv.cond-t c1 _ _ q1 in
+      svm.sBPF.Tail.by-cases c2
+        (λ q2.
+          let x2 : exec e cashS (db, M) ≡ exec e Kp (db, M) = x1 ∙ svm.sBPF.MulDiv.ex-ite e _ Kp skip db M c2 ev2 ∙ svm.sBPF.MulDiv.cond-t c2 _ _ q2 in
+          let ek : ev e db M (svm.sBPF.Ins.veq (loc 1) (lit 0)) ≡ ok (b2n (eqb k 0)) = svm.sBPF.InsBridge.ev-eqlit e db M (loc 1) (M 1) 0 (unfold ev in refl) ∙ ap (λ v. ok (b2n (eqb v 0))) m1 in
+          svm.sBPF.Tail.by-cases (eqb k 0)
+            (λ qk. let v = fld 8 db m 184 in
+              (setL M 11 v, x2 ∙ svm.sBPF.MulDiv.ex-ite e _ _ _ db M (eqb k 0) ek ∙ svm.sBPF.MulDiv.cond-t (eqb k 0) _ _ qk
+                 ∙ svm.sBPF.MulDiv.ex-set e 11 _ db M v (svm.sBPF.InsBridge.ev-dat e db M 4 8 184 (omega n10) (omega lm)),
+               unfold setL in rw (pl ∙ q2, qk) refl, λ j h. svm.sBPF.InsBridgeD.setL-ne M 11 v j h))
+            (λ qk. let v = fld 8 db m 400 in
+              (setL M 11 v, x2 ∙ svm.sBPF.MulDiv.ex-ite e _ _ _ db M (eqb k 0) ek ∙ svm.sBPF.MulDiv.cond-f (eqb k 0) _ _ qk
+                 ∙ svm.sBPF.MulDiv.ex-set e 11 _ db M v (svm.sBPF.InsBridge.ev-dat e db M 4 8 400 (omega n10) (omega lm)),
+               unfold setL in rw (pl ∙ q2, qk) refl, λ j h. svm.sBPF.InsBridgeD.setL-ne M 11 v j h)))
+        (λ q2. none (pl ∙ q2) (x1 ∙ svm.sBPF.MulDiv.ex-ite e _ Kp skip db M c2 ev2 ∙ svm.sBPF.MulDiv.cond-f c2 _ _ q2 ∙ unfold exec in refl)))
+    (λ q1. none (svm.sBPF.InsBridge.live-f db m pp p q1) (svm.sBPF.MulDiv.ex-ite e _ Ip skip db M c1 ev1 ∙ svm.sBPF.MulDiv.cond-f c1 _ _ q1 ∙ unfold exec in refl))
+
+-- the model's market loads are in bounds once owner and size held: they guard nothing
+pub gK-loads : {A : Type 0} (db : Db) (m pp : ℕ) (F : List (Bool × ℕ)) (T : Res A)
+  → gK (svm.sBPF.InsSpec.mktLoads db m pp ++ F) T ≡ gK F T
+unfolding svm.sBPF.InsSpec.mktLoads svm.Account.loads gK svm.sBPF.InsSpec.len
+gK-loads db m pp F T = svm.sBPF.Tail.by-cases (eqb (db m).owner pp && leb 464 (length (db m).bytes))
+  (λ q. let lm : 464 ≤ length (db m).bytes = (leb-eq-true_iff _ _).0 (svm.sBPF.InsBridge.and-r _ _ q) in
+    rw (q, (leb-eq-true_iff 4 (length (db m).bytes)).1 (omega lm), (leb-eq-true_iff 16 (length (db m).bytes)).1 (omega lm)) refl)
+  (λ q. rw q refl)
+
+pub wcash-lt : (k : ℕ) (ix : Ix) (db : Db) → svm.sBPF.InsSpec.wCash k ix db < 18446744073709551616
+unfolding svm.sBPF.InsSpec.wCash
+wcash-lt k ix db = svm.sBPF.Tail.by-cases (svm.sBPF.InsSpec.liveMkt db (key ix 4) (key ix 9) (key ix 0))
+  (λ q. rw q (svm.Account.fld-lt 8 db (key ix 4) (svm.sBPF.InsSpec.cashOff k))) (λ q. rw q omega)
+
+pub min-set2 : (e : Env) (db : Db) (L : Loc) (a b : ℕ) → L 12 ≡ a → L 10 ≡ b
+  → exec e (ite (svm.sBPF.Ins.vle (loc 12) (loc 10)) (set 13 (loc 12)) (set 13 (loc 10))) (db, L) ≡ ok (db, setL L 13 (cond (leb a b) a b))
+unfolding exec ev svm.sBPF.Ins.vle binop b2n
+min-set2 e db L a b ha hb = rw (ha, hb) (svm.sBPF.Tail.by-cases (leb a b) (λ q. rw q refl) (λ q. rw q refl))
+
+abbrev pub W4 : ℕ → Ix → Db → List (Bool × ℕ)
+W4 k ix db = svm.sBPF.InsSpec.mktLoads db (key ix 4) (key ix 9)
+  ++ [ (svm.sBPF.InsSpec.mulDivOk (svm.Bytes.rd 8 ix.ixd 1) (svm.sBPF.InsSpec.wCash k ix db) (fld 8 db (key ix 0) 16), svm.sBPF.InsSpec.arithmeticOverflow)
+     , (leb (minPayOf ix) (svm.sBPF.InsSpec.payout k ix db), svm.sBPF.InsSpec.minPayoutNotMet) ]
+
+pub wd-p4 : (e : Env) (db : Db) (M : Loc) (k : ℕ) → 10 ≤ nAccs e.ix → 168 ≤ length (db (key e.ix 0)).bytes
+  → M 1 ≡ k → M 4 ≡ svm.Bytes.rd 8 e.ix.ixd 1 → M 5 ≡ minPayOf e.ix → M 7 ≡ fld 8 db (key e.ix 0) 16 → M 10 ≡ svm.sBPF.InsSpec.wCapLimit e.ix db → M 11 ≡ 0
+  → (T : Res Db)
+  → ((M' : Loc) → M' 1 ≡ M 1 → M' 4 ≡ M 4 → M' 6 ≡ M 6 → M' 7 ≡ M 7 → M' 9 ≡ M 9 → M' 10 ≡ M 10 → M' 13 ≡ svm.sBPF.InsSpec.payout k e.ix db
+       → resDb (exec e (svm.sBPF.Examples.seqs (drop 44 svm.sBPF.InsFull.withdrawL)) (db, M')) ≡ T)
+  → resDb (exec e (svm.sBPF.Examples.seqs (drop 40 svm.sBPF.InsFull.withdrawL)) (db, M)) ≡ gK (W4 k e.ix db) T
+unfolding svm.sBPF.Examples.seqs binop svm.sBPF.InsSpec.mulDivOk svm.sBPF.InsSpec.payout svm.sBPF.InsSpec.livePay gK fld
+wd-p4 e db M k n10 l168 m1 m4 m5 m7 m10 m11 T kt =
+  let ix = e.ix in let p = key ix 0 in
+  let R = λ (j : ℕ). svm.sBPF.Examples.seqs (drop j svm.sBPF.InsFull.withdrawL) in
+  let burn = svm.Bytes.rd 8 ix.ixd 1 in let S = fld 8 db p 16 in let cash = svm.sBPF.InsSpec.wCash k ix db in
+  let c = cash-ok e db M k n10 l168 m1 m11 in
+  let Mc = c.0 in
+  let cf = λ (j : ℕ). c.3 j in
+  let c4 : Mc 4 ≡ burn = cf 4 (λ z. absurd omega) ∙ m4 in let c7 : Mc 7 ≡ S = cf 7 (λ z. absurd omega) ∙ m7 in
+  let md = svm.sBPF.Opt.MulDivF.mulDivF-ok e db Mc 4 11 7 12 svm.sBPF.Ins.E_OVERFLOW omega omega omega omega
+    (rw c4 (svm.Bytes.rd-lt 8 ix.ixd 1)) (rw c.2 (wcash-lt k ix db)) (rw c7 (svm.Account.fld-lt 8 db p 16)) in
+  let L' = md.0 in
+  let fr : (j : ℕ) → j < 20 → (j ≡ 12 → ⊥) → L' j ≡ Mc j = md.3 in
+  let lp = burn * cash / S in let cl = svm.sBPF.InsSpec.wCapLimit ix db in
+  let pay = cond (leb lp cl) lp cl in
+  let L13 = setL L' 13 pay in
+  let F = λ (j : ℕ) (h : j < 20) (n12 : j ≡ 12 → ⊥) (n11 : j ≡ 11 → ⊥) (n13 : j ≡ 13 → ⊥). svm.sBPF.InsBridgeD.setL-ne L' 13 pay j n13 ∙ fr j h n12 ∙ cf j n11 in
+  ap resDb (svm.sBPF.MulDiv.ex-seq e cashS _ (db, M) (db, Mc) c.1)
+  ∙ svm.sBPF.InsBridge.ex-seq-cond e _ _ (db, Mc) (db, L') (ltb 0 S && ltb lp 18446744073709551616) svm.sBPF.Ins.E_OVERFLOW (cond (leb (minPayOf ix) pay) T (err 515))
+      (md.1 ∙ rw (c4, c.2, c7) refl) (λ hm.
+    ap resDb (svm.sBPF.MulDiv.ex-seq e _ _ (db, L') (db, L13)
+      (min-set2 e db L' lp cl (md.2 ∙ rw (c4, c.2, c7) refl) (fr 10 omega (λ z. absurd omega) ∙ cf 10 (λ z. absurd omega) ∙ m10)))
+    ∙ svm.sBPF.InsBridge.ex-reqc e _ _ _ db L13 (leb (minPayOf ix) pay) T
+        (svm.sBPF.InsBridge.ev-le2 e db L13 _ _ _ _ (unfold ev in ap ok (F 5 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega) ∙ m5)) (unfold ev setL in refl)) (λ h43.
+      kt L13 (F 1 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega)) (F 4 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega))
+        (F 6 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega)) (F 7 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega))
+        (F 9 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega)) (F 10 omega (λ z. absurd omega) (λ z. absurd omega) (λ z. absurd omega))
+        (unfold setL in refl)))
+  ∙ sym (gK-loads db (key ix 4) (key ix 9) _ T)
