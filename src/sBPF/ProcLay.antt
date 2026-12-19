@@ -251,3 +251,30 @@ pub body-parts : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → bodyOk N 
     × (svm.sBPF.ProcOk.wfT j (AT N T p) (T j) ≡ true)
 body-parts N T p j h = let h4 = svm.sBPF.Correct.and-l h in let h3 = svm.sBPF.Correct.and-l h4 in let h2 = svm.sBPF.Correct.and-l h3 in
   (svm.sBPF.Correct.and-l h2, svm.sBPF.CorrectS.and-r2 h2, svm.sBPF.CorrectS.and-r2 h3, svm.sBPF.CorrectS.and-r2 h4, svm.sBPF.CorrectS.and-r2 h)
+
+-- ---- a call site in any code that agrees with the program's code below A M: its spec from body i's
+pub siteD : (X : svm.sBPF.Sim.Ctx) (C : svm.sBPF.Isa.Cfg) (N : ℕ) (T : ℕ → Prog) (p : Prog) (M : ℕ) → certT N T p ≡ true → M ≤ N
+  → ((q : ℕ) → q < AT N T p M → fetch C.code q ≡ fetch (compileT N T p) q) → length C.code ≡ length (compileT N T p)
+  → svm.sBPF.Hoare.NT C → svm.sBPF.Proc.HI C (svm.sBPF.Isa.wadd svm.sBPF.Sim.TOP svm.sBPF.Isa.FRAME) → ((R : ℕ) → svm.sBPF.Proc.HI10 C R)
+  → ((i : ℕ) → i < M → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.StepB.SpecB (record C { code = crefB N T p i }) (AT N T p i) (cB N T p i) (BBT T i)
+       (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (T i) db L) (svm.sBPF.CorrectP.FailS X (T i) db L))
+  → (i : ℕ) → i < M → (o : ℕ) → svm.sBPF.Hoare.In C o (svm.sBPF.ProcC.siteC 10 (AT N T p i)) → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc)
+  → svm.sBPF.StepB.SpecB C o (svm.sBPF.ProcC.siteC 10 (AT N T p i)) (BBT T i + 7) (svm.sBPF.Sim.Rep X db L)
+       (svm.sBPF.CorrectP.PostS X (svm.sBPF.ProcC.mark i (T i)) db L) (svm.sBPF.CorrectP.FailS X (svm.sBPF.ProcC.mark i (T i)) db L)
+siteD X C N T p M ce mn ag lb nt hi hi10 ih i l o hs db L =
+  let cp = cert-parts N T p ce in let iN : i < N = omega (l, mn) in
+  let bp = body-parts N T p i (allB-at N (bodyOk N T p) i cp.1 iN) in
+  let c = cB N T p i in
+  let nx = addr-next N T p i in
+  let mM : AT N T p (suc i) ≤ AT N T p M = std.Path.subst (λ z. AT N T p (suc i) ≤ AT N T p z) (let e : suc i + (M - suc i) ≡ M = omega l in e) (addr-mono N T p (suc i) (M - suc i)) in
+  let mN : AT N T p (suc i) ≤ AT N T p N = std.Path.subst (λ z. AT N T p (suc i) ≤ AT N T p z) (let e : suc i + (N - suc i) ≡ N = omega iN in e) (addr-mono N T p (suc i) (N - suc i)) in
+  let en = addr-end N T p in
+  let ent : svm.sBPF.Proc.isO svm.sBPF.Proc.isCallx (fetch (crefB N T p i) (AT N T p i)) ≡ false =
+    ap (svm.sBPF.Proc.isO svm.sBPF.Proc.isCallx) (ap (fetch (crefB N T p i)) (let e : AT N T p i ≡ AT N T p i + 0 = omega in e) ∙ cref-at N T p i 0 iN ∙ hd-eq c _ _)
+      ∙ svm.sBPF.ProcRun.nt-f bp.1 in
+  svm.sBPF.ProcOk.site-ok X C (compileT N T p) (crefB N T p i) c (AT N T p) i i (T i) (BBT T i) o
+    (layB N T p i iN cp.0 bp.0) (λ q ql. ag q (omega (ql, nx, mM))) lb nt hi hi10 (omega (iN, cp.4)) ent
+    (ag _ (omega (nx, mM)) ∙ trail0 N T p i iN) (ag _ (omega (nx, mM)) ∙ trail1 N T p i iN)
+    (rw lb (omega (nx, mN, en))) (omega (nx, mN, en, cp.5))
+    (λ db' L' cc e. svm.sBPF.ProgSpec.exec-nz (svm.sBPF.Sim.envOf X) (T i) (db', L') cc bp.2 e)
+    (ih i l) hs db L
