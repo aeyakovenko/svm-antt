@@ -137,6 +137,7 @@ and duplicate stubs).
 | `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
 | `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |
 | `Prog` semantics | the meaning of programs | it is the specification |
+| compute budget | the strict theorems' "costP p ≤ cu ⇒ halts" counts syscall and CPI charges only. There is no per-instruction meter (RUNTIME.md D15), and the CPI callee consumes 0 CU (`liftC`); on chain Core and SPL draw from the same meter before the event log | a statement about this model's budget, not the on-chain one |
 | callees of CPIs | Core and SPL Token run as their percolator-antt / svm-antt models (`perc.Global.coreCallee`, `svm.Spl.tokenProgram`), not as their deployed bytes | Core in Prog (later) replaces Core's model by certified bytes; SPL Token stays a model. Differential tests and the devnet runs swap only the InsuranceModule ELF |
 
 ### Size (lines of AnTT)
@@ -418,3 +419,13 @@ Open:
 - Withdraw strict: seeds (forward decode of the signer slices, signPdas under S tied to P.pdaOf);
 - InitPool (two-db Rep);
 - the per-instruction CU meter (TCB).
+
+## Shipped bytes = the world's run (bridges)
+
+`perc.Bin.Ins.ins345-bytes-world`: on Close / Request / Cancel (op byte ≥ 3), with 30,100 CU, the shipped bytes halt with exactly what `perc.Global.world` runs for the module. The chain:
+- `InsS.insFull-is-ins`: the shipped module's Prog is the pilot `insProg` on op > 2;
+- `InsBridge.ins-bridge`: `insProg` = `insModel` (InsSpec);
+- `Bin.Ins.world-ins345`: the world's run of the module = `insModel` on op ≥ 3;
+- `CorrectS.insFull-runCode-S`.
+
+Deposit: `InsSpec.deposit` is a verbatim copy, refl-linked by `Bin.Ins.deposit-same`. Bytes-Prog and world agree on 13 evaluated variants, error codes included. The step-by-step bridge is in progress.
