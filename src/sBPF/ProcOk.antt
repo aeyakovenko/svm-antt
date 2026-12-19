@@ -294,3 +294,19 @@ markOk-ok N T (svm.sBPF.Prog.wlam i v) h = svm.sBPF.Isa.u0
 markOk-ok N T (svm.sBPF.Prog.clock a b) h = svm.sBPF.Isa.u0
 markOk-ok N T (svm.sBPF.Prog.log5 a b c d f) h = svm.sBPF.Isa.u0
 markOk-ok N T (svm.sBPF.Prog.invoke pid ms ds sd) h = svm.sBPF.Isa.u0
+
+-- insnT reads the bodies' bounds below N only
+pub insnT-ext : (N : ℕ) (BB BB' : ℕ → ℕ) → ((i : ℕ) → i < N → BB i ≡ BB' i) → (p : svm.sBPF.Prog.Prog) → insnT N BB p ≡ insnT N BB' p
+unfolding insnT
+insnT-ext N BB BB' h (svm.sBPF.Prog.seq p q) = ap (λ z. z + insnT N BB q) (insnT-ext N BB BB' h p) ∙ ap (λ z. insnT N BB' p + z) (insnT-ext N BB BB' h q)
+insnT-ext N BB BB' h (svm.sBPF.Prog.loop n k b) = ap (λ z. 1 + (2 + n * (z + 6))) (insnT-ext N BB BB' h b)
+insnT-ext N BB BB' h (svm.sBPF.Prog.ite v p q) = go (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q)) (insnT-ext N BB BB' h p) (insnT-ext N BB BB' h q)
+  where
+    go : (mo : Option ℕ) → insnT N BB p ≡ insnT N BB' p → insnT N BB q ≡ insnT N BB' q
+      → elim mo [ some j ↦ cond (ltb j N) (BB j + 7) (length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q)))
+                | none ↦ length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q)) ]
+        ≡ elim mo [ some j ↦ cond (ltb j N) (BB' j + 7) (length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB' p) (insnT N BB' q)))
+                  | none ↦ length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB' p) (insnT N BB' q)) ]
+    go (some j) hp hq = svm.sBPF.StepB.bcase (ltb j N) (λ e. rw (e, h j ((native.Bool.ltb-eq-true_iff j N).0 e)) refl) (λ e. rw (e, hp, hq) refl)
+    go none hp hq = rw (hp, hq) refl
+insnT-ext N BB BB' h p = refl

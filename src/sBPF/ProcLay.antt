@@ -168,3 +168,45 @@ pub trail1 : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N → fet
 unfolding fetch
 trail1 N T p j l = ap (fetch (compileT N T p)) (let e : suc (AT N T p j + length (cB N T p j)) ≡ AT N T p j + length (cB N T p j) + 1 = omega in e)
   ∙ fetch-drop (compileT N T p) (AT N T p j + length (cB N T p j)) 1 ∙ ap (λ z. fetch z 1) (lay-at N T p j l).2
+
+-- ---- the bodies' step bounds, lower first
+unfoldable pub nthD : List ℕ → ℕ → ℕ
+nthD [] i = 0
+nthD (x ∷ xs) zero = x
+nthD (x ∷ xs) (suc i) = nthD xs i
+
+unfoldable pub budL : (ℕ → Prog) → ℕ → List ℕ
+budL T zero = []
+budL T (suc j) = budL T j ++ (svm.sBPF.ProcOk.insnT j (nthD (budL T j)) (T j) ∷ [])
+
+abbrev pub BBT : (ℕ → Prog) → ℕ → ℕ
+BBT T j = nthD (budL T (suc j)) j
+
+pub nth-app-lt : (xs : List ℕ) (y i : ℕ) → i < length xs → nthD (xs ++ (y ∷ [])) i ≡ nthD xs i
+unfolding nthD
+nth-app-lt [] y i h = absurd (omega h)
+nth-app-lt (x ∷ xs) y zero h = refl
+nth-app-lt (x ∷ xs) y (suc i) h = nth-app-lt xs y i omega
+
+pub nth-app-eq : (xs : List ℕ) (y : ℕ) → nthD (xs ++ (y ∷ [])) (length xs) ≡ y
+unfolding nthD
+nth-app-eq [] y = refl
+nth-app-eq (x ∷ xs) y = nth-app-eq xs y
+
+pub len-budL : (T : ℕ → Prog) (j : ℕ) → length (budL T j) ≡ j
+unfolding budL
+len-budL T zero = refl
+len-budL T (suc j) = native.List.length-append (budL T j) _ ∙ ap (λ z. z + 1) (len-budL T j) ∙ omega
+
+pub budL-pre : (T : ℕ → Prog) (i k : ℕ) → k < i → nthD (budL T i) k ≡ BBT T k
+unfolding budL
+budL-pre T zero k h = absurd (omega h)
+budL-pre T (suc i) k h = svm.sBPF.StepB.bcase (eqb k i)
+  (λ e. let q : k ≡ i = (native.Bool.eqb-eq-true_iff k i).0 e in rw q refl)
+  (λ e. nth-app-lt (budL T i) _ k (rw (len-budL T i) (omega (h, (native.Bool.eqb-eq-false_iff k i).0 e))) ∙ budL-pre T i k (omega (h, (native.Bool.eqb-eq-false_iff k i).0 e)))
+
+-- each body's bound is its insnT under the bounds below it
+pub bud-fix : (T : ℕ → Prog) (j : ℕ) → svm.sBPF.ProcOk.insnT j (BBT T) (T j) ≡ BBT T j
+unfolding budL
+bud-fix T j = svm.sBPF.ProcOk.insnT-ext j (BBT T) (nthD (budL T j)) (λ k l. sym (budL-pre T j k l)) (T j)
+  ∙ sym (ap (λ n. nthD (budL T j ++ (svm.sBPF.ProcOk.insnT j (nthD (budL T j)) (T j) ∷ [])) n) (sym (len-budL T j)) ∙ nth-app-eq (budL T j) _)
