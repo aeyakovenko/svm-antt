@@ -1071,3 +1071,23 @@ sumv-none v db (s ∷ ss) h = absurd (h s (grind_qf (eqb-refl s)))
 abbrev pub sumAt : Db → List ℕ → ℕ → ℕ
 sumAt db S o = sumV (λ d k. fld 8 d k o) db S
 
+
+-- a sum over a duplicate-free list when only key r's value changed: the change at r counted once if r is listed
+pub sumv-delta : (v : Db → ℕ → ℕ) (db db' : Db) (r : ℕ) (S : List ℕ) → nodupL S ≡ true → ((s : ℕ) → eqb s r ≡ false → v db' s ≡ v db s)
+  → sumV v db' S + cond (mem r S) (v db r) 0 ≡ sumV v db S + cond (mem r S) (v db' r) 0
+unfolding sumV mem nodupL
+sumv-delta v db db' r [] nd h = refl
+sumv-delta v db db' r (s ∷ ss) nd h = by-eq (eqb s r) refl (sumv-delta v db db' r ss (grind_qf nd) h)
+  where
+    by-eq : (b : Bool) → eqb s r ≡ b → sumV v db' ss + cond (mem r ss) (v db r) 0 ≡ sumV v db ss + cond (mem r ss) (v db' r) 0 → sumV v db' (s ∷ ss) + cond (mem r (s ∷ ss)) (v db r) 0 ≡ sumV v db (s ∷ ss) + cond (mem r (s ∷ ss)) (v db' r) 0
+    by-eq true e ih =
+      let q : s ≡ r = (eqb-eq-true_iff s r).0 e in
+      let nm0 : mem s ss ≡ false = grind_qf nd in
+      let nm : mem r ss ≡ false = rw q at nm0 in
+      let fr = sumv-frame v db db' ss (λ x m. h x (grind_qf (m, nm, q))) in
+      rw (q, eqb-refl r) (omega fr)
+    by-eq false e ih =
+      rw (h s e, (by-sym s r e)) (omega ih)
+      where
+        by-sym : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
+        by-sym a b x = grind_qf x
