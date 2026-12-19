@@ -33,7 +33,7 @@ unfolding fullSlot slotTail
 len-full ix db j d =
   let a = db (key ix j) in
   rw (svm.Serial.slotAt-full ix db j d, length-append (slotHdr _ _ _ a) _, svm.Serial.length-slotHdr _ _ _ a, length-append a.bytes _,
-      length-append {A = ℕ} (replicate (svm.Serial.maxPermittedDataIncrease + ((length a.bytes + 7) / 8 * 8 - length a.bytes)) zero) _, length-replicate {A = ℕ} _ zero, length-le 8 0) omega
+      length-append {A = ℕ} (replicate (svm.Serial.maxPermittedDataIncrease + ((length a.bytes + 7) / 8 * 8 - length a.bytes)) zero) _, length-replicate {A = ℕ} _ zero, length-le 8 18446744073709551615) omega
 
 pub len-dup : (ix : Ix) (db : Db) (j : ℕ) → isDup ix j ≡ true → length (slotAt ix db j) ≡ 8
 unfolding slotAt
