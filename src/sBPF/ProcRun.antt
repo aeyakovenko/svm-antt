@@ -1020,3 +1020,64 @@ mod _ {H : Type 0} where
     at-stop Cr cs cref c a N B D G V w (m - R.0) R.3 (ap (λ z. isRun z.stat) (sym R.2) ∙ ap isRun hm)
       (λ nr e. (R.0, R.4 ∙ ap (svm.sBPF.Proc.TR B D G) (sym (R.2 ∙ e))))
       (λ r f fx ne e. svm.sBPF.CorrectI.ff (sym (ap (λ z. isHalt z.stat) (sym e ∙ sym R.2) ∙ ap isHalt hm)))
+
+-- ---- the layout from the append shape: the bytes P ++ map rn c ++ R2 (body j at |P|), the reference
+-- P ++ c ++ ja -1 ∷ R1
+pub fetch-app-lt : (xs ys : List Insn) (p : ℕ) → p < length xs → fetch (xs ++ ys) p ≡ fetch xs p
+unfolding fetch
+fetch-app-lt [] ys p l = absurd (omega l)
+fetch-app-lt (x ∷ xs) ys zero l = refl
+fetch-app-lt (x ∷ xs) ys (suc p) l = fetch-app-lt xs ys p omega
+
+pub fetch-app-ge : (xs ys : List Insn) (p : ℕ) → length xs ≤ p → fetch (xs ++ ys) p ≡ fetch ys (p - length xs)
+unfolding fetch
+fetch-app-ge [] ys p l = ap (fetch ys) (let e : p ≡ p - 0 = omega in e)
+fetch-app-ge (x ∷ xs) ys zero l = absurd (omega l)
+fetch-app-ge (x ∷ xs) ys (suc p) l = fetch-app-ge xs ys p omega ∙ ap (fetch ys) (let e : p - length xs ≡ suc p - suc (length xs) = omega in e)
+
+pub fetch-map : (f : Insn → Insn) (xs : List Insn) (p : ℕ) → fetch (std.List.map f xs) p ≡ elim (fetch xs p) [ some i ↦ some (f i) | none ↦ none ]
+unfolding fetch
+fetch-map f [] p = refl
+fetch-map f (x ∷ xs) zero = refl
+fetch-map f (x ∷ xs) (suc p) = fetch-map f xs p
+
+pub mkLay : (P c R1 R2 : List Insn) (a : ℕ → ℕ) (N : ℕ) → length P ≡ a N → length R2 ≡ suc (length R1)
+  → chkLow (P ++ (std.List.map svm.sBPF.Proc.rn c ++ R2)) a N ≡ true → chkBody (P ++ (std.List.map svm.sBPF.Proc.rn c ++ R2)) c (a 0) (a N) ≡ true
+  → Lay (P ++ (std.List.map svm.sBPF.Proc.rn c ++ R2)) (P ++ (c ++ (svm.sBPF.Isa.ja 65535 ∷ R1))) c a N
+unfolding fetch
+mkLay P c R1 R2 a N lp lr hL hB = record
+  { low = λ p l. fetch-app-lt P _ p (rw lp l) ∙ sym (fetch-app-lt P _ p (rw lp l))
+  ; body = λ p lo hi. fetch-app-ge P _ p (rw lp lo) ∙ fetch-app-lt c _ (p - length P) (omega (lp, hi))
+      ∙ sym (fetch-rep (a N) p exit c lo ∙ ap (fetch c) (ap (λ z. p - z) (sym lp)))
+  ; ren = λ p i lo hi f. fetch-app-ge P _ p (rw lp lo) ∙ fetch-app-lt (std.List.map svm.sBPF.Proc.rn c) R2 (p - length P) (rw (native.List.length-map c svm.sBPF.Proc.rn) (omega (lp, hi)))
+      ∙ fetch-map svm.sBPF.Proc.rn c (p - length P)
+      ∙ ap (λ o. elim o [ some j ↦ some (svm.sBPF.Proc.rn j) | none ↦ none ]) (sym (fetch-app-lt c _ (p - length P) (omega (lp, hi))) ∙ sym (fetch-app-ge P _ p (rw lp lo)) ∙ f)
+  ; len = native.List.length-append P _ ∙ ap (λ n. length P + n) (native.List.length-append c _ ∙ ap (λ n. length c + n) (sym lr)
+      ∙ sym (native.List.length-append (std.List.map svm.sBPF.Proc.rn c) R2 ∙ ap (λ n. n + length R2) (native.List.length-map c svm.sBPF.Proc.rn))) ∙ sym (native.List.length-append P _)
+  ; hL = hL; hB = hB
+  ; loop = fetch-app-ge P _ (a N + length c) (omega lp) ∙ fetch-app-ge c _ (a N + length c - length P) (omega lp)
+      ∙ ap (fetch (svm.sBPF.Isa.ja 65535 ∷ R1)) (let e : a N + length c - length P - length c ≡ 0 = omega lp in e) }
+
+-- ---- non-vacuity: the toy layout of Proc (main, two lower bodies, body 2 calling body 1 which calls body 0)
+-- with the standard host inhabits Env
+abbrev pub wP : List Insn
+wP = std.List.◌++◌ (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0) ∷ exit ∷ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 5) ∷ exit ∷ [])
+  (svm.sBPF.Proc.tSite 9 2)
+
+abbrev pub wTr : List Insn
+wTr = svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0) ∷ exit ∷ []
+
+abbrev pub wCs : List Insn
+wCs = wP ++ (std.List.map svm.sBPF.Proc.rn svm.sBPF.Proc.tBody ++ wTr)
+
+abbrev pub wRef : List Insn
+wRef = wP ++ (svm.sBPF.Proc.tBody ++ (svm.sBPF.Isa.ja 65535 ∷ exit ∷ []))
+
+abbrev pub wCfg : svm.sBPF.Isa.CfgH svm.sBPF.Isa.One
+wCfg = record { code = wCs; ro = []; inOk = λ u a w s. true; host = svm.sBPF.Host.stdHost 0 0; faultCode = λ u a w s. 0; tick = λ u. some u }
+
+pub env-witness : Env svm.sBPF.Isa.One wCfg wCs wRef svm.sBPF.Proc.tBody svm.sBPF.Proc.tA 2 8589930496 svm.sBPF.Isa.FRAME []
+unfolding allP fetch stepOk svm.sBPF.Proc.no10 svm.sBPF.Proc.okS10 svm.sBPF.Proc.noW9 ok9 svm.sBPF.Proc.okS9 svm.sBPF.Proc.okD svm.sBPF.Proc.isSite svm.sBPF.Proc.isMovI replicate svm.sBPF.Proc.ldV svm.sBPF.Isa.xtgt svm.sBPF.Isa.wsub svm.sBPF.Isa.jtgt svm.sBPF.Proc.isCallx svm.sBPF.Proc.isL2 svm.sBPF.Proc.rn svm.sBPF.Proc.rnS svm.sBPF.Host.stdHost
+env-witness = record
+  { L = mkLay wP svm.sBPF.Proc.tBody (exit ∷ []) wTr svm.sBPF.Proc.tA 2 refl refl refl refl
+  ; ag = λ p l. refl; lb = refl; nt = λ h. refl; hi = λ n rs m h. refl; hi10 = λ R n rs m h. refl; bl = omega; dp = omega }
