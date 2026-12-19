@@ -6,6 +6,7 @@ pub mod Expr
 pub mod Fast
 pub mod EqI
 pub mod Frame
+pub mod Rename
 pub mod Pure
 pub mod Outline
 pub mod MulDivF

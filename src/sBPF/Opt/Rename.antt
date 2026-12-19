@@ -1,0 +1,154 @@
+-- Renaming Prog's locals by an involution π (π (π j) = j): the renamed program, run on the renamed
+-- locals, does what the program does (`exec-rn`). Opt.MulDivF uses it to move mulDivF's arguments to
+-- locals above the scratch area without proving it again.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, fun_ext, ◌≡◌, ◌∙◌
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Prog use Val, Prog, Env, Loc, PS, DField, Seed, dv, dk, sVal, sKey, sFld, sIxd, setL, ev, exec, iterL, evData, seedChk, withDb, lit, loc, ixd, dat, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
+
+abbrev pub Inv : (ℕ → ℕ) → Type 0
+Inv π = (j : ℕ) → π (π j) ≡ j
+
+unfoldable pub rnV : (ℕ → ℕ) → Val → Val
+rnV π (loc n) = loc (π n)
+rnV π (ixd w o) = ixd w (rnV π o)
+rnV π (dat i w o) = dat i w (rnV π o)
+rnV π (bin op a b) = bin op (rnV π a) (rnV π b)
+rnV π v = v
+
+unfoldable pub rnD : (ℕ → ℕ) → List DField → List DField
+rnD π [] = []
+rnD π (dv w v ∷ ds) = dv w (rnV π v) ∷ rnD π ds
+rnD π (dk r ∷ ds) = dk r ∷ rnD π ds
+
+unfoldable pub rnS : (ℕ → ℕ) → List Seed → List Seed
+rnS π [] = []
+rnS π (sVal v ∷ sd) = sVal (rnV π v) ∷ rnS π sd
+rnS π (sKey a ∷ sd) = sKey a ∷ rnS π sd
+rnS π (sFld a o w ∷ sd) = sFld a o w ∷ rnS π sd
+rnS π (sIxd o w ∷ sd) = sIxd o w ∷ rnS π sd
+
+unfoldable pub rnP : (ℕ → ℕ) → Prog → Prog
+rnP π (seq p q) = seq (rnP π p) (rnP π q)
+rnP π (set n v) = set (π n) (rnV π v)
+rnP π (ite v p q) = ite (rnV π v) (rnP π p) (rnP π q)
+rnP π (wfld i w o v) = wfld i w (rnV π o) (rnV π v)
+rnP π (wlam i v) = wlam i (rnV π v)
+rnP π (loop n k b) = loop n (π k) (rnP π b)
+rnP π (clock a b) = clock (π a) (π b)
+rnP π (log5 a b c d f) = log5 (rnV π a) (rnV π b) (rnV π c) (rnV π d) (rnV π f)
+rnP π (invoke pid ms ds sd) = invoke pid ms (rnD π ds) (rnS π sd)
+rnP π p = p
+
+abbrev pub rnL : (ℕ → ℕ) → Loc → Loc
+rnL π L = λ j. L (π j)
+
+unfoldable pub mapR : (ℕ → ℕ) → Res PS → Res PS
+mapR π (ok s) = ok (s.0, rnL π s.1)
+mapR π (err c) = err c
+
+pub setL-rn : (π : ℕ → ℕ) → Inv π → (L : Loc) (n x : ℕ) → setL (rnL π L) (π n) x ≡ rnL π (setL L n x)
+unfolding setL
+setL-rn π hi L n x = fun_ext (λ j. go j (eqb j (π n)) (eqb (π j) n) refl refl)
+  where
+    go : (j : ℕ) (a b : Bool) → eqb j (π n) ≡ a → eqb (π j) n ≡ b → cond a x (L (π j)) ≡ cond b x (L (π j))
+    go j true true ea eb = refl
+    go j false false ea eb = refl
+    go j true false ea eb = absurd (let z = (eqb-eq-false_iff (π j) n).0 eb in z (ap π ((eqb-eq-true_iff j (π n)).0 ea) ∙ hi n))
+    go j false true ea eb = absurd (let z = (eqb-eq-false_iff j (π n)).0 ea in z (sym (hi j) ∙ ap π ((eqb-eq-true_iff (π j) n).0 eb)))
+
+pub ev-rn : (π : ℕ → ℕ) → Inv π → (e : Env) (db : Db) (L : Loc) (v : Val) → ev e db (rnL π L) (rnV π v) ≡ ev e db L v
+unfolding rnV ev
+ev-rn π hi e db L (loc n) = ap (λ j. ok (L j)) (hi n)
+ev-rn π hi e db L (ixd w o) = rw (ev-rn π hi e db L o) refl
+ev-rn π hi e db L (dat i w o) = rw (ev-rn π hi e db L o) refl
+ev-rn π hi e db L (bin op a b) = rw (ev-rn π hi e db L a, ev-rn π hi e db L b) refl
+ev-rn π hi e db L v = refl
+
+pub evData-rn : (π : ℕ → ℕ) → Inv π → (e : Env) (db : Db) (L : Loc) (ds : List DField) → evData e db (rnL π L) (rnD π ds) ≡ evData e db L ds
+unfolding rnD evData
+evData-rn π hi e db L [] = refl
+evData-rn π hi e db L (dv w v ∷ ds) = rw (ev-rn π hi e db L v, evData-rn π hi e db L ds) refl
+evData-rn π hi e db L (dk r ∷ ds) = rw (evData-rn π hi e db L ds) refl
+
+pub seedChk-rn : (π : ℕ → ℕ) → Inv π → (e : Env) (db : Db) (L : Loc) (sd : List Seed) → seedChk e db (rnL π L) (rnS π sd) ≡ seedChk e db L sd
+unfolding rnS seedChk
+seedChk-rn π hi e db L [] = refl
+seedChk-rn π hi e db L (sVal v ∷ sd) = rw (ev-rn π hi e db L v, seedChk-rn π hi e db L sd) refl
+seedChk-rn π hi e db L (sKey a ∷ sd) = rw (seedChk-rn π hi e db L sd) refl
+seedChk-rn π hi e db L (sFld a o w ∷ sd) = rw (seedChk-rn π hi e db L sd) refl
+seedChk-rn π hi e db L (sIxd o w ∷ sd) = rw (seedChk-rn π hi e db L sd) refl
+
+pub mapR-bind : {A : Type 0} (π : ℕ → ℕ) (r : Res A) (f : A → Res PS) → mapR π (bind r f) ≡ bind r (λ a. mapR π (f a))
+unfolding mapR
+mapR-bind π (ok a) f = refl
+mapR-bind π (err c) f = refl
+
+pub bind-mapR : (π : ℕ → ℕ) (r : Res PS) (g h : PS → Res PS) → ((t : PS) → g (t.0, rnL π t.1) ≡ mapR π (h t))
+  → bind (mapR π r) g ≡ mapR π (bind r h)
+unfolding mapR
+bind-mapR π (ok t) g h e = e t
+bind-mapR π (err c) g h e = refl
+
+pub withDb-rn : (π : ℕ → ℕ) (L : Loc) (r : Res Db) → withDb (rnL π L) r ≡ mapR π (withDb L r)
+unfolding withDb mapR
+withDb-rn π L (ok d) = refl
+withDb-rn π L (err c) = refl
+
+pub cond-mapR : (π : ℕ → ℕ) (b : Bool) (r1 r2 : Res PS) → cond b (mapR π r1) (mapR π r2) ≡ mapR π (cond b r1 r2)
+cond-mapR π true r1 r2 = refl
+cond-mapR π false r1 r2 = refl
+
+pub iter-rn : (π : ℕ → ℕ) → Inv π → (body body2 : PS → Res PS) (n k : ℕ) → ((t : PS) → body2 (t.0, rnL π t.1) ≡ mapR π (body t))
+  → (f : ℕ) (t : PS) → iterL body2 n (π k) f (t.0, rnL π t.1) ≡ mapR π (iterL body n k f t)
+unfolding iterL mapR
+iter-rn π hi body body2 n k hb zero t = refl
+iter-rn π hi body body2 n k hb (suc f) t =
+  rw (hi k, hb t)
+    (ap (λ r. cond (ltb (t.1 k) n) r (ok (t.0, rnL π t.1)))
+        (bind-mapR π (body t) _ (λ u. iterL body n k f (u.0, setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1))) (λ u.
+           rw (hi k, setL-rn π hi u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1))
+             (iter-rn π hi body body2 n k hb f (u.0, setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1)))))
+      ∙ cond-mapR π (ltb (t.1 k) n) _ (ok t))
+
+-- THE RENAMING LEMMA
+pub exec-rn : (π : ℕ → ℕ) → Inv π → (e : Env) (p : Prog) (s : PS) → exec e (rnP π p) (s.0, rnL π s.1) ≡ mapR π (exec e p s)
+unfolding rnP exec mapR
+exec-rn π hi e skip s = refl
+exec-rn π hi e (seq p q) s =
+  rw (exec-rn π hi e p s) (bind-mapR π (exec e p s) _ _ (λ t. exec-rn π hi e q t))
+exec-rn π hi e (set n v) s =
+  rw (ev-rn π hi e s.0 s.1 v, mapR-bind π (ev e s.0 s.1 v) (λ y. ok (s.0, setL s.1 n y)))
+    (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. ap (λ l. ok (s.0, l)) (setL-rn π hi s.1 n y))))
+exec-rn π hi e (ite v p q) s =
+  rw (ev-rn π hi e s.0 s.1 v, exec-rn π hi e p s, exec-rn π hi e q s, mapR-bind π (ev e s.0 s.1 v) (λ y. cond (eqb y 0) (exec e q s) (exec e p s)))
+    (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. cond-mapR π (eqb y 0) (exec e q s) (exec e p s))))
+exec-rn π hi e (fail c) s = refl
+exec-rn π hi e (wfld i w o v) s =
+  rw (ev-rn π hi e s.0 s.1 o, ev-rn π hi e s.0 s.1 v, mapR-bind π (ev e s.0 s.1 o) _)
+    (ap (bind (ev e s.0 s.1 o)) (fun_ext (λ off. rw (mapR-bind π (ev e s.0 s.1 v) _)
+       (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. withDb-rn π s.1 _))))))
+exec-rn π hi e (wkey i o r) s = rw (mapR-bind π (svm.sBPF.Prog.kref e s.0 r) _) (ap (bind (svm.sBPF.Prog.kref e s.0 r)) (fun_ext (λ y. withDb-rn π s.1 _)))
+exec-rn π hi e (wlam i v) s =
+  rw (ev-rn π hi e s.0 s.1 v, mapR-bind π (ev e s.0 s.1 v) _)
+    (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. sym (mapR-bind π (svm.sBPF.Prog.accChk e.ix i) _))))
+exec-rn π hi e (loop n k b) s =
+  rw (setL-rn π hi s.1 k 0)
+    (iter-rn π hi (λ t. exec e b t) (λ t. exec e (rnP π b) t) n k (λ t. exec-rn π hi e b t) n (s.0, setL s.1 k 0))
+exec-rn π hi e (clock a b) s =
+  ap (λ l. ok (s.0, l)) (ap (λ l. setL l (π b) e.ts) (setL-rn π hi s.1 a e.ix.slot) ∙ setL-rn π hi (setL s.1 a e.ix.slot) b e.ts)
+exec-rn π hi e (log5 a b c d f) s = refl
+exec-rn π hi e (invoke pid ms ds sd) s =
+  rw (evData-rn π hi e s.0 s.1 ds, seedChk-rn π hi e s.0 s.1 sd)
+    (ap (bind (svm.sBPF.Prog.metaKeys e.ix ms)) (fun_ext (λ ks.
+       ap (bind (evData e s.0 s.1 ds)) (fun_ext (λ bs.
+         ap (bind (svm.sBPF.Prog.accChk e.ix pid)) (fun_ext (λ pk.
+           ap (bind (seedChk e s.0 s.1 sd)) (fun_ext (λ u.
+             sym (mapR-bind π (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) s.0) _)))
+           ∙ sym (mapR-bind π (seedChk e s.0 s.1 sd) _)))
+         ∙ sym (mapR-bind π (svm.sBPF.Prog.accChk e.ix pid) _)))
+       ∙ sym (mapR-bind π (evData e s.0 s.1 ds) _)))
+     ∙ sym (mapR-bind π (svm.sBPF.Prog.metaKeys e.ix ms) _))
