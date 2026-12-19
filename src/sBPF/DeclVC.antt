@@ -364,3 +364,22 @@ mutual
   tailB-keep P I od e kc (svm.sBPF.Decl.bcons st h) s t c r a =
     let b = svm.Account.bind-ok _ _ t r in
     tailB-keep P I od e kc h b.0 t (svm.sBPF.Correct.and-r {a = coS st} c) b.2 (tailS-keep P I od e kc st s b.0 (svm.sBPF.Correct.and-l c) b.1 a)
+
+-- ---- VC helpers: a bounded exact read is its value; a zeroed prefix under later writes elsewhere reads 0
+pub cond-lt : (x b f : ℕ) → x < b → cond (native.Bool.ltb x b) x f ≡ x
+cond-lt x b f h = rw ((native.Bool.ltb-eq-true_iff x b).1 h) refl
+
+pub fld-zpre : (d : Db) (k m o w : ℕ) → o + w ≤ m → m ≤ length (d k).bytes → fld w (svm.Account.setData d k (svm.sBPF.Decl.zpre m (d k).bytes)) k o ≡ 0
+unfolding fld svm.Account.setData svm.Account.upd
+fld-zpre d k m o w l lm = rw (svm.Account.eqb-refl k) (rd-zpre w m o (d k).bytes l lm)
+
+-- distinct keys for two indices (the usual case: a step on accounts 0 and 1)
+pub dist2 : (e : svm.sBPF.Prog.Env) → eqb (svm.Account.key e.ix 1) (svm.Account.key e.ix 0) ≡ false → svm.sBPF.Decl.Dist e 2
+dist2 e n a b ne al bl = go a b ne al bl
+  where
+    go : (a b : ℕ) → (a ≡ b → ⊥) → a < 2 → b < 2 → eqb (svm.Account.key e.ix a) (svm.Account.key e.ix b) ≡ false
+    go Prim.Native.Nat.zero Prim.Native.Nat.zero ne al bl = absurd (ne refl)
+    go Prim.Native.Nat.zero (Prim.Native.Nat.suc Prim.Native.Nat.zero) ne al bl = (eqb-eq-false_iff _ _).1 (λ z. let w : eqb (svm.Account.key e.ix 1) (svm.Account.key e.ix 0) ≡ true = rw z (svm.Account.eqb-refl _) in let c : true ≡ false = sym w ∙ n in cc)
+    go (Prim.Native.Nat.suc Prim.Native.Nat.zero) Prim.Native.Nat.zero ne al bl = n
+    go (Prim.Native.Nat.suc Prim.Native.Nat.zero) (Prim.Native.Nat.suc Prim.Native.Nat.zero) ne al bl = absurd (ne refl)
+    go a b ne al bl = absurd (omega (al, bl))
