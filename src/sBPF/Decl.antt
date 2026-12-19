@@ -1078,3 +1078,63 @@ mutual
       (λ t. rw t (rdS-ok N F bn e st s i o w (svm.sBPF.Correct.and-l wf) BL hh (svm.sBPF.Correct.and-l nc) D pl
         ∙ sym (ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) (eB-ok X.2 (bS bn st) e h X.1 wh (IS.1 pl) (IS.0.1 pl) ch pr)
           ∙ svm.Contract.fld-apply-miss _ X.1.0 _ o w (missB-ok N X.2 e h X.1 i o w D t))))
+
+-- ==== READING THE TESTS OFF THE DECLARATION: the tests as one flat list, each test of a fork arm guarded by its arm's
+-- condition (g || t), and the tests of one error code as one conjunct
+unfoldable mutual
+  pub tsS : Fs → Env → S → PS → List (Bool × ℕ)
+  tsS F e (when v p q) s = (evN F e s.0 s.1 v).0
+    ++ (grd (not (bval e s.0 s.1 v)) (tsB (learnC (evN F e s.0 s.1 v).1 v) e p s) ++ grd (bval e s.0 s.1 v) (tsB (evN F e s.0 s.1 v).1 e q s))
+  tsS F e st s = (semS F e st s).0
+
+  pub tsB : Fs → Env → B → PS → List (Bool × ℕ)
+  tsB F e bnil s = []
+  tsB F e (bcons st h) s = tsS F e st s ++ tsB (semS F e st s).2 e h (semS F e st s).1
+
+pub allOk-grd-t : (X : List (Bool × ℕ)) → allOk (grd true X) ≡ true
+unfolding grd allOk
+allOk-grd-t [] = refl
+allOk-grd-t ((t, c) ∷ cs) = allOk-grd-t cs
+
+pub allOk-cond : (b : Bool) (X Y : List (Bool × ℕ)) → allOk (cond b X Y) ≡ (allOk (grd (not b) X) && allOk (grd b Y))
+allOk-cond b X Y = svm.sBPF.StepB.bcase b
+  (λ t. rw (t, grd-f X, allOk-grd-t Y) (svm.sBPF.StepB.bcase (allOk X) (λ u. rw u refl) (λ u. rw u refl)))
+  (λ t. rw (t, grd-f Y, allOk-grd-t X) refl)
+
+-- guarding two lists that pass alike passes alike
+pub grd-all : (g : Bool) (X Y : List (Bool × ℕ)) → allOk X ≡ allOk Y → allOk (grd g X) ≡ allOk (grd g Y)
+grd-all g X Y h = svm.sBPF.StepB.bcase g (λ t. rw (t, allOk-grd-t X, allOk-grd-t Y) refl) (λ t. rw (t, grd-f X, grd-f Y) h)
+
+mutual
+  unfolding tsS tsB semS semB
+  pub tsS-ok : (F : Fs) (e : Env) (st : S) (s : PS) → allOk (semS F e st s).0 ≡ allOk (tsS F e st s)
+  tsS-ok F e (when v p q) s =
+    svm.sBPF.ProgSpec.allOk-app (evN F e s.0 s.1 v).0 _ ∙ rw (allOk-cond (bval e s.0 s.1 v) (semB (learnC (evN F e s.0 s.1 v).1 v) e p s).0 (semB (evN F e s.0 s.1 v).1 e q s).0)
+      (rw (svm.sBPF.ProgSpec.allOk-app (evN F e s.0 s.1 v).0 (grd (not (bval e s.0 s.1 v)) (tsB (learnC (evN F e s.0 s.1 v).1 v) e p s) ++ grd (bval e s.0 s.1 v) (tsB (evN F e s.0 s.1 v).1 e q s)),
+          svm.sBPF.ProgSpec.allOk-app (grd (not (bval e s.0 s.1 v)) (tsB (learnC (evN F e s.0 s.1 v).1 v) e p s)) (grd (bval e s.0 s.1 v) (tsB (evN F e s.0 s.1 v).1 e q s)),
+          grd-all (not (bval e s.0 s.1 v)) _ _ (tsB-ok (learnC (evN F e s.0 s.1 v).1 v) e p s),
+          grd-all (bval e s.0 s.1 v) _ _ (tsB-ok (evN F e s.0 s.1 v).1 e q s)) refl)
+  tsS-ok F e st s = refl
+
+  pub tsB-ok : (F : Fs) (e : Env) (h : B) (s : PS) → allOk (semB F e h s).0 ≡ allOk (tsB F e h s)
+  tsB-ok F e bnil s = refl
+  tsB-ok F e (bcons st h) s =
+    svm.sBPF.ProgSpec.allOk-app (semS F e st s).0 _ ∙ rw (tsS-ok F e st s, tsB-ok (semS F e st s).2 e h (semS F e st s).1) (sym (svm.sBPF.ProgSpec.allOk-app (tsS F e st s) _))
+
+-- the tests of error code c, as one conjunct
+unfoldable pub tC : List (Bool × ℕ) → ℕ → Bool
+tC [] c = true
+tC ((t, d) ∷ l) c = cond (eqb d c) (t && tC l c) (tC l c)
+
+pub tC-ok : (l : List (Bool × ℕ)) (c : ℕ) → allOk l ≡ true → tC l c ≡ true
+unfolding tC allOk
+tC-ok [] c h = refl
+tC-ok ((t, d) ∷ l) c h = let ht : t ≡ true = svm.sBPF.Correct.and-l h in let hl = tC-ok l c (svm.sBPF.Correct.and-r {a = t} h) in
+  svm.sBPF.StepB.bcase (eqb d c) (λ z. rw (z, ht, hl) refl) (λ z. rw (z, hl) refl)
+
+-- A PASSING BLOCK'S TESTS OF CODE c HOLD, read off the declaration (each arm's test guarded by its arm's condition)
+pub tests-of : (F : Fs) (e : Env) (h : B) (s : PS) → allOk (semB F e h s).0 ≡ true → (c : ℕ) → tC (tsB F e h s) c ≡ true
+tests-of F e h s pa c = tC-ok (tsB F e h s) c (sym (tsB-ok F e h s) ∙ pa)
+
+-- what reading tests by code unfolds (with DECL and SPECN)
+pub unfolding TSTS = (tsS, tsB, tC, grd, svm.Account.fld, svm.sBPF.Isa.wadd)
