@@ -22,6 +22,14 @@ from svm.Sbf.Compile use cv, NACCB, IXLENB
 unfoldable pub isW : ℕ → Bool
 isW w = eqb w 1 || eqb w 2 || eqb w 4 || eqb w 8
 
+-- well-formed 32-byte references
+unfoldable pub wfK : svm.Sbf.Prog.KRef → Bool
+wfK (svm.Sbf.Prog.kKey i) = ltb i 64
+wfK (svm.Sbf.Prog.kOwner i) = ltb i 64
+wfK svm.Sbf.Prog.kProg = true
+wfK (svm.Sbf.Prog.kFld i o) = ltb i 64 && ltb (o + 120) 32768
+wfK (svm.Sbf.Prog.kIxd o) = ltb (o + 32) 2147483648
+
 -- well-formed values: literals are u64, locals and accounts in their tables, temporaries in theirs
 unfoldable pub wfV : Val → ℕ → Bool
 wfV (lit n) d = ltb n U64
@@ -34,7 +42,8 @@ wfV (signer i) d = ltb i 64
 wfV (writable i) d = ltb i 64
 wfV (ixd w o) d = isW w && wfV o d
 wfV (dat i w o) d = ltb i 64 && (isW w && wfV o d)
-wfV v d = false
+wfV (keq a b) d = ltb d 32 && (wfK a && wfK b)
+wfV (bin op a b) d = ltb d 32 && (wfV a d && wfV b (suc d))
 
 pub lt-of : {a b : ℕ} → ltb a b ≡ true → a < b
 lt-of {a} {b} h = (ltb-eq-true_iff a b).0 h
@@ -476,6 +485,108 @@ dat-tail X C db L T i w o d q wx co ww il h =
 
 pub ev-bind-err : (X : Ctx) (db : Db) (L : Loc) (o : Val) (f : ℕ → Res ℕ) (c : ℕ) → ev (envOf X) db L o ≡ err c → bind (ev (envOf X) db L o) f ≡ err c
 ev-bind-err X db L o f c h = rw h refl
+
+-- ---- every value is a u64
+pub ok-inj : (a b : ℕ) → ◌≡◌ {A = Res ℕ} (ok a) (ok b) → a ≡ b
+ok-inj a b h = cc
+
+pub b2n-lt : (b : Bool) → svm.Sbf.Prog.b2n b < U64
+unfolding svm.Sbf.Prog.b2n
+b2n-lt true = omega
+b2n-lt false = omega
+
+pub rdw-lt : (w : ℕ) (l : List ℕ) (o : ℕ) → isW w ≡ true → rd w l o < U64
+unfolding isW
+rdw-lt w l o h = go w h (svm.Bytes.rd-lt w l o)
+  where
+    go : (w : ℕ) → (eqb w 1 || eqb w 2 || eqb w 4 || eqb w 8) ≡ true → rd w l o < 256 ^ w → rd w l o < U64
+    go w h r = let c : (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) ⊎ (w ≡ 8) = grind in go2 c r
+      where
+        go2 : ((w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) ⊎ (w ≡ 8)) → rd w l o < 256 ^ w → rd w l o < U64
+        go2 (inl e) r = rw e (let r2 = rw e at r in omega r2)
+        go2 (inr (inl e)) r = rw e (let r2 = rw e at r in omega r2)
+        go2 (inr (inr (inl e))) r = rw e (let r2 = rw e at r in omega r2)
+        go2 (inr (inr (inr e))) r = rw e (let r2 = rw e at r in omega r2)
+
+pub binop-lt : (op : svm.Sbf.Prog.Op) (x y : ℕ) → x < U64 → y < U64 → svm.Sbf.Prog.binop op x y < U64
+binop-lt svm.Sbf.Prog.oadd x y a b = unfold svm.Sbf.Prog.binop svm.Sbf.Isa.wadd in native.Nat.mod-lt _ {m = U64} omega
+binop-lt svm.Sbf.Prog.osub x y a b = unfold svm.Sbf.Prog.binop svm.Sbf.Isa.wsub in native.Nat.mod-lt _ {m = U64} omega
+binop-lt svm.Sbf.Prog.omul x y a b = unfold svm.Sbf.Prog.binop svm.Sbf.Isa.wmul in native.Nat.mod-lt _ {m = U64} omega
+binop-lt svm.Sbf.Prog.odiv x y a b = unfold svm.Sbf.Prog.binop in go (eqb y 0)
+  where
+    go : (t : Bool) → cond t 0 (x / y) < U64
+    go true = omega
+    go false = omega
+binop-lt svm.Sbf.Prog.omod x y a b = unfold svm.Sbf.Prog.binop in go (eqb y 0)
+  where
+    go : (t : Bool) → cond t x (x % y) < U64
+    go true = a
+    go false = omega
+binop-lt svm.Sbf.Prog.oand x y a b = unfold svm.Sbf.Prog.binop in omega (native.Bits.bit_and-le_left x y)
+binop-lt svm.Sbf.Prog.oor x y a b = unfold svm.Sbf.Prog.binop in native.Bits.bit_or-lt-two-pow 64 x y a b
+binop-lt svm.Sbf.Prog.oxor x y a b = unfold svm.Sbf.Prog.binop in native.Bits.bit_xor-lt-two-pow 64 x y a b
+binop-lt svm.Sbf.Prog.oshl x y a b = unfold svm.Sbf.Prog.binop svm.Sbf.Isa.wmul in native.Nat.mod-lt _ {m = U64} omega
+binop-lt svm.Sbf.Prog.oshr x y a b = unfold svm.Sbf.Prog.binop in omega (native.Nat.div-le_self x (2 ^ (y % 64)))
+binop-lt svm.Sbf.Prog.ceq x y a b = unfold svm.Sbf.Prog.binop in b2n-lt _
+binop-lt svm.Sbf.Prog.cne x y a b = unfold svm.Sbf.Prog.binop in b2n-lt _
+binop-lt svm.Sbf.Prog.clt x y a b = unfold svm.Sbf.Prog.binop in b2n-lt _
+binop-lt svm.Sbf.Prog.cle x y a b = unfold svm.Sbf.Prog.binop in b2n-lt _
+
+pub okb : (a x : ℕ) → ◌≡◌ {A = Res ℕ} (ok a) (ok x) → a < U64 → x < U64
+okb a x h l = rw (sym (ok-inj a x h)) l
+
+pub cond-ok-inv : (b : Bool) (y c x : ℕ) → ◌≡◌ {A = Res ℕ} (cond b (ok y) (err c)) (ok x) → y ≡ x
+cond-ok-inv true y c x h = ok-inj y x h
+cond-ok-inv false y c x h = absurd cc
+
+pub accChk-inv : (ix : Ix) (i k : ℕ) → svm.Sbf.Prog.accChk ix i ≡ ok k → (i < nAccs ix) × (k ≡ key ix i)
+unfolding svm.Sbf.Prog.accChk
+accChk-inv ix i k h = go (ltb i (nAccs ix)) refl h
+  where
+    go : (t : Bool) → ltb i (nAccs ix) ≡ t → ◌≡◌ {A = Res ℕ} (cond t (ok (key ix i)) (err svm.Sbf.Prog.E_KEYS)) (ok k) → (i < nAccs ix) × (k ≡ key ix i)
+    go true e q = (lt-of e, sym (ok-inj _ _ q))
+    go false e q = absurd cc
+
+pub fld-eq : (w : ℕ) (db : Db) (k o : ℕ) → svm.Account.fld w db k o ≡ rd w (db k).bytes o
+unfolding svm.Account.fld
+fld-eq w db k o = refl
+
+pub ev-lt : (X : Ctx) (db : Db) (L : Loc) (v : Val) (d : ℕ) → WfX X → svm.Sbf.Sim.Same X.db0 db → ((n : ℕ) → L n < U64)
+  → wfV v d ≡ true → (x : ℕ) → ev (envOf X) db L v ≡ ok x → x < U64
+unfolding wfV ev
+ev-lt X db L (lit n) d wx sm lb wf x h = rw (sym (ok-inj _ _ h)) (lt-of wf)
+ev-lt X db L (loc n) d wx sm lb wf x h = rw (sym (ok-inj _ _ h)) (lb n)
+ev-lt X db L nacc d wx sm lb wf x h = rw (sym (ok-inj _ _ h)) (omega wx.0)
+ev-lt X db L ixlen d wx sm lb wf x h = rw (sym (ok-inj _ _ h)) (omega (wx.1, svm.Sbf.Layout.length-image X.ix X.db0))
+ev-lt X db L (ixd w o) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (ev (envOf X) db L o) (λ off. cond (svm.Sbf.Prog.fits off w (ixLen X.ix)) (ok (rd w X.ix.ixd off)) (err svm.Sbf.Prog.E_IXDATA)) x h in
+  let e = cond-ok-inv (svm.Sbf.Prog.fits b.0 w (ixLen X.ix)) (rd w X.ix.ixd b.0) svm.Sbf.Prog.E_IXDATA x b.2 in
+  rw (sym e) (rdw-lt w X.ix.ixd b.0 (and-l wf))
+ev-lt X db L (dat i w o) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (ev (envOf X) db L o) (λ x'. bind (svm.Sbf.Prog.accChk X.ix i) (λ k. cond (svm.Sbf.Prog.fits x' w (length (db k).bytes))
+            (ok (svm.Account.fld w db k x')) (err svm.Sbf.Prog.E_SMALL))) x h in
+  let b2 = svm.Account.bind-ok (svm.Sbf.Prog.accChk X.ix i) (λ k. cond (svm.Sbf.Prog.fits b.0 w (length (db k).bytes))
+            (ok (svm.Account.fld w db k b.0)) (err svm.Sbf.Prog.E_SMALL)) x b.2 in
+  let e = cond-ok-inv (svm.Sbf.Prog.fits b.0 w (length (db b2.0).bytes)) (svm.Account.fld w db b2.0 b.0) svm.Sbf.Prog.E_SMALL x b2.2 in
+  rw (sym e, fld-eq w db b2.0 b.0) (rdw-lt w (db b2.0).bytes b.0 (and-l (and-r wf)))
+ev-lt X db L (dlen i) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (svm.Sbf.Prog.accChk X.ix i) (λ k. ok (length (db k).bytes)) x h in
+  let a = accChk-inv X.ix i b.0 b.1 in
+  okb _ x b.2 (rw a.1 (omega (dlen-lt X db i wx sm a.0)))
+ev-lt X db L (lam i) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (svm.Sbf.Prog.accChk X.ix i) (λ k. ok (db k).lamports) x h in okb _ x b.2 (sm b.0).3
+ev-lt X db L (signer i) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (svm.Sbf.Prog.accChk X.ix i) (λ k. ok (svm.Sbf.Prog.b2n (svm.Account.isSigner X.ix i))) x h in okb _ x b.2 (b2n-lt _)
+ev-lt X db L (writable i) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (svm.Sbf.Prog.accChk X.ix i) (λ k. ok (svm.Sbf.Prog.b2n (svm.Account.isWritable X.ix i))) x h in okb _ x b.2 (b2n-lt _)
+ev-lt X db L (keq a c) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (svm.Sbf.Prog.kref (envOf X) db a) (λ y. bind (svm.Sbf.Prog.kref (envOf X) db c) (λ z. ok (svm.Sbf.Prog.b2n (eqb y z)))) x h in
+  let b2 = svm.Account.bind-ok (svm.Sbf.Prog.kref (envOf X) db c) (λ z. ok (svm.Sbf.Prog.b2n (eqb b.0 z))) x b.2 in okb _ x b2.2 (b2n-lt _)
+ev-lt X db L (bin op a c) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (ev (envOf X) db L a) (λ y. bind (ev (envOf X) db L c) (λ z. ok (svm.Sbf.Prog.binop op y z))) x h in
+  let b2 = svm.Account.bind-ok (ev (envOf X) db L c) (λ z. ok (svm.Sbf.Prog.binop op b.0 z)) x b.2 in
+  okb _ x b2.2 (binop-lt op b.0 b2.0 (ev-lt X db L a d wx sm lb (and-l (and-r wf)) b.0 b.1)
+    (ev-lt X db L c (suc d) wx sm lb (and-r (and-r wf)) b2.0 b2.1))
 
 pub cv-ok : (X : Ctx) (C : Cfg) (v : Val) (d o : ℕ) → WfX X → CfgOk X C → wfV v d ≡ true → In C o (cv v d)
   → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cv v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)

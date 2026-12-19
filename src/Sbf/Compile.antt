@@ -68,31 +68,34 @@ kaddr kProg = [ ldx 8 2 10 (fo PIDB) ]
 kaddr (kFld i o) = accAddr i ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm (o + 32)) E_SMALL ++ [ alu64 aadd 2 (imm (88 + o)) ]))
 kaddr (kIxd o) = ldx 8 3 10 (fo IXLENB) ∷ (guard jge 3 (imm (o + 32)) E_IXDATA ++ [ ldx 8 2 10 (fo IXDB), alu64 aadd 2 (imm o) ])
 
+-- r1 := 1 if `cnd k r1 src`, else 0; uses r3
+abbrev pub setcc : Cnd → Src → List Insn
+setcc k src = alu64 amov 3 (imm 1) ∷ (jmp k 1 src 1 ∷ (alu64 amov 3 (imm 0) ∷ (alu64 amov 1 (reg 3) ∷ [])))
+
 -- r1 := op r1 r2
 unfoldable pub opc : Op → List Insn
 opc oadd = [ alu64 aadd 1 (reg 2) ]
 opc osub = [ alu64 asub 1 (reg 2) ]
 opc omul = [ alu64 amul 1 (reg 2) ]
-opc odiv = [ jmp jeq 2 (imm 0) 2, alu64 adiv 1 (reg 2), ja 1, alu64 amov 1 (imm 0) ]
-opc omod = [ jmp jeq 2 (imm 0) 1, alu64 amod 1 (reg 2) ]
+opc odiv = jmp jeq 2 (imm 0) 2 ∷ ([ alu64 adiv 1 (reg 2) ] ++ (ja 1 ∷ [ alu64 amov 1 (imm 0) ]))
+opc omod = jmp jeq 2 (imm 0) 1 ∷ [ alu64 amod 1 (reg 2) ]
 opc oand = [ alu64 aand 1 (reg 2) ]
 opc oor = [ alu64 aor 1 (reg 2) ]
 opc oxor = [ alu64 axor 1 (reg 2) ]
 opc oshl = [ alu64 alsh 1 (reg 2) ]
 opc oshr = [ alu64 ashr 1 (reg 2) ]
-opc ceq = [ alu64 amov 3 (imm 1), jmp jeq 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
-opc cne = [ alu64 amov 3 (imm 1), jmp jne 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
-opc clt = [ alu64 amov 3 (imm 1), jmp jlt 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
-opc cle = [ alu64 amov 3 (imm 1), jmp jle 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
+opc ceq = setcc jeq (reg 2)
+opc cne = setcc jne (reg 2)
+opc clt = setcc jlt (reg 2)
+opc cle = setcc jle (reg 2)
+
+-- word k of the 32 bytes at r3 and r2, xor-ed (into r4)
+abbrev pub xw : ℕ → List Insn
+xw k = ldx 8 4 3 (8 * k) ∷ (ldx 8 5 2 (8 * k) ∷ (alu64 axor 4 (reg 5) ∷ []))
 
 -- r1 := 1 if the 32 bytes at r3 and r2 are equal, else 0; uses r4 r5
 abbrev pub cmp32 : List Insn
-cmp32 = [ alu64 amov 1 (imm 0)
-  , ldx 8 4 3 0, ldx 8 5 2 0, jmp jne 4 (reg 5) 10
-  , ldx 8 4 3 8, ldx 8 5 2 8, jmp jne 4 (reg 5) 7
-  , ldx 8 4 3 16, ldx 8 5 2 16, jmp jne 4 (reg 5) 4
-  , ldx 8 4 3 24, ldx 8 5 2 24, jmp jne 4 (reg 5) 1
-  , alu64 amov 1 (imm 1) ]
+cmp32 = xw 0 ++ (alu64 amov 1 (reg 4) ∷ (xw 1 ++ (alu64 aor 1 (reg 4) ∷ (xw 2 ++ (alu64 aor 1 (reg 4) ∷ (xw 3 ++ (alu64 aor 1 (reg 4) ∷ setcc jeq (imm 0))))))))
 
 -- r1 := value of v; temporaries d.. are scratch
 unfoldable pub cv : Val → ℕ → List Insn
