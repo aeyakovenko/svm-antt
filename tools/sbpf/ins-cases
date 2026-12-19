@@ -44,7 +44,7 @@ def cli(reqs):
     return json.loads(r.stdout)
 
 CASES = []
-def add(name, ix, accounts, hand=False):
+def add(name, ix, accounts, hand=False, slot=None):
     """ix: {data, keys}; accounts: name -> dict(key?, owner, lamports, data). Metas follow ix.keys."""
     by_key = {}
     for n, a in accounts.items():
@@ -62,7 +62,7 @@ def add(name, ix, accounts, hand=False):
         a["writable"] = any(x["writable"] for x in ix["keys"] if x["key"] == k["key"])
         a["data"] = a.get("data", b"").hex()
         accs.append(a)
-    CASES.append({"name": name + (" [hand]" if hand else ""), "data": ix["data"], "accounts": accs, "metas": metas, "clock": {"slot": SLOT, "unix_timestamp": 1700000000}})
+    CASES.append({"name": name + (" [hand]" if hand else ""), "data": ix["data"], "accounts": accs, "metas": metas, "clock": {"slot": slot or SLOT, "unix_timestamp": 1700000000}})
 
 def std_accounts(pool_key, pool_data, rec_data, mkt_data=None, mkt_owner="perc", own_lam=10**9, rec_lam=2_000_000, rec_owner="$prog", pool_owner="$prog"):
     a = {"pool": {"key": pool_key, "owner": pool_owner, "lamports": 3_000_000, "data": pool_data},
@@ -209,6 +209,12 @@ def build():
     for op in (3, 4, 5):
         add(f"dbl-op{op}-0acc", hand(bytes([op]) + (u64(3000) if op == 4 else b""), []), std_accounts(P, pool(), receipt(P)), True)
     add("dbl-empty-0acc", hand(b"", []), std_accounts(P, pool(), receipt(P)), True)
+
+    # ---- other slots (so the slot fields of the writes and events are told apart from constants)
+    add("slot-cancel-ok", ixs["cancel"], std_accounts(P, pool(), rec_pending), slot=123457)
+    add("slot-req-ok", rq, std_accounts(P, pool(), receipt(P)), slot=987653)
+    add("slot-req-ok-128bit", ixs["reqbig"], std_accounts(P, pool(total=2**64 - 5), receipt(P, shares=2**64 - 7), mkt_data=market(ins=2**63, fronted=2**62 + 99)), slot=2**40 + 17)
+    add("slot-close-ok", ixs["close"], std_accounts(P, pool(), empty), slot=77777)
 
     # ---- dispatch
     add("e-empty-data", hand(b"", [("receipt", False, True), ("owner", True, False)]), std_accounts(P, pool(), rec_pending), True)
