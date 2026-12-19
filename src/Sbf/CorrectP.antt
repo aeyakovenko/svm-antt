@@ -900,3 +900,77 @@ cp-wkey X C i o r q wx co wf h db L =
           (λ t z. (z.0.0, exec-wkey X db L i o r _ z.1.0 ∙ z.0.1))
           (spec-hyp C _ Tl _ _ _ (FA A) (λ fa.
              wkey-tail X C db L i o A (q + length KA + 1) wx co fa.2 ws.0 ws.1 fa.1 (in-eq C _ _ Tl (in-r C (q + length KA) M Tl hM) omega)))))))
+
+-- ---- loops
+-- a statement leaves a local it does not assign alone
+pub iter-keeps : (body : PS → Res PS) (n j k f : ℕ) (t u : PS) → (j ≡ k → ⊥)
+  → ((a b : PS) → body a ≡ ok b → b.1 k ≡ a.1 k) → svm.Sbf.Prog.iterL body n j f t ≡ ok u → u.1 k ≡ t.1 k
+unfolding svm.Sbf.Prog.iterL
+iter-keeps body n j k zero t u ne bk h = ap (λ x. x.1 k) (sym (ok-injP _ _ h))
+  where
+    ok-injP : (a b : PS) → ◌≡◌ {A = Res PS} (ok a) (ok b) → a ≡ b
+    ok-injP a b e = cc
+iter-keeps body n j k (suc f) t u ne bk h = go (ltb (t.1 j) n) refl (λ t2 u2 hh. iter-keeps body n j k f t2 u2 ne bk hh)
+  where
+    go : (c : Bool) → ltb (t.1 j) n ≡ c → ((t2 u2 : PS) → svm.Sbf.Prog.iterL body n j f t2 ≡ ok u2 → u2.1 k ≡ t2.1 k) → u.1 k ≡ t.1 k
+    go true e ih =
+      let h1 = rw e at h in
+      let b = svm.Account.bind-ok (body t) (λ v. svm.Sbf.Prog.iterL body n j f (v.0, svm.Sbf.Prog.setL v.1 j (svm.Sbf.Isa.wadd (v.1 j) 1))) u h1 in
+      ih _ u b.2 ∙ rw (svm.Sbf.Sim.setL-at b.0.1 j _ k, (eqb-eq-false_iff k j).1 (λ z. ne (sym z))) (bk t b.0 b.1)
+    go false e ih = let h1 = rw e at h in ap (λ x. x.1 k) (sym (ok-injP _ _ h1))
+      where
+        ok-injP : (a b : PS) → ◌≡◌ {A = Res PS} (ok a) (ok b) → a ≡ b
+        ok-injP a b e2 = cc
+
+pub okPS-inj : (a b : PS) → ◌≡◌ {A = Res PS} (ok a) (ok b) → a ≡ b
+okPS-inj a b e = cc
+
+pub withDb-ok : (L : Loc) (r : Res Db) (b : PS) → svm.Sbf.Prog.withDb L r ≡ ok b → b.1 ≡ L
+unfolding svm.Sbf.Prog.withDb
+withDb-ok L (ok d) b h = ap (λ x. x.1) (sym (okPS-inj _ _ h))
+withDb-ok L (err c) b h = absurd cc
+
+pub or-f-l : {a b : Bool} → (a || b) ≡ false → a ≡ false
+or-f-l {a} {b} h = grind_qf
+
+pub or-f-r : {a b : Bool} → (a || b) ≡ false → b ≡ false
+or-f-r {a} {b} h = grind_qf
+
+pub setL-other : (L : Loc) (n x k : ℕ) → eqb n k ≡ false → svm.Sbf.Prog.setL L n x k ≡ L k
+setL-other L n x k h = svm.Sbf.Sim.setL-at L n x k ∙ rw ((eqb-eq-false_iff k n).1 (λ z. absurd (let q = (eqb-eq-false_iff n k).0 h in q (sym z)))) refl
+
+pub exec-keeps : (e : svm.Sbf.Prog.Env) (p : Prog) (k : ℕ) → assigns p k ≡ false → (a b : PS) → exec e p a ≡ ok b → b.1 k ≡ a.1 k
+unfolding exec assigns
+exec-keeps e skip k h a b x = ap (λ z. z.1 k) (sym (okPS-inj _ _ x))
+exec-keeps e (seq p q) k h a b x =
+  let t = svm.Account.bind-ok (exec e p a) (λ t. exec e q t) b x in
+  exec-keeps e q k (or-f-r {a = assigns p k} h) t.0 b t.2 ∙ exec-keeps e p k (or-f-l h) a t.0 t.1
+exec-keeps e (set n v) k h a b x =
+  let t = svm.Account.bind-ok (ev e a.0 a.1 v) (λ y. ok (a.0, svm.Sbf.Prog.setL a.1 n y)) b x in
+  ap (λ z. z.1 k) (sym (okPS-inj _ _ t.2)) ∙ setL-other a.1 n t.0 k h
+exec-keeps e (ite v p q) k h a b x =
+  let t = svm.Account.bind-ok (ev e a.0 a.1 v) (λ y. cond (eqb y 0) (exec e q a) (exec e p a)) b x in
+  go (eqb t.0 0) t.2 (exec-keeps e q k (or-f-r {a = assigns p k} h) a b) (exec-keeps e p k (or-f-l h) a b)
+  where
+    go : (c : Bool) → cond c (exec e q a) (exec e p a) ≡ ok b → (exec e q a ≡ ok b → b.1 k ≡ a.1 k) → (exec e p a ≡ ok b → b.1 k ≡ a.1 k) → b.1 k ≡ a.1 k
+    go true y iq ip = iq y
+    go false y iq ip = ip y
+exec-keeps e (fail c) k h a b x = absurd cc
+exec-keeps e (wfld i w o v) k h a b x =
+  let t = svm.Account.bind-ok (ev e a.0 a.1 o) (λ off. bind (ev e a.0 a.1 v) (λ y. svm.Sbf.Prog.withDb a.1 (svm.Sbf.Prog.wdata e a.0 i w off y))) b x in
+  let t2 = svm.Account.bind-ok (ev e a.0 a.1 v) (λ y. svm.Sbf.Prog.withDb a.1 (svm.Sbf.Prog.wdata e a.0 i w t.0 y)) b t.2 in
+  ap (λ z. z k) (withDb-ok a.1 _ b t2.2)
+exec-keeps e (wkey i o r) k h a b x =
+  let t = svm.Account.bind-ok (svm.Sbf.Prog.kref e a.0 r) (λ y. svm.Sbf.Prog.withDb a.1 (svm.Sbf.Prog.wdata e a.0 i 32 o y)) b x in
+  ap (λ z. z k) (withDb-ok a.1 _ b t.2)
+exec-keeps e (wlam i v) k h a b x =
+  let t = svm.Account.bind-ok (ev e a.0 a.1 v) (λ y. bind (svm.Sbf.Prog.accChk e.ix i) (λ kk. ok (svm.Account.upd a.0 kk (record (a.0 kk) { lamports = y }), a.1))) b x in
+  let t2 = svm.Account.bind-ok (svm.Sbf.Prog.accChk e.ix i) (λ kk. ok (svm.Account.upd a.0 kk (record (a.0 kk) { lamports = t.0 }), a.1)) b t.2 in
+  ap (λ z. z.1 k) (sym (okPS-inj _ _ t2.2))
+exec-keeps e (loop n j body) k h a b x =
+  iter-keeps (λ t. exec e body t) n j k n (a.0, svm.Sbf.Prog.setL a.1 j 0) b
+    (λ z. absurd (let q = (eqb-eq-false_iff j k).0 (or-f-l h) in q z))
+    (λ c d y. exec-keeps e body k (or-f-r {a = eqb j k} h) c d y) x
+  ∙ setL-other a.1 j 0 k (or-f-l h)
+exec-keeps e (clock c d) k h a b x =
+  ap (λ z. z.1 k) (sym (okPS-inj _ _ x)) ∙ setL-other _ d e.ts k (or-f-r {a = eqb c k} h) ∙ setL-other a.1 c e.ix.slot k (or-f-l h)
