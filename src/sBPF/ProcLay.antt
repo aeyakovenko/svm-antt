@@ -278,3 +278,30 @@ siteD X C N T p M ce mn ag lb nt hi hi10 ih i l o hs db L =
     (rw lb (omega (nx, mN, en))) (omega (nx, mN, en, cp.5))
     (λ db' L' cc e. svm.sBPF.ProgSpec.exec-nz (svm.sBPF.Sim.envOf X) (T i) (db', L') cc bp.2 e)
     (ih i l) hs db L
+
+-- ---- every body's block spec in its reference code, lower bodies first
+pub bodySpecs : (X : svm.sBPF.Sim.Ctx) (C : svm.sBPF.Isa.Cfg) (N : ℕ) (T : ℕ → Prog) (p : Prog) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C
+  → svm.sBPF.CorrectP.HostOk X C → svm.sBPF.Proc.HI C (svm.sBPF.Isa.wadd svm.sBPF.Sim.TOP svm.sBPF.Isa.FRAME) → ((R : ℕ) → svm.sBPF.Proc.HI10 C R)
+  → certT N T p ≡ true → (j : ℕ) → j ≤ N → (i : ℕ) → i < j → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc)
+  → svm.sBPF.StepB.SpecB (record C { code = crefB N T p i }) (AT N T p i) (cB N T p i) (BBT T i)
+      (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (T i) db L) (svm.sBPF.CorrectP.FailS X (T i) db L)
+bodySpecs X C N T p wx co ho hi hi10 ce zero jl i l db L = absurd (omega l)
+bodySpecs X C N T p wx co ho hi hi10 ce (suc j) jl i l db L = svm.sBPF.StepB.bcase (eqb i j)
+  (λ e. let q : i ≡ j = (native.Bool.eqb-eq-true_iff i j).0 e in std.Path.subst (λ z. svm.sBPF.StepB.SpecB (record C { code = crefB N T p z }) (AT N T p z) (cB N T p z) (BBT T z)
+      (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (T z) db L) (svm.sBPF.CorrectP.FailS X (T z) db L)) (sym q) (new (λ i' l'. bodySpecs X C N T p wx co ho hi hi10 ce j (omega jl) i' l') db L))
+  (λ e. bodySpecs X C N T p wx co ho hi hi10 ce j (omega jl) i (omega (l, (native.Bool.eqb-eq-false_iff i j).0 e)) db L)
+  where
+    new : ((i' : ℕ) → i' < j → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.StepB.SpecB (record C { code = crefB N T p i' }) (AT N T p i') (cB N T p i') (BBT T i') (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (T i') db L) (svm.sBPF.CorrectP.FailS X (T i') db L)) → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.StepB.SpecB (record C { code = crefB N T p j }) (AT N T p j) (cB N T p j) (BBT T j)
+      (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (T j) db L) (svm.sBPF.CorrectP.FailS X (T j) db L)
+    new ih db L =
+      let jN : j < N = omega jl in
+      let cp = cert-parts N T p ce in
+      let bp = body-parts N T p j (allB-at N (bodyOk N T p) j cp.1 jN) in
+      let Cj = record C { code = crefB N T p j } in
+      let inj : svm.sBPF.Hoare.In Cj (AT N T p j) (cB N T p j) = (λ k kl. cref-at N T p j k jN ∙ svm.sBPF.ProcRun.fetch-app-lt (cB N T p j) _ k kl, ho.2) in
+      std.Path.subst (λ b. svm.sBPF.StepB.SpecB Cj (AT N T p j) (cB N T p j) b (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (T j) db L) (svm.sBPF.CorrectP.FailS X (T j) db L))
+        (bud-fix T j)
+        (svm.sBPF.ProcOk.cpT-okB X Cj wx co j (AT N T p) T (BBT T)
+          (siteD X Cj N T p j ce (omega jN) (λ q ql. cref-low N T p j q jN ql) (cref-len N T p j jN) ho.2 hi hi10
+            ih)
+          (T j) (svm.sBPF.ProcOk.markOk-ok j T (T j) bp.3) (λ z. ho) (AT N T p j) bp.4 inj db L)
