@@ -1,0 +1,182 @@
+-- O2, expressions: the fact-directed expression generator `cvO`, proved against the same block
+-- spec as `Compile.cv` (`Correct.cv-ok`: Pre / PostV / FailV, so temporaries at or above the
+-- depth and r2..r5 stay free), which is the liveness contract that lets these local rewrites drop
+-- spills:
+--   * `bin op a b` with b a literal or a local: r2 := b directly (no spill of a, no reload);
+--   * otherwise `cv`'s shape over the optimized operands.
+-- The operands of a binary operation (`opnds`, ending with r1 = a, r2 = b) are a block of their
+-- own, so `Opt.Fast` can also branch on a comparison directly (compare-and-branch).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use add_assoc, add-zero, zero-add
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, leb-eq-true_iff
+from native.List use length, length-append
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr
+from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen, Res, ok, err, bind
+from svm.Serial use image, slotAddr, firstIdx
+from svm.sBPF.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
+from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-one, spec-mono, spec-guard, spec-skip, spec-ite, spec-ex, spec-exT, iteB, gblk, in-l, in-r
+from svm.sBPF.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-same, setR-other
+from svm.sBPF.Prog use Op, Val, Loc, ev, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin
+from svm.sBPF.Compile use cv, opc, ldi, NACCB, IXLENB, TMPB
+from svm.sBPF.Correct use WfX, CfgOk, wfV, isW, Pre, PostV, FailV, RS, XY, cv-ok, and-l, and-r, lt-of, ev-lt, ev-bin, ev-bin-erra, ev-bin-errb, opc-ok, spec-stf, spec-ldf, spec-alu, rs-reg
+from svm.sBPF.Opt.Facts use Fact, FOk
+
+unfoldable pub simple : Val → Bool
+simple (lit n) = true
+simple (loc n) = true
+simple v = false
+
+-- r2 := a literal or a local
+unfoldable pub ldB : Val → List Insn
+ldB (lit n) = ldi 2 n
+ldB (loc n) = ldx 8 2 10 (61440 + 8 * n) ∷ []
+ldB v = []
+
+-- `cv (bin op a b) d`'s operand part over any two operand blocks: r1 := a (spilled across b), r2 := b
+abbrev pub opG : List Insn → List Insn → ℕ → List Insn
+opG A B d = A ++ (stx 8 10 1 (61440 + (TMPB + 8 * d)) ∷ (B ++ (alu64 amov 2 (reg 1) ∷ (ldx 8 1 10 (61440 + (TMPB + 8 * d)) ∷ []))))
+
+unfoldable pub cvO : List Fact → Val → ℕ → List Insn
+cvO F (bin op a b) d = cond (simple b) (cvO F a d ++ ldB b) (opG (cvO F a d) (cvO F b (suc d)) d) ++ opc op
+cvO F v d = cv v d
+
+-- the operands of `a op b`: r1 := a, r2 := b
+abbrev pub opnds : List Fact → Val → Val → ℕ → List Insn
+opnds F a b d = cond (simple b) (cvO F a d ++ ldB b) (opG (cvO F a d) (cvO F b (suc d)) d)
+
+-- after the operands: r1 = a's value, r2 = b's, both u64, frame and temporaries below d intact
+abbrev pub OP : Ctx → Db → Loc → (ℕ → ℕ) → ℕ → Val → Val → St → Type 0
+OP X db L T d a b t = (x : ℕ) × ((y : ℕ) × ((RS X db L T d t × XY x y t)
+  × ((ev (envOf X) db L a ≡ ok x) × (ev (envOf X) db L b ≡ ok y) × (x < U64) × (y < U64))))
+
+pub opG-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (op : Op) (a b : Val) (d o : ℕ) (A B : List Insn) → WfX X → CfgOk X C
+  → wfV (bin op a b) d ≡ true → In C o (opG A B d)
+  → Spec C o A (Pre X db L T d) (PostV X db L T d a) (FailV X db L a)
+  → ((T' : ℕ → ℕ) → Spec C (o + length A + 1) B (Pre X db L T' (suc d)) (PostV X db L T' (suc d) b) (FailV X db L b))
+  → Spec C o (opG A B d) (Pre X db L T d) (OP X db L T d a b) (FailV X db L (bin op a b))
+unfolding setR wfV
+opG-ok X C db L T op a b d o A B wx co wf h iha ihb =
+  let wb = svm.sBPF.Correct.wf-bin op a b d wf in
+  let dl : d < 32 = wb.0 in
+  let tb : TMPB + 8 * d + 8 ≤ 4096 = omega dl in
+  let S : List Insn = [ stx 8 10 1 (61440 + (TMPB + 8 * d)) ] in
+  let M : List Insn = [ alu64 amov 2 (reg 1) ] in
+  let Ld : List Insn = [ ldx 8 1 10 (61440 + (TMPB + 8 * d)) ] in
+  let r4 : List Insn = Ld in
+  let r3 : List Insn = M ++ r4 in
+  let r2 : List Insn = B ++ r3 in
+  let r1 : List Insn = S ++ r2 in
+  let oB = o + length A + 1 in
+  let FX : ℕ → Type 0 = λ x. (ev (envOf X) db L a ≡ ok x) × (x < U64) in
+  let MX : ℕ → St → Type 0 = λ x t. Pre X db L (svm.sBPF.Prog.setL T d x) (suc d) t × FX x in
+  let hS = in-l C (o + length A) S r2 (in-r C o A r1 h) in
+  let h2 = in-r C (o + length A) S r2 (in-r C o A r1 h) in
+  spec-seq C o A r1 _ (PostV X db L T d a) _ _
+    (spec-mono C o A _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0, ev-bin-erra X db L op a b (t.regs 0) p.1)) iha)
+  (spec-seq C (o + length A) S r2 _ (λ t. (x : ℕ) × MX x t) _ _
+    (spec-stf X C db L (o + length A) 1 (TMPB + 8 * d) _ _ _ tb hS (λ s p.
+       let xl = ev-lt X db L a d wx p.0.5 p.0.6 wb.1 (s.regs 1) p.2 in
+       (p.0, (s.regs 1, (((p.0.0, p.0.1, p.0.2, p.0.3, svm.sBPF.Sim.frm-wr X L s.mem.stack 8 (TMPB + 8 * d) (s.regs 1) (inl (omega, omega)) p.0.4, p.0.5, p.0.6),
+          svm.sBPF.Sim.tmp-push T d (s.regs 1) s.mem.stack dl xl p.0.4.0 p.1), (p.2, xl))))))
+  (spec-ex C (o + length A + 1) r2 MX _ _ (λ x.
+    spec-seq C oB B r3 _ (λ t. PostV X db L (svm.sBPF.Prog.setL T d x) (suc d) b t × FX x) _ _
+      (spec-mono C oB B _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0.0, ev-bin-errb X db L op a b x (t.regs 0) p.1.0 p.0.1))
+        (spec-pure C oB B _ _ _ (FX x) (ihb (svm.sBPF.Prog.setL T d x))))
+    (let T' = svm.sBPF.Prog.setL T d x in
+     let oM = oB + length B in
+     let MY : ℕ → St → Type 0 = λ y t. RS X db L T' (suc d) t × (t.regs 2 ≡ y) × (ev (envOf X) db L b ≡ ok y) × (y < U64) × FX x in
+     let F2 : ℕ → Type 0 = λ y. (ev (envOf X) db L a ≡ ok x) × (ev (envOf X) db L b ≡ ok y) × (x < U64) × (y < U64) in
+     let hM = in-l C oM M r4 (in-r C oB B r3 (in-eq C _ oB r2 (in-r C (o + length A) S r2 (in-r C o A r1 h)) omega)) in
+     let h4 = in-r C oM M r4 (in-r C oB B r3 (in-eq C _ oB r2 (in-r C (o + length A) S r2 (in-r C o A r1 h)) omega)) in
+     spec-seq C oM M r4 _ (λ t. (y : ℕ) × MY y t) _ _
+       (spec-alu C oM amov 2 (reg 1) _ _ _ hM (λ s p.
+          let yl = ev-lt X db L b (suc d) wx p.0.0.5 p.0.0.6 wb.2 (s.regs 1) p.0.2 in
+          (p.0.0.0, s.regs 1, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in ap some (native.Nat.mod-eq_of_lt yl),
+           (s.regs 1, ((rep-reg X db L s (suc s.pc) 2 (s.regs 1) (λ z. absurd omega) p.0.0, p.0.1), refl, p.0.2, yl, p.1)))))
+     (spec-ex C (oM + 1) r4 MY _ _ (λ y.
+         spec-ldf X C db L (oM + 1) 1 (TMPB + 8 * d) _ _ _ tb h4 (λ s p.
+            (p.0.0, (x, (y, (((rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.stack (TMPB + 8 * d)) (λ z. absurd omega) p.0.0, svm.sBPF.Sim.tmp-pop T d x s.mem.stack p.0.1),
+                           (svm.sBPF.Sim.tmp-top T d x s.mem.stack p.0.1, p.1)), (p.4.0, p.2, p.4.1, p.3))))))))))))
+
+-- ---- a literal or local straight into r2
+pub ldB-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d : ℕ) (b : Val) (x o : ℕ) (R : St → Type 0)
+  → simple b ≡ true → wfV b (suc d) ≡ true → In C o (ldB b)
+  → Spec C o (ldB b) (λ s. RS X db L T d s × (s.regs 1 ≡ x))
+      (λ t. (y : ℕ) × ((RS X db L T d t × XY x y t) × ((ev (envOf X) db L b ≡ ok y) × (y < U64)))) R
+unfolding simple ldB wfV svm.sBPF.Isa.fetch
+ldB-ok X C db L T d (lit n) x o R sb wb h =
+  let nl : n < U64 = lt-of wb in
+  spec-one C o [ lddw 2 n, lddw2 (n / 4294967296) ] (lddw 2 n) _ _ _ h omega refl (λ s e p.
+    let ex = svm.sBPF.Hoare.exec-lddw C s 2 n in
+    (p.0.0.0, rw ex (rw e omega),
+     rw ex (n, ((rs-reg X db L T d s (suc (suc s.pc)) 2 (n % U64) (λ z. absurd omega) p.0,
+                 (setR-other s.regs 2 _ 1 (λ z. absurd omega) ∙ p.1, setR-same s.regs 2 _ ∙ native.Nat.mod-eq_of_lt nl)),
+                (unfold ev in refl, nl)))))
+ldB-ok X C db L T d (loc n) x o R sb wb h =
+  let nl : n < 192 = lt-of wb in
+  spec-ldf X C db L o 2 (8 * n) _ _ _ (omega nl) h (λ s p.
+    (p.0.0, (L n, ((rs-reg X db L T d s (suc s.pc) 2 _ (λ z. absurd omega) p.0,
+                    (setR-other s.regs 2 _ 1 (λ z. absurd omega) ∙ p.1, setR-same s.regs 2 _ ∙ p.0.0.4.1 n nl)),
+                   (unfold ev in refl, p.0.0.6 n)))))
+ldB-ok X C db L T d b x o R sb wb h = absurd cc
+
+-- ---- the operands when b is a literal or a local: no spill
+pub opS-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (op : Op) (a b : Val) (d o : ℕ) (A : List Insn) → WfX X → CfgOk X C
+  → wfV (bin op a b) d ≡ true → simple b ≡ true → In C o (A ++ ldB b)
+  → Spec C o A (Pre X db L T d) (PostV X db L T d a) (FailV X db L a)
+  → Spec C o (A ++ ldB b) (Pre X db L T d) (OP X db L T d a b) (FailV X db L (bin op a b))
+opS-ok X C db L T op a b d o A wx co wf sb h iha =
+  let wb = svm.sBPF.Correct.wf-bin op a b d wf in
+  spec-seq C o A (ldB b) _ (PostV X db L T d a) _ _
+    (spec-mono C o A _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0, ev-bin-erra X db L op a b (t.regs 0) p.1)) iha)
+    (λ s e z.
+       let x = s.regs 1 in
+       let evx : ev (envOf X) db L a ≡ ok x = z.2 in
+       let xl : x < U64 = ev-lt X db L a d wx z.0.5 z.0.6 wb.1 x evx in
+       spec-mono C (o + length A) (ldB b) _ _ _ _ _ _ (λ s2 p. p)
+         (λ t p. (x, (p.0, (p.1.0, (evx, p.1.1.0, xl, p.1.1.1)))))
+         (λ t p. p)
+         (ldB-ok X C db L T d b x (o + length A) (FailV X db L (bin op a b)) sb wb.2 (in-r C o A (ldB b) h))
+         s e ((z.0, z.1), refl))
+
+-- ==== THE EXPRESSION GENERATOR IS CORRECT (the statement of `cv-ok`, for `cvO F v d`), and its
+-- operand blocks
+pub opnds-ok : (X : Ctx) (C : Cfg) (F : List Fact) (op : Op) (a b : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ) → WfX X → CfgOk X C
+  → wfV (bin op a b) d ≡ true → In C o (opnds F a b d)
+  → ((o2 : ℕ) → In C o2 (cvO F a d) → (T2 : ℕ → ℕ) → Spec C o2 (cvO F a d) (Pre X db L T2 d) (PostV X db L T2 d a) (FailV X db L a))
+  → ((o2 : ℕ) → In C o2 (cvO F b (suc d)) → (T2 : ℕ → ℕ) → Spec C o2 (cvO F b (suc d)) (Pre X db L T2 (suc d)) (PostV X db L T2 (suc d) b) (FailV X db L b))
+  → Spec C o (opnds F a b d) (Pre X db L T d) (OP X db L T d a b) (FailV X db L (bin op a b))
+opnds-ok X C F op a b d o db L T wx co wf h iha ihb = go (simple b) refl h
+  where
+    go : (c : Bool) → simple b ≡ c → In C o (cond c (cvO F a d ++ ldB b) (opG (cvO F a d) (cvO F b (suc d)) d))
+      → Spec C o (cond c (cvO F a d ++ ldB b) (opG (cvO F a d) (cvO F b (suc d)) d)) (Pre X db L T d) (OP X db L T d a b) (FailV X db L (bin op a b))
+    go true e h2 = opS-ok X C db L T op a b d o (cvO F a d) wx co wf e h2 (iha o (in-l C o (cvO F a d) (ldB b) h2) T)
+    go false e h2 =
+      let A : List Insn = cvO F a d in
+      let tail : List Insn = alu64 amov 2 (reg 1) ∷ (ldx 8 1 10 (61440 + (TMPB + 8 * d)) ∷ []) in
+      let rest : List Insn = stx 8 10 1 (61440 + (TMPB + 8 * d)) ∷ (cvO F b (suc d) ++ tail) in
+      opG-ok X C db L T op a b d o A (cvO F b (suc d)) wx co wf h2 (iha o (in-l C o A rest h2) T)
+        (λ T'. ihb (o + length A + 1) (in-l C (o + length A + 1) (cvO F b (suc d)) tail (in-r C (o + length A) [ stx 8 10 1 (61440 + (TMPB + 8 * d)) ] _ (in-r C o A rest h2))) T')
+
+pub cvO-ok : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (v : Val) (d o : ℕ) → wfV v d ≡ true
+  → In C o (cvO F v d) → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cvO F v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
+unfolding cvO
+cvO-ok X C F wx co f (bin op a b) d o wf h db L T =
+  let wb = svm.sBPF.Correct.wf-bin op a b d wf in
+  let Oc : List Insn = opnds F a b d in
+  spec-seq C o Oc (opc op) _ (OP X db L T d a b) _ _
+    (opnds-ok X C F op a b d o db L T wx co wf (in-l C o Oc (opc op) h)
+       (λ o2 h2 T2. cvO-ok X C F wx co f a d o2 wb.1 h2 db L T2)
+       (λ o2 h2 T2. cvO-ok X C F wx co f b (suc d) o2 wb.2 h2 db L T2))
+    (spec-exT ℕ C (o + length Oc) (opc op) _ _ _ (λ x. spec-exT ℕ C (o + length Oc) (opc op) _ _ _ (λ y.
+       spec-mono C (o + length Oc) (opc op) _ _ _ _ _ _ (λ s p. p)
+         (λ t p. (p.0.0.0, p.0.0.1, ev-bin X db L op a b x y p.1.0 p.1.1 ∙ ap ok (sym p.0.1)))
+         (λ t p. p.0)
+         (spec-hyp C (o + length Oc) (opc op) _ _ _ ((ev (envOf X) db L a ≡ ok x) × (ev (envOf X) db L b ≡ ok y) × (x < U64) × (y < U64)) (λ fy.
+            opc-ok X C db L T d (o + length Oc) op x y (FailV X db L (bin op a b)) fy.2 fy.3 (in-r C o Oc (opc op) h))))))
+cvO-ok X C F wx co f v d o wf h db L T = cv-ok X C v d o wx co wf h db L T
