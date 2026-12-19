@@ -10,17 +10,19 @@ theorem about an optimized binary is as strong as the theorem about the unoptimi
 
 ```
 compileOpt-ok : (X : Ctx) (C : Cfg) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
-  → CfgOk X C → HostOk X C → wfP p ≡ true → wfO [] (optP p) ≡ true → C.code ≡ compileOpt p
+  → CfgOk X C → HostOk X C → wfP p ≡ true → wfO [] 38 [] (optP noSel p) ≡ true → C.code ≡ compileOpt p
   → (t : St) × Reach C (start (image X.ix X.db0)) t × (t.stat ≡ halted)
     × (((db' : Db) × (runP (envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
        ⊎ (runP (envOf X) p X.db0 ≡ err (t.regs 0)))
 ```
 
-The binary built by `compileOpt p = compileO (unrollP p)` halts.
+The binary built by `compileOpt p = compileO [] (unrollP p)` halts.
 - On success, r0 = 0 and the input region is the serialized image of `runP p`'s post-state, so the commit is the same.
 - On failure, r0 is `runP p`'s error code.
 
-The new hypothesis `wfO [] (optP p) ≡ true` holds by `refl` on a concrete program. It plays the same role as `wfP`:
+With sharing, `compileOptT-ok` has the same conclusion for `compileOptT T sel p`. Its extra hypotheses are
+`mentP KR (unrollP p) ≡ false`, `wfO T 38 [] (optP sel p) ≡ true` and `layOk … T ≡ true`; see "Outlining" below.
+The `wfO` hypothesis holds by `refl` on a concrete program. It plays the same role as `wfP`:
 it bounds jump offsets and table indices. There are no axioms, and the trusted base is the one listed in
 docs/sBPF.md: Isa, Load.inOk, HostOk, Serial.image and Prog's semantics.
 

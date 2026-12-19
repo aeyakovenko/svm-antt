@@ -228,6 +228,17 @@ wfO T o F (ite v p q) = cond (scIte q p v) (wfV (orArg v) 0 && (ltb 0 (failArg q
 wfO T o F (wfld i w ov v) = cond (fastW F i w ov) (ltb i 64 && (isW w && wfV v 0)) (cond (midW F i w ov) (ltb i 64 && (isW w && wfV v 0)) (cond (bndW F i w ov) (ltb i 64 && (isW w && wfV v 0)) (cond (ckW F i w ov) (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w ov v)))))
 wfO T o F p = wfP p
 
+-- the sharing checks of `wfO` alone (for programs `wfO` cannot cover yet, e.g. with CPIs: a test, not a proof)
+unfoldable pub sitesOk : List Blk → ℕ → List Fact → Prog → Bool
+sitesOk T o F (seq (set n (lit i)) (seq stmt (set n2 (lit z)))) = cond (siteF n n2 z)
+  (siteW T o i stmt && (allK F (fbOf T i) && eqL (cpO T (bOf T i) (fbOf T i) stmt) (bcOf T i)))
+  (sitesOk T o F (set n (lit i)) && sitesOk T (o + length (cpO T o F (set n (lit i)))) (post F (set n (lit i))) (seq stmt (set n2 (lit z))))
+sitesOk T o F (seq p q) = sitesOk T o F p && sitesOk T (o + length (cpO T o F p)) (post F p) q
+sitesOk T o F (ite v p q) = cond (scIte q p v) true
+  (sitesOk T (o + length (condB F v) + 1) (learn v ++ F) p
+   && sitesOk T (o + length (condB F v) + 1 + length (cpO T (o + length (condB F v) + 1) (learn v ++ F) p) + 1) F q)
+sitesOk T o F p = true
+
 -- ---- the fast write
 pub canCh-facts : (X : Ctx) (db : Db) (i : ℕ) → Same X.db0 db → holds X (fW i) → holds X (fO i) → holds X (fX i) → canCh X db i ≡ true
 canCh-facts X db i sm hw ho hx =

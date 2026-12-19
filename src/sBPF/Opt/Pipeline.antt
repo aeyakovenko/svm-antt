@@ -17,7 +17,7 @@ from svm.sBPF.CorrectP use wfP, HostOk
 from svm.sBPF.Opt.Unroll use unrollP, runP-unrollP
 from svm.sBPF.Opt.Fast use compileO, compileO-ok, wfO, cpO
 from svm.sBPF.Opt.Frame use mentP
-from svm.sBPF.Opt.Outline use KR, Blk, outP, runP-outP, layOk
+from svm.sBPF.Opt.Outline use KR, Blk, outP, outP-none, runP-outP, layOk
 from native.List use length
 from Prim.Native.Nat use ◌+◌
 
@@ -49,9 +49,11 @@ compileOptT-ok X C T sel p wx lam co ho wp mk wo lay ec =
 
 -- without sharing
 pub compileOpt-ok : (X : Ctx) (C : Cfg) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
-  → CfgOk X C → HostOk X C → wfP p ≡ true → mentP KR (unrollP p) ≡ false → wfO [] 38 [] (optP noSel p) ≡ true → C.code ≡ compileOpt p
+  → CfgOk X C → HostOk X C → wfP p ≡ true → wfO [] 38 [] (optP noSel p) ≡ true → C.code ≡ compileOpt p
   → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t × (t.stat ≡ halted)
     × (((db' : Db) × (runP (envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
        ⊎ (runP (envOf X) p X.db0 ≡ err (t.regs 0)))
-unfolding compileOpt layOk
-compileOpt-ok X C p wx lam co ho wp mk wo ec = compileOptT-ok X C [] noSel p wx lam co ho wp mk wo refl ec
+unfolding compileOpt compileOptT optP layOk
+compileOpt-ok X C p wx lam co ho wp wo ec =
+  rw (sym (runP-unrollP (envOf X) p X.db0 wp))
+    (compileO-ok X C (unrollP p) wx lam co ho [] (rw (outP-none (unrollP p)) at wo) refl (ec ∙ rw (outP-none (unrollP p)) refl))

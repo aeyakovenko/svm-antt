@@ -152,6 +152,13 @@ outP-ok e sel (ite v p q) h s z =
     (rw (outP-ok e sel p (or-f-l r) s z, outP-ok e sel q (or-f-r {a = mentP KR p} r) s z) refl)
 outP-ok e sel p h s z = ou-ok e (sel p) p p h s z refl
 
+-- with nothing picked, the marking is the identity
+pub outP-none : (p : Prog) → outP (λ q. none) p ≡ p
+unfolding outP ou
+outP-none (seq p q) = rw (outP-none p, outP-none q) refl
+outP-none (ite v p q) = rw (outP-none p, outP-none q) refl
+outP-none p = refl
+
 pub runP-outP : (e : Env) (sel : Prog → Option ℕ) (p : Prog) → mentP KR p ≡ false → (db : svm.Account.Db)
   → svm.sBPF.Prog.runP e (outP sel p) db ≡ svm.sBPF.Prog.runP e p db
 unfolding svm.sBPF.Prog.runP
