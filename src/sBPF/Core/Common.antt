@@ -44,6 +44,20 @@ abbrev pub invalidInstruction : ℕ
 invalidInstruction = 123
 abbrev pub dexMismatch : ℕ
 dexMismatch = 127
+abbrev pub insufficientMargin : ℕ
+insufficientMargin = 107
+abbrev pub positionHealthy : ℕ
+positionHealthy = 116
+abbrev pub stalePortfolioLeg : ℕ
+stalePortfolioLeg = 122
+abbrev pub invalidSide : ℕ
+invalidSide = 121
+abbrev pub oracleStale : ℕ
+oracleStale = 106
+abbrev pub adlHaircutActive : ℕ
+adlHaircutActive = 115
+abbrev pub portfolioFull : ℕ
+portfolioFull = 124
 abbrev pub oracleClamp : ℕ
 oracleClamp = 104
 abbrev pub oiLimitExceeded : ℕ
@@ -133,6 +147,8 @@ abbrev pub MKT_SIZE : ℕ
 MKT_SIZE = 464
 abbrev pub M_status : ℕ
 M_status = 4
+abbrev pub M_maxFrontBps : ℕ
+M_maxFrontBps = 6
 abbrev pub M_marketId : ℕ
 M_marketId = 8
 abbrev pub M_dex : ℕ
@@ -147,6 +163,16 @@ abbrev pub M_maxStaleness : ℕ
 M_maxStaleness = 112
 abbrev pub M_maxMoveBps : ℕ
 M_maxMoveBps = 160
+abbrev pub M_maxOi : ℕ
+M_maxOi = 168
+abbrev pub M_imBps : ℕ
+M_imBps = 128
+abbrev pub M_mmBps : ℕ
+M_mmBps = 136
+abbrev pub M_liqFeeBps : ℕ
+M_liqFeeBps = 144
+abbrev pub M_tradeFeeBps : ℕ
+M_tradeFeeBps = 152
 abbrev pub M_realizedPool : ℕ
 M_realizedPool = 176
 abbrev pub M_insurance : ℕ
@@ -161,6 +187,10 @@ abbrev pub M_rawBasisLong : ℕ
 M_rawBasisLong = 224
 abbrev pub M_rawBasisShort : ℕ
 M_rawBasisShort = 232
+abbrev pub M_adlLong : ℕ
+M_adlLong = 240
+abbrev pub M_adlShort : ℕ
+M_adlShort = 248
 abbrev pub M_kLong : ℕ
 M_kLong = 256
 abbrev pub M_kShort : ℕ
@@ -177,6 +207,8 @@ abbrev pub M_premiumEwma : ℕ
 M_premiumEwma = 352
 abbrev pub M_insFronted : ℕ
 M_insFronted = 360
+abbrev pub M_minMm : ℕ
+M_minMm = 296
 abbrev pub M_rewardAccrued : ℕ
 M_rewardAccrued = 304
 abbrev pub M_rewardRecipient : ℕ
@@ -187,6 +219,12 @@ abbrev pub M_buffer : ℕ
 M_buffer = 400
 abbrev pub M_bufferAuth : ℕ
 M_bufferAuth = 408
+abbrev pub M_cumFronted : ℕ
+M_cumFronted = 440
+abbrev pub M_cumRepaid : ℕ
+M_cumRepaid = 448
+abbrev pub M_cumBadDebtPaid : ℕ
+M_cumBadDebtPaid = 456
 
 abbrev pub PFL_SIZE : ℕ
 PFL_SIZE = 976
@@ -213,14 +251,26 @@ abbrev pub G_active : ℕ
 G_active = 0
 abbrev pub G_side : ℕ
 G_side = 1
+abbrev pub G_bankruptMark : ℕ
+G_bankruptMark = 2
+abbrev pub G_postOracle : ℕ
+G_postOracle = 3
 abbrev pub G_marketId : ℕ
 G_marketId = 8
 abbrev pub G_market : ℕ
 G_market = 16
 abbrev pub G_rawBasis : ℕ
 G_rawBasis = 48
+abbrev pub G_entryK : ℕ
+G_entryK = 56
 abbrev pub G_posPnl : ℕ
 G_posPnl = 64
+abbrev pub G_cachedMm : ℕ
+G_cachedMm = 72
+abbrev pub G_cachedIm : ℕ
+G_cachedIm = 80
+abbrev pub G_lastRefreshSlot : ℕ
+G_lastRefreshSlot = 88
 abbrev pub G_lockedMm : ℕ
 G_lockedMm = 96
 

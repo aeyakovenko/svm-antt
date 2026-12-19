@@ -1,0 +1,207 @@
+-- Core's settlement kernels (percolator-lean `Percolator/Core/Kernels.lean`) as Prog fragments, over the
+-- literal accounts of the caller: d (Dex), m (Market), p (Portfolio), the leg slot index in local LEG.
+--   mulHi64, mulDiv64Sat, mulDiv64CeilSat, effQtyCeil, adlDustMargin, computeMarginWithAdlFloor,
+--   syncLegMargins, creditMarketFromLoser, writeOffShortfall, settleFirewallLoss, creditSatGain,
+--   realizeFrontedPnl, realizeWinnerPnl, settleAndRefreshLeg.
+-- percolator-antt's `perc.CoreRefresh` (mdSat, mdcSat, effQ, adlDust, marg, settleV, realizeV, syncV) is the
+-- model. Locals: 1 .. 5 mulDiv operands / results, 6 .. 19 short temporaries, 100 .. 160 kernel values
+-- (callers keep their own values in 60 .. 99).
+from Prim.Native.Nat use ℕ, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond
+from svm.sBPF.Prog use Prog, Val, lit, loc, dat, bin, oadd, osub, omul, odiv, oand, oor, oshr, skip, seq, set, ite, fail, wfld
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.Ins use vnot, vand, vor, vle, veq, vne, vlt, noCarry
+from svm.sBPF.Core.Common use E_OVERFLOW, insufficientMargin, addF, subF, mulDiv, mulDivCeil, legF,
+  POS_SCALE, BPS_DEN, K_SCALE, U64MAX, STATUS_ACTIVE, STATUS_WINDDOWN, SIDE_FLAT, SIDE_LONG,
+  D_totalCapital, D_totalInsurance, D_totalResidual, D_totalBuffer,
+  M_status, M_maxFrontBps, M_markPrice, M_lastOracleSlot, M_imBps, M_mmBps, M_realizedPool, M_insurance, M_totalPosPnl,
+  M_oiLong, M_oiShort, M_rawBasisLong, M_rawBasisShort, M_kLong, M_kShort, M_minMm, M_insFronted, M_buffer,
+  M_cumFronted, M_cumRepaid, M_cumBadDebtPaid,
+  F_lockedMm, F_cap, F_mm, F_im,
+  G_side, G_bankruptMark, G_postOracle, G_rawBasis, G_entryK, G_posPnl, G_cachedMm, G_cachedIm, G_lastRefreshSlot, G_lockedMm
+
+-- ---- locals
+abbrev pub LEG : ℕ
+LEG = 99
+abbrev pub CUR : ℕ
+CUR = 98
+
+-- dst := min(a, b) as Lean's `if a < b then a else b`
+abbrev pub minL : ℕ → Val → Val → Prog
+minL dst a b = ite (vlt a b) (set dst a) (set dst b)
+
+-- an 8-byte field of account i at a literal offset
+abbrev pub fd : ℕ → ℕ → Val
+fd i o = dat i 8 (lit o)
+
+-- ---- `mulHi64 a b`: the high 64 bits of a * b (Lean's limb formula, wrapping u64 arithmetic) into dst
+abbrev pub mulHi : ℕ → ℕ → ℕ → Prog
+mulHi a b dst = seqs
+  [ set 150 (bin oand (loc a) (lit 4294967295)), set 151 (bin oshr (loc a) (lit 32))
+  , set 152 (bin oand (loc b) (lit 4294967295)), set 153 (bin oshr (loc b) (lit 32))
+  , set 154 (bin omul (loc 150) (loc 152)), set 155 (bin omul (loc 150) (loc 153))
+  , set 156 (bin omul (loc 151) (loc 152)), set 157 (bin omul (loc 151) (loc 153))
+  , set 158 (bin oadd (bin oadd (bin oshr (loc 154) (lit 32)) (bin oand (loc 155) (lit 4294967295))) (bin oand (loc 156) (lit 4294967295)))
+  , set dst (bin oadd (bin oadd (bin oadd (loc 157) (bin oshr (loc 155) (lit 32))) (bin oshr (loc 156) (lit 32))) (bin oshr (loc 158) (lit 32))) ]
+
+-- ---- `mulDiv64Sat a b d` (operands in locals 1, 2, 3) into local 4: u64::MAX when the quotient needs more
+-- than 64 bits (`mulHi64 a b >= d`), else floor(a * b / d)
+abbrev pub mulDivSat : Prog
+mulDivSat = seqs [ mulHi 1 2 148, ite (vle (loc 3) (loc 148)) (set 4 (lit U64MAX)) (mulDiv 1 2 3 4) ]
+
+-- ---- `mulDiv64CeilSat a b d` (locals 1, 2, 3) into local 4: saturating ceiling. Lean adds 1 unless the
+-- remainder is 0 (tested as `(a * b) % d == 0` or `q * d == a * b` in wrapping arithmetic: the same)
+abbrev pub mulDivCeilSat : Prog
+mulDivCeilSat = seqs
+  [ mulHi 1 2 148
+  , ite (vle (loc 3) (loc 148)) (set 4 (lit U64MAX))
+      (seqs [ mulDiv 1 2 3 4
+            , ite (veq (loc 4) (lit U64MAX)) skip
+                (ite (veq (bin omul (loc 4) (loc 3)) (bin omul (loc 1) (loc 2))) skip (set 4 (bin oadd (loc 4) (lit 1)))) ]) ]
+
+-- ---- `effQtyCeil rawB oi raw` (values) into dst (a local below 20 or above 55)
+abbrev pub effQtyCeil : Val → Val → Val → ℕ → Prog
+effQtyCeil rawB oi raw dst = ite (veq raw (lit 0)) (set dst (lit 0))
+  (ite (vle raw oi) (set dst rawB) (seqs [ set 1 rawB, set 2 oi, set 3 raw, mulDivCeil 1 2 3 4, set dst (loc 4) ]))
+
+-- ---- `adlDustMargin eff oi raw`
+abbrev pub adlDust : Val → Val → Val → Val
+adlDust eff oi raw = bin omul (vnot (vor (vor (veq raw (lit 0)) (vle raw oi)) (veq eff (lit 0))))
+  (bin oadd (bin odiv (bin osub eff (lit 1)) (lit 2000000)) (lit 1))
+
+-- ---- `computeMarginWithAdlFloor eff oi raw markP bps floor` into dst (> 19); eff .. floor are values that
+-- the fragment's own mulDivs leave alone (locals above 19, or fields)
+abbrev pub marginAdl : Val → Val → Val → Val → Val → Val → ℕ → Prog
+marginAdl eff oi raw markP bps floor dst = ite (veq eff (lit 0)) (set dst (lit 0)) (seqs
+  [ set 1 eff, set 2 markP, set 3 (lit POS_SCALE), mulDivCeil 1 2 3 4
+  , set 1 (loc 4), set 2 bps, set 3 (lit BPS_DEN), mulDivCeil 1 2 3 4
+  , set 6 (adlDust eff oi raw), req (noCarry (loc 4) (loc 6)) E_OVERFLOW
+  , set dst (bin oadd (loc 4) (loc 6)), ite (vlt (loc dst) floor) (set dst floor) skip ])
+
+-- ---- `syncLegMargins m p LEG CUR`: re-cache the leg's MM / IM, keep the portfolio totals, rebalance the
+-- leg's lockedMm against free capital
+abbrev pub syncLeg : ℕ → ℕ → Prog
+syncLeg m p = seqs (
+  [ set 100 (dat p 8 (legF LEG G_cachedMm)), set 101 (dat p 8 (legF LEG G_cachedIm))
+  , set 102 (dat p 1 (legF LEG G_side)), set 103 (dat p 8 (legF LEG G_rawBasis))
+  , set 104 (vand (vne (loc 102) (lit SIDE_FLAT)) (vlt (lit 0) (loc 103)))
+  , ite (veq (loc 102) (lit SIDE_LONG)) (seq (set 105 (fd m M_oiLong)) (set 106 (fd m M_rawBasisLong)))
+                                        (seq (set 105 (fd m M_oiShort)) (set 106 (fd m M_rawBasisShort)))
+  , ite (loc 104) (effQtyCeil (loc 103) (loc 105) (loc 106) 107) (set 107 (lit 0))
+  , set 108 (fd m M_markPrice), set 109 (fd m M_minMm)
+  , marginAdl (loc 107) (loc 105) (loc 106) (loc 108) (fd m M_mmBps) (loc 109) 110
+  , marginAdl (loc 107) (loc 105) (loc 106) (loc 108) (fd m M_imBps) (loc 109) 111
+  , ite (vand (loc 104) (vlt (loc 110) (loc 109))) (set 110 (loc 109)) skip
+  , ite (vand (loc 104) (vlt (loc 111) (loc 109))) (set 111 (loc 109)) skip
+  , set 112 (fd p F_mm), ite (vle (loc 100) (loc 112)) (set 113 (bin osub (loc 112) (loc 100))) (set 113 (lit 0))
+  , req (noCarry (loc 113) (loc 110)) E_OVERFLOW, set 116 (bin oadd (loc 113) (loc 110))
+  , set 112 (fd p F_im), ite (vle (loc 101) (loc 112)) (set 113 (bin osub (loc 112) (loc 101))) (set 113 (lit 0))
+  , req (noCarry (loc 113) (loc 111)) E_OVERFLOW, set 117 (bin oadd (loc 113) (loc 111))
+  , wfld p 8 (lit F_mm) (loc 116), wfld p 8 (lit F_im) (loc 117)
+  , wfld p 8 (legF LEG G_cachedMm) (loc 110), wfld p 8 (legF LEG G_cachedIm) (loc 111)
+  , wfld p 8 (legF LEG G_lastRefreshSlot) (loc CUR), wfld p 1 (legF LEG G_bankruptMark) (lit 0)
+  , wfld p 1 (legF LEG G_postOracle) (veq (fd m M_lastOracleSlot) (loc CUR))
+  , set 114 (dat p 8 (legF LEG G_lockedMm))
+  , ite (vlt (loc 110) (loc 114))
+      (seqs ([ set 115 (bin osub (loc 114) (loc 110)), wfld p 8 (legF LEG G_lockedMm) (loc 110) ]
+        ++ subF 6 p F_lockedMm (loc 115) ++ addF 6 p F_cap (loc 115)))
+      (ite (vlt (loc 114) (loc 110))
+        (seqs [ set 115 (bin osub (loc 110) (loc 114)), set 112 (fd p F_cap), minL 113 (loc 115) (loc 112)
+              , ite (vlt (lit 0) (loc 113))
+                  (seqs ([ wfld p 8 (lit F_cap) (bin osub (loc 112) (loc 113)) ] ++ addF 6 p F_lockedMm (loc 113)
+                    ++ [ wfld p 8 (legF LEG G_lockedMm) (bin oadd (loc 114) (loc 113)) ])) skip ]) skip) ])
+
+-- ---- `creditMarketFromLoser d m capDeb` (capDeb in local a): repay insFronted first, the rest to realizedPool
+abbrev pub creditFromLoser : ℕ → ℕ → ℕ → Prog
+creditFromLoser d m a = seqs
+  [ minL 137 (loc a) (fd m M_insFronted)
+  , ite (vlt (lit 0) (loc 137)) (seqs (subF 6 m M_insFronted (loc 137) ++ addF 6 m M_insurance (loc 137)
+      ++ addF 6 d D_totalInsurance (loc 137) ++ [ wfld m 8 (lit M_cumRepaid) (bin oadd (fd m M_cumRepaid) (loc 137)) ])) skip
+  , set 138 (bin osub (loc a) (loc 137))
+  , ite (vlt (lit 0) (loc 138)) (seqs (addF 6 m M_realizedPool (loc 138) ++ addF 6 d D_totalResidual (loc 138))) skip ]
+
+-- ---- `writeOffShortfall d m sf allowBankrupt` (sf in local 131 - 133, i.e. rem2 - lockDeb, into 134)
+abbrev pub writeOff : ℕ → ℕ → Bool → Prog
+writeOff d m allow = ite (veq (loc 134) (lit 0)) skip (seqs
+  [ cond allow skip (fail insufficientMargin)
+  , minL 136 (loc 134) (fd m M_buffer)
+  , ite (vlt (lit 0) (loc 136)) (seqs (subF 6 m M_buffer (loc 136) ++ subF 6 d D_totalBuffer (loc 136)
+      ++ [ wfld m 8 (lit M_cumBadDebtPaid) (bin oadd (fd m M_cumBadDebtPaid) (loc 136)), creditFromLoser d m 136 ])) skip ])
+
+-- ---- `settleFirewallLoss d m p lp posPnl loss allowBankrupt`: posPnl in 122, loss in 126; posPnl' into 122,
+-- the shortfall into 134
+abbrev pub firewallLoss : ℕ → ℕ → ℕ → Bool → Prog
+firewallLoss d m p allow = seqs
+  [ minL 127 (loc 126) (loc 122)
+  , set 122 (bin osub (loc 122) (loc 127))
+  , ite (vlt (lit 0) (loc 127)) (seqs (subF 6 m M_totalPosPnl (loc 127))) skip
+  , set 128 (bin osub (loc 126) (loc 127))
+  , set 129 (fd p F_cap), minL 130 (loc 128) (loc 129)
+  , ite (vlt (lit 0) (loc 130)) (wfld p 8 (lit F_cap) (bin osub (loc 129) (loc 130))) skip
+  , set 131 (bin osub (loc 128) (loc 130))
+  , set 132 (dat p 8 (legF LEG G_lockedMm)), minL 133 (loc 131) (loc 132)
+  , ite (vlt (lit 0) (loc 133)) (seqs (wfld p 8 (legF LEG G_lockedMm) (bin osub (loc 132) (loc 133)) ∷ subF 6 p F_lockedMm (loc 133))) skip
+  , set 134 (bin osub (loc 131) (loc 133))
+  , writeOff d m allow
+  , set 135 (bin oadd (loc 130) (loc 133))
+  , ite (vlt (lit 0) (loc 135)) (seqs (subF 6 d D_totalCapital (loc 135) ++ [ creditFromLoser d m 135 ])) skip ]
+
+-- ---- `realizeFrontedPnl d m p posPnl rPool totPnl availIns` (posPnl 122, rPool 139, totPnl 140, availIns 145)
+abbrev pub realizeFronted : ℕ → ℕ → ℕ → Prog
+realizeFronted d m p = seqs
+  [ req (noCarry (loc 139) (loc 145)) E_OVERFLOW
+  , ite (vand (vle (loc 140) (bin oadd (loc 139) (loc 145))) (vle (loc 122) (loc 140))) (seqs (
+      [ minL 146 (loc 122) (loc 139), set 147 (bin osub (loc 122) (loc 146))
+      , ite (vlt (lit 0) (loc 146)) (seqs (subF 6 m M_realizedPool (loc 146) ++ subF 6 d D_totalResidual (loc 146))) skip
+      , ite (vlt (lit 0) (loc 147)) (seqs (subF 6 m M_insurance (loc 147) ++ subF 6 d D_totalInsurance (loc 147)
+          ++ addF 6 m M_insFronted (loc 147) ++ [ wfld m 8 (lit M_cumFronted) (bin oadd (fd m M_cumFronted) (loc 147)) ])) skip ]
+      ++ addF 6 p F_cap (loc 122) ++ addF 6 d D_totalCapital (loc 122) ++ subF 6 m M_totalPosPnl (loc 122)
+      ++ [ set 122 (lit 0) ])) skip ]
+
+-- ---- `realizeWinnerPnl d m p posPnl` (posPnl in 122, result into 122)
+abbrev pub realizeWinner : ℕ → ℕ → ℕ → Prog
+realizeWinner d m p = ite (veq (loc 122) (lit 0)) skip (seqs
+  [ set 139 (fd m M_realizedPool), set 140 (fd m M_totalPosPnl)
+  , ite (vne (dat m 1 (lit M_status)) (lit STATUS_ACTIVE)) skip
+    (ite (vand (vle (loc 140) (loc 139)) (vlt (lit 0) (loc 140)))
+      (seqs (subF 6 m M_realizedPool (loc 122) ++ subF 6 d D_totalResidual (loc 122) ++ addF 6 p F_cap (loc 122)
+        ++ addF 6 d D_totalCapital (loc 122) ++ subF 6 m M_totalPosPnl (loc 122) ++ [ set 122 (lit 0) ]))
+      (seqs
+        [ set 7 (dat m 2 (lit M_maxFrontBps))
+        , ite (vand (vlt (lit 0) (loc 7)) (vlt (lit 0) (loc 140))) (seqs
+            [ set 141 (fd m M_insurance), set 142 (fd m M_insFronted)
+            , ite (vlt (bin osub (lit U64MAX) (loc 142)) (loc 141)) (set 143 (lit U64MAX)) (set 143 (bin oadd (loc 141) (loc 142)))
+            , ite (veq (loc 7) (lit BPS_DEN)) (set 144 (loc 143))
+                (seqs [ set 1 (loc 143), set 2 (loc 7), set 3 (lit BPS_DEN), mulDiv 1 2 3 4, set 144 (loc 4) ])
+            , ite (vlt (loc 142) (loc 144)) (minL 145 (bin osub (loc 144) (loc 142)) (loc 141)) (set 145 (lit 0))
+            , realizeFronted d m p ]) skip ])) ])
+
+-- ---- `settleAndRefreshLeg d m p LEG CUR allowBankrupt`: the shortfall into local 123
+abbrev pub settleLeg : ℕ → ℕ → ℕ → Bool → Prog
+settleLeg d m p allow = seqs
+  [ set 120 (dat p 1 (legF LEG G_side)), set 121 (dat p 8 (legF LEG G_rawBasis)), set 122 (dat p 8 (legF LEG G_posPnl))
+  , set 123 (lit 0)
+  , ite (vand (vne (loc 120) (lit SIDE_FLAT)) (vlt (lit 0) (loc 121))) (seqs
+      [ ite (veq (loc 120) (lit SIDE_LONG)) (set 124 (fd m M_kLong)) (set 124 (fd m M_kShort))
+      , set 125 (dat p 8 (legF LEG G_entryK))
+      , ite (vlt (loc 125) (loc 124))
+          (seqs [ set 1 (loc 121), set 2 (bin osub (loc 124) (loc 125)), set 3 (lit (POS_SCALE * K_SCALE)), mulDivSat
+                , set 126 (loc 4)
+                -- creditSatGain
+                , set 6 (fd m M_totalPosPnl)
+                , minL 7 (bin osub (lit U64MAX) (loc 122)) (bin osub (lit U64MAX) (loc 6))
+                , minL 8 (loc 126) (loc 7)
+                , wfld m 8 (lit M_totalPosPnl) (bin oadd (loc 6) (loc 8)), set 122 (bin oadd (loc 122) (loc 8)) ])
+          (ite (vlt (loc 124) (loc 125))
+            (seqs [ set 1 (loc 121), set 2 (bin osub (loc 125) (loc 124)), set 3 (lit (POS_SCALE * K_SCALE)), mulDivCeilSat
+                  , set 126 (loc 4)
+                  , firewallLoss d m p allow
+                  , ite (vlt (lit 0) (loc 134))
+                      (ite (vand (veq (dat m 1 (lit M_status)) (lit STATUS_ACTIVE)) (veq (fd m M_buffer) (lit 0)))
+                        (wfld m 1 (lit M_status) (lit STATUS_WINDDOWN)) skip) skip
+                  , set 123 (loc 134) ]) skip)
+      , wfld p 8 (legF LEG G_entryK) (loc 124) ]) skip
+  , realizeWinner d m p
+  , wfld p 8 (legF LEG G_posPnl) (loc 122)
+  , syncLeg m p ]
