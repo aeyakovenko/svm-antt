@@ -1144,3 +1144,38 @@ loop-run X C n k body o kl nl bl ak h hb (suc f) db L s e r lb =
                   (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
             go3 W v rv (inl (pv, q)) it2 = (v, rv, inl (pv, (q.0, it2 ∙ q.1, q.2)))
             go3 W v rv (inr q) it2 = (v, rv, inr (q.0, it2 ∙ q.1))
+
+pub out-map : (C : Cfg) (s : St) (e e' : ℕ) (Q Q' R R' : St → Type 0) → e ≡ e' → ((t : St) → Q t → Q' t) → ((t : St) → R t → R' t)
+  → Out C s e Q R → Out C s e' Q' R'
+out-map C s e e' Q Q' R R' ee hq hr (t, rt, inl (pt, q)) = (t, rt, inl (pt ∙ ee, hq t q))
+out-map C s e e' Q Q' R R' ee hq hr (t, rt, inr q) = (t, rt, inr (hr t q))
+
+pub exec-loop : (X : Ctx) (db : Db) (L : Loc) (n k : ℕ) (body : Prog)
+  → exec (envOf X) (loop n k body) (db, L) ≡ svm.Sbf.Prog.iterL (λ u. exec (envOf X) body u) n k n (db, svm.Sbf.Prog.setL L k 0)
+unfolding exec
+exec-loop X db L n k body = refl
+
+pub wf-loop : (n k : ℕ) (b : Prog) → wfP (loop n k b) ≡ true
+  → (n < 2147483648) × (k < 192) × (assigns b k ≡ false) × (length (cp b) + 6 < 32768) × (wfP b ≡ true)
+unfolding wfP
+wf-loop n k b h = grind_qf (h, lt-of {a = n} {b = 2147483648}, lt-of {a = k} {b = 192}, lt-of {a = length (cp b) + 6} {b = 32768})
+
+pub cp-loop : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (o : ℕ) → wfP (loop n k body) ≡ true → In C o (cp (loop n k body))
+  → ((db : Db) (L : Loc) → Spec C (o + 3) (cp body) (Rep X db L) (PostS X body db L) (FailS X body db L))
+  → (db : Db) (L : Loc) → Spec C o (cp (loop n k body)) (Rep X db L) (PostS X (loop n k body) db L) (FailS X (loop n k body) db L)
+unfolding cp
+cp-loop X C n k body o wf h hb db L =
+  let ws = wf-loop n k body wf in
+  let B = cp body in let nb = length B in
+  let c0 : List Insn = [ st 8 10 (61440 + 8 * k) 0 ] in
+  let rest : List Insn = ldx 8 1 10 (61440 + 8 * k) ∷ (jmp svm.Sbf.Isa.jge 1 (imm n) (nb + 4) ∷ (B ++ lpT k nb)) in
+  let L0 = svm.Sbf.Prog.setL L k 0 in
+  spec-seq C o c0 rest _ (Rep X db L0) _ _
+    (spec-one C o c0 (st 8 10 (61440 + 8 * k) 0) _ _ _ (in-l C o c0 rest h) omega (unfold svm.Sbf.Isa.fetch in refl) (λ s e r.
+       let ex = svm.Sbf.Sim.stimm-frame X C db L s (8 * k) (omega ws.1) r in
+       (r.0, rw ex (ap suc e ∙ omega), rw ex (rep-loc X db L s (suc s.pc) k 0 ws.1 omega r))))
+    (λ s e r.
+       let lr = loop-run X C n k body o ws.1 ws.0 ws.3 ws.2 h hb n db L0 s e r
+                  (rw (svm.Sbf.Sim.setL-at L k 0 k, svm.Account.eqb-refl k) omega) in
+       out-map C s _ _ _ _ _ _ (rw (length-append B (lpT k nb)) omega)
+         (λ t z. (z.0, exec-loop X db L n k body ∙ z.1, z.2)) (λ t z. (z.0, exec-loop X db L n k body ∙ z.1)) lr)
