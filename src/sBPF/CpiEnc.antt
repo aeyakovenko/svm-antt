@@ -457,8 +457,11 @@ AllT [] = svm.sBPF.Isa.One
 AllT (svm.sBPF.Isa.lddw d v ∷ (svm.sBPF.Isa.lddw2 x ∷ c)) = (d < 10) × AllT c
 AllT (i ∷ c) = SafeT i × AllT c
 
+abbrev pub ZGW : ℕ → Ctx → Db → svm.sBPF.Prog.Loc → List ℕ → St → Type 0
+ZGW W X db L T0 s = Rep X db L s × (native.List.take W s.mem.stack ≡ T0)
+
 abbrev pub ZG : Ctx → Db → svm.sBPF.Prog.Loc → List ℕ → St → Type 0
-ZG X db L T0 s = Rep X db L s × (native.List.take svm.sBPF.Compile.SLB s.mem.stack ≡ T0)
+ZG X db L T0 s = ZGW svm.sBPF.Compile.SLB X db L T0 s
 
 mod _ {H : Type 0} where
   pub stg-frame : (X : Ctx) (C : CfgH H) (db : Db) (L : svm.sBPF.Prog.Loc) (s : StH H) (w b v : ℕ) → b + w ≤ 4096 → b < 4096 → Rep X db L s
@@ -740,6 +743,16 @@ cpSeeds-ex X C db L k n (svm.sBPF.Prog.sFld a f w ∷ sd) o S0 wx co wf wx2 hk h
         (slice-ok X C db L k (88 + f) w (tblv X a) (o + length A) S0 _ (omega hk) hf1 hw1 (omega (tbl-lt X a wx hi, hf1)) (in-l C (o + length A) H rest hr))
         ((cpSeeds-ex X C db L (suc k) n sd (o + length A + length H) S2 wx co (svm.sBPF.Correct.and-r {a = native.Bool.ltb a 64} wf) w3 (omega hk) (omega hn) (in-r C (o + length A) H rest hr))))))
 
+pub sdW-take : (X : Ctx) (L : svm.sBPF.Prog.Loc) (k n : ℕ) (sd : List svm.sBPF.Prog.Seed) (S : List ℕ)
+  → native.List.take svm.sBPF.Compile.SLB (sdW X L k n sd S) ≡ native.List.take svm.sBPF.Compile.SLB S
+unfolding sdW
+sdW-take X L k n [] S = refl
+sdW-take X L k n (svm.sBPF.Prog.sVal v ∷ sd) S = sdW-take X L (suc k) (suc n) sd _
+  ∙ take-wr-ge 8 _ _ 8 svm.sBPF.Compile.SLB omega ∙ take-wr-ge 8 _ _ _ svm.sBPF.Compile.SLB omega ∙ take-wr-ge 8 S _ _ svm.sBPF.Compile.SLB omega
+sdW-take X L k n (svm.sBPF.Prog.sKey a ∷ sd) S = sdW-take X L (suc k) n sd _ ∙ take-wr-ge 8 _ _ 32 svm.sBPF.Compile.SLB omega ∙ take-wr-ge 8 S _ _ svm.sBPF.Compile.SLB omega
+sdW-take X L k n (svm.sBPF.Prog.sFld a f w ∷ sd) S = sdW-take X L (suc k) n sd _ ∙ take-wr-ge 8 _ _ w svm.sBPF.Compile.SLB omega ∙ take-wr-ge 8 S _ _ svm.sBPF.Compile.SLB omega
+sdW-take X L k n (svm.sBPF.Prog.sIxd o w ∷ sd) S = refl
+
 -- ---- THE SolInstruction (40 bytes at CPIB): program id address (the program account's key in the
 -- input), metas address and count, data address and length
 abbrev pub hdrCode : List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List Insn
@@ -829,12 +842,12 @@ RegsB ms b t = (t.regs 1 ≡ 8589934592 + svm.sBPF.Compile.CPIB) × (t.regs 2 �
 abbrev pub RegsCpi : List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.Seed → St → Type 0
 RegsCpi ms sd t = RegsB ms (native.Bool.eqb (length sd) 0) t
 
-pub regs-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (ms : List (ℕ × ℕ × ℕ)) (sd : List svm.sBPF.Prog.Seed) (q : ℕ) (T0 : List ℕ) (R : St → Type 0)
+pub regs-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (ms : List (ℕ × ℕ × ℕ)) (sd : List svm.sBPF.Prog.Seed) (q W : ℕ) (T0 : List ℕ) (R : St → Type 0)
   → length ms ≤ 8 → In C q (regHead ms ++ cond (native.Bool.eqb (length sd) 0) regT regF)
-  → Spec C q (regHead ms ++ cond (native.Bool.eqb (length sd) 0) regT regF) (ZG X db L T0) (λ t. ZG X db L T0 t × RegsCpi ms sd t) R
-regs-ok X C db L ms sd q T0 R hlm =
-  let M : Bool → Type 0 = λ b. In C q (regHead ms ++ cond b regT regF) → Spec C q (regHead ms ++ cond b regT regF) (ZG X db L T0)
-    (λ t. ZG X db L T0 t × RegsB ms b t) R in
+  → Spec C q (regHead ms ++ cond (native.Bool.eqb (length sd) 0) regT regF) (ZGW W X db L T0) (λ t. ZGW W X db L T0 t × RegsCpi ms sd t) R
+regs-ok X C db L ms sd q W T0 R hlm =
+  let M : Bool → Type 0 = λ b. In C q (regHead ms ++ cond b regT regF) → Spec C q (regHead ms ++ cond b regT regF) (ZGW W X db L T0)
+    (λ t. ZGW W X db L T0 t × RegsB ms b t) R in
   svm.sBPF.Tail.by-cases (native.Bool.eqb (length sd) 0)
     (λ e. std.Path.subst M (sym e) (λ hb0.
     let B7 : List Insn = [] in
@@ -845,15 +858,15 @@ regs-ok X C db L ms sd q T0 R hlm =
     let B2 : List Insn = alu64 amov 2 (reg 10) ∷ B3 in
     let B1 : List Insn = alu64 asub 1 (imm (4096 - svm.sBPF.Compile.CPIB)) ∷ B2 in
     let B0 : List Insn = alu64 amov 1 (reg 10) ∷ B1 in
-    let P0 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ t.regs 1) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P1 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ TOP) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P2 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P3 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ TOP) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P4 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P5 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P6 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ 0) × (t.regs 5 ≡ t.regs 5) in
-    let P7 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ 0) × (t.regs 5 ≡ 0) in
-      spec-mono C q B0 P0 (ZG X db L T0) P7 _ R R (λ s z. (z, refl, refl, refl, refl, refl)) (λ t z. (z.0, (z.1, z.2, z.3, z.4, z.5))) (λ t z. z)
+    let P0 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ t.regs 1) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P1 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ TOP) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P2 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P3 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ TOP) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P4 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P5 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P6 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ 0) × (t.regs 5 ≡ t.regs 5) in
+    let P7 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ 0) × (t.regs 5 ≡ 0) in
+      spec-mono C q B0 P0 (ZGW W X db L T0) P7 _ R R (λ s z. (z, refl, refl, refl, refl, refl)) (λ t z. (z.0, (z.1, z.2, z.3, z.4, z.5))) (λ t z. z)
       (spec-cons C q (alu64 amov 1 (reg 10)) B1 P0 P1 P7 R hb0
       (λ h1. spec-alu C q amov 1 (reg 10) P0 P1 R h1 (λ s z. (z.0.0.0, TOP, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.0.0.2 refl, ((rep-reg X db L s (suc s.pc) 1 TOP (λ e. absurd omega) z.0.0, z.0.1), setR-same s.regs 1 TOP, refl, refl, refl, refl))))
       (λ hb1. spec-cons C (q + 1) (alu64 asub 1 (imm (4096 - svm.sBPF.Compile.CPIB))) B2 P1 P2 P7 R hb1
@@ -879,16 +892,16 @@ regs-ok X C db L ms sd q T0 R hlm =
     let B2 : List Insn = alu64 amov 2 (reg 10) ∷ B3 in
     let B1 : List Insn = alu64 asub 1 (imm (4096 - svm.sBPF.Compile.CPIB)) ∷ B2 in
     let B0 : List Insn = alu64 amov 1 (reg 10) ∷ B1 in
-    let P0 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ t.regs 1) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P1 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ TOP) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P2 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P3 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ TOP) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P4 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P5 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
-    let P6 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ TOP) × (t.regs 5 ≡ t.regs 5) in
-    let P7 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ (8589934592 + svm.sBPF.Compile.SGB)) × (t.regs 5 ≡ t.regs 5) in
-    let P8 : St → Type 0 = λ t. ZG X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ (8589934592 + svm.sBPF.Compile.SGB)) × (t.regs 5 ≡ 1) in
-      spec-mono C q B0 P0 (ZG X db L T0) P8 _ R R (λ s z. (z, refl, refl, refl, refl, refl)) (λ t z. (z.0, (z.1, z.2, z.3, z.4, z.5))) (λ t z. z)
+    let P0 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ t.regs 1) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P1 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ TOP) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P2 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ t.regs 2) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P3 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ TOP) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P4 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P5 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ t.regs 4) × (t.regs 5 ≡ t.regs 5) in
+    let P6 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ TOP) × (t.regs 5 ≡ t.regs 5) in
+    let P7 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ (8589934592 + svm.sBPF.Compile.SGB)) × (t.regs 5 ≡ t.regs 5) in
+    let P8 : St → Type 0 = λ t. ZGW W X db L T0 t × (t.regs 1 ≡ (8589934592 + svm.sBPF.Compile.CPIB)) × (t.regs 2 ≡ (8589934592 + svm.sBPF.Compile.INB)) × (t.regs 3 ≡ (length ms)) × (t.regs 4 ≡ (8589934592 + svm.sBPF.Compile.SGB)) × (t.regs 5 ≡ 1) in
+      spec-mono C q B0 P0 (ZGW W X db L T0) P8 _ R R (λ s z. (z, refl, refl, refl, refl, refl)) (λ t z. (z.0, (z.1, z.2, z.3, z.4, z.5))) (λ t z. z)
       (spec-cons C q (alu64 amov 1 (reg 10)) B1 P0 P1 P8 R hb0
       (λ h1. spec-alu C q amov 1 (reg 10) P0 P1 R h1 (λ s z. (z.0.0.0, TOP, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.0.0.2 refl, ((rep-reg X db L s (suc s.pc) 1 TOP (λ e. absurd omega) z.0.0, z.0.1), setR-same s.regs 1 TOP, refl, refl, refl, refl))))
       (λ hb1. spec-cons C (q + 1) (alu64 asub 1 (imm (4096 - svm.sBPF.Compile.CPIB))) B2 P1 P2 P8 R hb1
@@ -912,8 +925,39 @@ regs-ok X C db L ms sd q T0 R hlm =
 abbrev pub sgCode : List svm.sBPF.Prog.Seed → List Insn
 sgCode sd = [ alu64 amov 3 (reg 10), alu64 asub 3 (imm (4096 - svm.sBPF.Compile.SVB)), stx 8 10 3 (61440 + svm.sBPF.Compile.SGB), st 8 10 (61440 + (svm.sBPF.Compile.SGB + 8)) (length sd) ]
 
+-- the signer group (the seeds' slices, their count) at SGB
+abbrev pub sgW : List svm.sBPF.Prog.Seed → List ℕ → List ℕ
+sgW sd S = wr 8 (wr 8 S svm.sBPF.Compile.SGB (8589934592 + svm.sBPF.Compile.SVB)) (svm.sBPF.Compile.SGB + 8) (length sd)
+
+pub sg-ex : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (sd : List svm.sBPF.Prog.Seed) (o : ℕ) (S : List ℕ) (R : St → Type 0) → length sd ≤ 8
+  → In C o (sgCode sd) → Spec C o (sgCode sd) (λ t. Rep X db L t × (t.mem.stack ≡ S)) (λ t. Rep X db L t × (t.mem.stack ≡ sgW sd S)) R
+unfolding setR
+sg-ex X C db L sd o S R hl h =
+  let i1 : List Insn = [ alu64 amov 3 (reg 10) ] in
+  let i2 : List Insn = [ alu64 asub 3 (imm (4096 - svm.sBPF.Compile.SVB)) ] in
+  let i3 : List Insn = [ stx 8 10 3 (61440 + svm.sBPF.Compile.SGB) ] in
+  let i4 : List Insn = [ st 8 10 (61440 + (svm.sBPF.Compile.SGB + 8)) (length sd) ] in
+  let h2 = in-r C o i1 (i2 ++ (i3 ++ i4)) h in let h3 = in-r C (o + 1) i2 (i3 ++ i4) h2 in
+  spec-seq C o i1 (i2 ++ (i3 ++ i4)) _ (λ t. Rep X db L t × (t.mem.stack ≡ S) × (t.regs 3 ≡ TOP)) _ R
+    (svm.sBPF.Correct.spec-alu C o amov 3 (reg 10) _ _ R (in-l C o i1 _ h) (λ s z.
+       (z.0.0, TOP, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.0.2 refl, (rep-reg X db L s (suc s.pc) 3 TOP (λ q. absurd omega) z.0, z.1, refl))))
+  (spec-seq C (o + 1) i2 (i3 ++ i4) _ (λ t. Rep X db L t × (t.mem.stack ≡ S) × (t.regs 3 ≡ 8589934592 + svm.sBPF.Compile.SVB)) _ R
+    (svm.sBPF.Correct.spec-alu C (o + 1) asub 3 (imm (4096 - svm.sBPF.Compile.SVB)) _ _ R (in-l C (o + 1) i2 _ h2) (λ s z.
+       (z.0.0, 8589934592 + svm.sBPF.Compile.SVB, unfold svm.sBPF.Isa.operand in rw (z.2, svm.sBPF.Correct.sext32-small (4096 - svm.sBPF.Compile.SVB) omega)
+          (svm.sBPF.Correct.alu-sub-le TOP (4096 - svm.sBPF.Compile.SVB) omega omega ∙ ap std.Option.some omega),
+        (rep-reg X db L s (suc s.pc) 3 (8589934592 + svm.sBPF.Compile.SVB) (λ q. absurd omega) z.0, z.1, refl))))
+  (spec-seq C (o + 1 + 1) i3 i4 _ (λ t. Rep X db L t × (t.mem.stack ≡ wr 8 S svm.sBPF.Compile.SGB (8589934592 + svm.sBPF.Compile.SVB))) _ R
+    (spec-stw X C db L (o + 1 + 1) 8 3 svm.sBPF.Compile.SGB _ _ R omega omega (in-l C (o + 1 + 1) i3 i4 h3) (λ s z.
+       (z.0, (rep-stk X db L s (suc s.pc) 8 svm.sBPF.Compile.SGB (s.regs 3) omega z.0, rw (z.1, z.2) refl))))
+    (spec-sti X C db L (o + 1 + 1 + 1) 8 (svm.sBPF.Compile.SGB + 8) (length sd) _ _ R omega omega (omega hl) (in-r C (o + 1 + 1) i3 i4 h3) (λ s z.
+       (z.0, (rep-stk X db L s (suc s.pc) 8 (svm.sBPF.Compile.SGB + 8) (length sd) omega z.0, rw z.1 refl))))))
+
 abbrev pub fr0 : Ctx → Db → svm.sBPF.Prog.Loc → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List ℕ → List ℕ
 fr0 X db L pid ms ds st0 = hdrW X pid ms ds (datW X db L 0 ds (metasW X db 0 ms st0))
+
+-- the whole frame below SGB + 16 at the syscall, for seeds without instruction-data parts
+abbrev pub frS : Ctx → Db → svm.sBPF.Prog.Loc → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List svm.sBPF.Prog.Seed → List ℕ → List ℕ
+frS X db L pid ms ds sd st0 = sgW sd (sdW X L 0 0 sd (fr0 X db L pid ms ds st0))
 
 abbrev pub ChkOk : Ctx → Db → svm.sBPF.Prog.Loc → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List svm.sBPF.Prog.Seed → Type 0
 ChkOk X db L pid ms ds sd = (svm.sBPF.Prog.metaKeys X.ix ms ≡ ok (keysM X.ix ms)) × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L ds ≡ ok (datB X db L ds))
@@ -922,10 +966,70 @@ ChkOk X db L pid ms ds sd = (svm.sBPF.Prog.metaKeys X.ix ms ≡ ok (keysM X.ix m
 abbrev pub PostPre : Ctx → Db → svm.sBPF.Prog.Loc → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List svm.sBPF.Prog.Seed → List ℕ → St → Type 0
 PostPre X db L pid ms ds sd st0 t = Rep X db L t × ChkOk X db L pid ms ds sd
   × (native.List.take svm.sBPF.Compile.SLB t.mem.stack ≡ native.List.take svm.sBPF.Compile.SLB (fr0 X db L pid ms ds st0)) × RegsCpi ms sd t
+  × (wfSdX sd ≡ true → native.List.take (svm.sBPF.Compile.SGB + 16) t.mem.stack ≡ native.List.take (svm.sBPF.Compile.SGB + 16) (frS X db L pid ms ds sd st0))
 
 -- the invoke's well-formedness for its code: metas / data / seeds fit their areas
 abbrev pub WfInv : ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List svm.sBPF.Prog.Seed → Type 0
 WfInv pid ms ds sd = (pid < 64) × (wfMs ms ≡ true) × (length ms ≤ 8) × (wfDs ds ≡ true) × (svm.sBPF.Compile.dataLen ds ≤ 64) × (wfSd sd ≡ true) × (length sd ≤ 8)
+
+-- cpPre after the SolInstruction: the seeds, the signer group, r1..r5 (exactly, for seeds without
+-- instruction-data parts)
+pub tail-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed)
+  (o5 : ℕ) (st0 : List ℕ) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → WfInv pid ms ds sd
+  → In C o5 (svm.sBPF.Compile.cpSeeds 0 0 sd ++ (sgCode sd ++ (regHead ms ++ cond (native.Bool.eqb (length sd) 0) regT regF)))
+  → Spec C o5 (svm.sBPF.Compile.cpSeeds 0 0 sd ++ (sgCode sd ++ (regHead ms ++ cond (native.Bool.eqb (length sd) 0) regT regF)))
+      (λ t. (Rep X db L t × (t.mem.stack ≡ fr0 X db L pid ms ds st0))
+        × ((svm.sBPF.Prog.metaKeys X.ix ms ≡ ok (keysM X.ix ms)) × (svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L ds ≡ ok (datB X db L ds)) × (svm.sBPF.Prog.accChk X.ix pid ≡ ok (key X.ix pid))))
+      (PostPre X db L pid ms ds sd st0) (svm.sBPF.CorrectP.FailS X (svm.sBPF.Prog.invoke pid ms ds sd) db L)
+unfolding svm.sBPF.Prog.exec AllT SafeT
+tail-ok X C db L pid ms ds sd o5 st0 wx co wi h =
+  let A5 = svm.sBPF.Compile.cpSeeds 0 0 sd in let A6 = sgCode sd in
+  let A7 : List Insn = regHead ms ++ cond (native.Bool.eqb (length sd) 0) regT regF in
+  let H = fr0 X db L pid ms ds st0 in
+  let T0 = native.List.take svm.sBPF.Compile.SLB H in
+  let F1 = svm.sBPF.Prog.metaKeys X.ix ms ≡ ok (keysM X.ix ms) in
+  let F2 = svm.sBPF.Prog.evData (svm.sBPF.Sim.envOf X) db L ds ≡ ok (datB X db L ds) in
+  let F3 = svm.sBPF.Prog.accChk X.ix pid ≡ ok (key X.ix pid) in
+  let SC = svm.sBPF.Prog.seedChk (svm.sBPF.Sim.envOf X) db L sd ≡ ok 0 in
+  let Fl = svm.sBPF.CorrectP.FailS X (svm.sBPF.Prog.invoke pid ms ds sd) db L in
+  let o6 = o5 + length A5 in let o7 = o6 + length A6 in
+  let h6 = in-r C o5 A5 (A6 ++ A7) h in let h7 = in-r C o6 A6 A7 h6 in
+  let W = svm.sBPF.Compile.SGB + 16 in
+  let F = frS X db L pid ms ds sd st0 in
+  let mw : Prim.Native.Nat.min svm.sBPF.Compile.SLB W ≡ svm.sBPF.Compile.SLB = native.Nat.min-eq_left {n = svm.sBPF.Compile.SLB} {m = W} omega in
+  svm.sBPF.Tail.by-cases (wfSdX sd)
+    (λ e.
+      let fsl : native.List.take svm.sBPF.Compile.SLB F ≡ T0 =
+        take-wr-ge 8 _ _ (length sd) svm.sBPF.Compile.SLB omega ∙ take-wr-ge 8 _ _ _ svm.sBPF.Compile.SLB omega ∙ sdW-take X L 0 0 sd H in
+      let tsl : (st : List ℕ) → native.List.take W st ≡ native.List.take W F → native.List.take svm.sBPF.Compile.SLB st ≡ T0 = λ st q.
+        sym (native.List.take-take svm.sBPF.Compile.SLB W st ∙ ap (λ n. native.List.take n st) mw)
+        ∙ ap (native.List.take svm.sBPF.Compile.SLB) q
+        ∙ native.List.take-take svm.sBPF.Compile.SLB W F ∙ ap (λ n. native.List.take n F) mw ∙ fsl in
+      spec-seq C o5 A5 (A6 ++ A7) _ (λ t. (Rep X db L t × (t.mem.stack ≡ sdW X L 0 0 sd H)) × (F1 × F2 × F3 × SC)) _ Fl
+        (spec-mono C o5 A5 _ _ _ (λ t. (Rep X db L t × (t.mem.stack ≡ sdW X L 0 0 sd H)) × (F1 × F2 × F3 × SC)) _ Fl (λ s p. p)
+          (λ t z. (z.0.0, (z.1.0, z.1.1, z.1.2, z.0.1))) (λ t z. (z.0.0, rw (z.1.0, z.1.1, z.1.2, z.0.1) refl))
+          (svm.sBPF.Hoare.spec-pure C o5 A5 _ _ _ (F1 × F2 × F3) (cpSeeds-ex X C db L 0 0 sd o5 H wx co wi.5 e (omega wi.6) (omega wi.6) (in-l C o5 A5 _ h))))
+      (spec-seq C o6 A6 A7 _ (λ t. (Rep X db L t × (t.mem.stack ≡ F)) × ChkOk X db L pid ms ds sd) _ Fl
+        (spec-mono C o6 A6 _ _ _ _ (λ t. Fl t × ChkOk X db L pid ms ds sd) Fl (λ s p. p) (λ t z. z) (λ t z. z.0)
+          (svm.sBPF.Hoare.spec-pure C o6 A6 _ _ Fl (ChkOk X db L pid ms ds sd) (sg-ex X C db L sd o6 (sdW X L 0 0 sd H) Fl (omega wi.6) (in-l C o6 A6 A7 h6))))
+        (spec-mono C o7 A7 (λ t. ZGW W X db L (native.List.take W F) t × ChkOk X db L pid ms ds sd) (λ t. (Rep X db L t × (t.mem.stack ≡ F)) × ChkOk X db L pid ms ds sd) _ (PostPre X db L pid ms ds sd st0)
+          (λ t. Fl t × ChkOk X db L pid ms ds sd) Fl (λ s p. ((p.0.0, ap (native.List.take W) p.0.1), p.1))
+          (λ t z. (z.0.0.0, z.1, tsl t.mem.stack z.0.0.1, z.0.1, λ q. z.0.0.1)) (λ t z. z.0)
+          (svm.sBPF.Hoare.spec-pure C o7 A7 _ _ Fl (ChkOk X db L pid ms ds sd) (regs-ok X C db L ms sd o7 W (native.List.take W F) Fl wi.2 h7)))))
+    (λ e.
+      spec-mono C o5 (A5 ++ (A6 ++ A7)) (λ t. ZG X db L T0 t × (F1 × F2 × F3)) _ (PostPre X db L pid ms ds sd st0) (PostPre X db L pid ms ds sd st0) Fl Fl
+        (λ s p. ((p.0.0, ap (native.List.take svm.sBPF.Compile.SLB) p.0.1), p.1)) (λ t z. z) (λ t z. z)
+      (spec-seq C o5 A5 (A6 ++ A7) _ (λ t. ZG X db L T0 t × (F1 × F2 × F3 × SC)) _ Fl
+        (spec-mono C o5 A5 _ _ _ (λ t. ZG X db L T0 t × (F1 × F2 × F3 × SC)) _ Fl (λ s p. p)
+          (λ t z. (z.0.0, (z.1.0, z.1.1, z.1.2, z.0.1))) (λ t z. (z.0.0, rw (z.1.0, z.1.1, z.1.2, z.0.1) refl))
+          (svm.sBPF.Hoare.spec-pure C o5 A5 _ _ _ (F1 × F2 × F3) (cpSeeds-ok X C db L 0 0 sd o5 T0 wx co wi.5 (omega wi.6) (omega wi.6) (in-l C o5 A5 _ h))))
+      (spec-seq C o6 A6 A7 _ (λ t. ZG X db L T0 t × ChkOk X db L pid ms ds sd) _ Fl
+        (spec-mono C o6 A6 _ _ _ _ (λ t. Fl t × ChkOk X db L pid ms ds sd) Fl (λ s p. p) (λ t z. z) (λ t z. z.0)
+          (svm.sBPF.Hoare.spec-pure C o6 A6 _ _ Fl (ChkOk X db L pid ms ds sd)
+            (safe-ok X C db L T0 Fl A6 o6 (omega, (omega, ((refl, omega, omega), ((refl, omega, omega), svm.sBPF.Isa.u0)))) (in-l C o6 A6 A7 h6))))
+        (spec-mono C o7 A7 _ _ _ (PostPre X db L pid ms ds sd st0) (λ t. Fl t × ChkOk X db L pid ms ds sd) Fl (λ s p. p)
+          (λ t z. (z.0.0.0, z.1, z.0.0.1, z.0.1, λ q. absurd (std.Path.subst (λ c. cond c svm.sBPF.Isa.One ⊥) (sym q ∙ e) svm.sBPF.Isa.u0))) (λ t z. z.0)
+          (svm.sBPF.Hoare.spec-pure C o7 A7 _ _ Fl (ChkOk X db L pid ms ds sd) (regs-ok X C db L ms sd o7 svm.sBPF.Compile.SLB T0 Fl wi.2 h7))))))
 
 pub cpPre-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed)
   (o : ℕ) (st0 : List ℕ) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → WfInv pid ms ds sd → In C o (svm.sBPF.Compile.cpPre pid ms ds sd)
@@ -966,18 +1070,8 @@ cpPre-ok X C db L pid ms ds sd o st0 wx co wi h =
       (λ t z. ((z.0.0, z.0.3, acc-lt X.ix pid (key X.ix pid) z.0.2, z.0.1), (z.1.0, z.1.1, z.0.2))) (λ t z. (z.0.0, rw (z.1.0, z.1.1, z.0.1) refl))
       (svm.sBPF.Hoare.spec-pure C o3 A3 _ _ _ (F1 × F2)
         (svm.sBPF.Correct.acc-ok X C db L (λ s. s.mem.stack ≡ D) pid o3 wi.0 ((λ s p v e. e), (λ s p e. e), (λ s p v e. e)) (in-l C o3 A3 _ h3))))
-  (spec-seq C o4 A4 (A5 ++ (A6 ++ A7)) _ (λ t. ZG X db L T0 t × (F1 × F2 × F3)) _ Fl
-    (spec-mono C o4 A4 _ _ _ (λ t. ZG X db L T0 t × (F1 × F2 × F3)) (λ t. Fl t × (F1 × F2 × F3)) Fl (λ s p. p)
-      (λ t z. ((z.0.0, ap (native.List.take svm.sBPF.Compile.SLB) z.0.2), z.1)) (λ t z. z.0)
+  (spec-seq C o4 A4 (A5 ++ (A6 ++ A7)) _ (λ t. (Rep X db L t × (t.mem.stack ≡ H)) × (F1 × F2 × F3)) _ Fl
+    (spec-mono C o4 A4 _ _ _ (λ t. (Rep X db L t × (t.mem.stack ≡ H)) × (F1 × F2 × F3)) (λ t. Fl t × (F1 × F2 × F3)) Fl (λ s p. p)
+      (λ t z. ((z.0.0, z.0.2), z.1)) (λ t z. z.0)
       (svm.sBPF.Hoare.spec-pure C o4 A4 _ _ Fl (F1 × F2 × F3) (hdr-ok X C db L pid ms ds o4 D Fl wx wi.2 wi.4 (in-l C o4 A4 _ h4))))
-  (spec-seq C o5 A5 (A6 ++ A7) _ (λ t. ZG X db L T0 t × (F1 × F2 × F3 × (svm.sBPF.Prog.seedChk (svm.sBPF.Sim.envOf X) db L sd ≡ ok 0))) _ Fl
-    (spec-mono C o5 A5 _ _ _ (λ t. ZG X db L T0 t × (F1 × F2 × F3 × (svm.sBPF.Prog.seedChk (svm.sBPF.Sim.envOf X) db L sd ≡ ok 0))) _ Fl (λ s p. p)
-      (λ t z. (z.0.0, (z.1.0, z.1.1, z.1.2, z.0.1))) (λ t z. (z.0.0, rw (z.1.0, z.1.1, z.1.2, z.0.1) refl))
-      (svm.sBPF.Hoare.spec-pure C o5 A5 _ _ _ (F1 × F2 × F3) (cpSeeds-ok X C db L 0 0 sd o5 T0 wx co wi.5 (omega wi.6) (omega wi.6) (in-l C o5 A5 _ h5))))
-  (spec-seq C o6 A6 A7 _ (λ t. ZG X db L T0 t × ChkOk X db L pid ms ds sd) _ Fl
-    (spec-mono C o6 A6 _ _ _ _ (λ t. Fl t × ChkOk X db L pid ms ds sd) Fl (λ s p. p) (λ t z. z) (λ t z. z.0)
-      (svm.sBPF.Hoare.spec-pure C o6 A6 _ _ Fl (ChkOk X db L pid ms ds sd)
-        (safe-ok X C db L T0 Fl A6 o6 (omega, (omega, ((refl, omega, omega), ((refl, omega, omega), svm.sBPF.Isa.u0)))) (in-l C o6 A6 A7 h6))))
-    (spec-mono C o7 A7 _ _ _ (PostPre X db L pid ms ds sd st0) (λ t. Fl t × ChkOk X db L pid ms ds sd) Fl (λ s p. p)
-      (λ t z. (z.0.0.0, z.1, z.0.0.1, z.0.1)) (λ t z. z.0)
-      (svm.sBPF.Hoare.spec-pure C o7 A7 _ _ Fl (ChkOk X db L pid ms ds sd) (regs-ok X C db L ms sd o7 T0 Fl wi.2 h7))))))))
+    (tail-ok X C db L pid ms ds sd o5 st0 wx co wi h5))))
