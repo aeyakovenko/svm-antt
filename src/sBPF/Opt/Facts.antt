@@ -1,0 +1,186 @@
+-- O1b infrastructure: static facts about the instruction and the pre-state that a passed check
+-- establishes for the rest of the run. Each fact reads only what no Prog statement changes (the
+-- number of accounts, writable flags, and the pre-state's owners, executable flags and data
+-- lengths, which `Sim.Same` pins through the whole run), so a fact once established holds to the
+-- end, across writes, lamport moves, branches and loops. `Opt.Fast` drops a check only when the
+-- same check has already passed on every path to it: checks are never moved earlier, so the
+-- first failing check and its error code are those of the source.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, leb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, key, isWritable, nAccs, Res, ok, err, bind
+from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, wfld, wkey, wlam, ev, b2n, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, cle, ceq
+from svm.sBPF.Sim use Ctx, envOf, Same
+
+pub data Fact : Type 0 where
+  fN : ℕ → Fact            -- n ≤ number of accounts
+  fW : ℕ → Fact            -- account i is writable (instruction flag)
+  fO : ℕ → Fact            -- account i is owned by the program
+  fX : ℕ → Fact            -- account i is not executable
+  fL : ℕ → ℕ → Fact        -- account i has at least n data bytes
+
+abbrev pub holds : Ctx → Fact → Type 0
+holds X (fN n) = n ≤ nAccs X.ix
+holds X (fW i) = isWritable X.ix i ≡ true
+holds X (fO i) = (X.db0 (key X.ix i)).owner ≡ X.ix.prog
+holds X (fX i) = (X.db0 (key X.ix i)).executable ≡ false
+holds X (fL i n) = n ≤ length (X.db0 (key X.ix i)).bytes
+
+abbrev pub FOk : Ctx → List Fact → Type 0
+FOk X [] = Unit {0}
+FOk X (a ∷ F) = holds X a × FOk X F
+
+pub fok-app : (X : Ctx) (A B : List Fact) → FOk X A → FOk X B → FOk X (A ++ B)
+fok-app X [] B a b = b
+fok-app X (x ∷ A) B a b = (a.0, fok-app X A B a.1 b)
+
+-- does fact a give fact b
+unfoldable pub imp : Fact → Fact → Bool
+imp (fN n) (fN m) = leb m n
+imp (fW i) (fW j) = eqb i j
+imp (fO i) (fO j) = eqb i j
+imp (fX i) (fX j) = eqb i j
+imp (fL i n) (fL j m) = eqb i j && leb m n
+imp a b = false
+
+pub imp-ok : (X : Ctx) (a b : Fact) → imp a b ≡ true → holds X a → holds X b
+unfolding imp
+imp-ok X (fN n) (fN m) h ha = let z = (leb-eq-true_iff m n).0 h in omega
+imp-ok X (fW i) (fW j) h ha = ap (λ k. isWritable X.ix k) (sym ((eqb-eq-true_iff i j).0 h)) ∙ ha
+imp-ok X (fO i) (fO j) h ha = ap (λ k. (X.db0 (key X.ix k)).owner) (sym ((eqb-eq-true_iff i j).0 h)) ∙ ha
+imp-ok X (fX i) (fX j) h ha = ap (λ k. (X.db0 (key X.ix k)).executable) (sym ((eqb-eq-true_iff i j).0 h)) ∙ ha
+imp-ok X (fL i n) (fL j m) h ha =
+  let e = (eqb-eq-true_iff i j).0 (svm.sBPF.Correct.and-l h) in
+  let z = (leb-eq-true_iff m n).0 (svm.sBPF.Correct.and-r {a = eqb i j} h) in
+  rw (sym e) (omega (z, ha))
+imp-ok X a b h ha = absurd cc
+
+unfoldable pub known : List Fact → Fact → Bool
+known [] b = false
+known (a ∷ F) b = imp a b || known F b
+
+pub known-ok : (X : Ctx) (F : List Fact) (b : Fact) → known F b ≡ true → FOk X F → holds X b
+unfolding known
+known-ok X [] b h f = absurd cc
+known-ok X (a ∷ F) b h f = go (imp a b) refl (λ h2. known-ok X F b h2 f.1)
+  where
+    go : (c : Bool) → imp a b ≡ c → (known F b ≡ true → holds X b) → holds X b
+    go true e ih = imp-ok X a b e f.0
+    go false e ih = ih (rw e at h)
+
+-- ---- what a passed test (a nonzero value) establishes
+unfoldable pub learn : Val → List Fact
+learn (writable i) = fW i ∷ (fN (suc i) ∷ [])
+learn (keq (kOwner i) kProg) = fO i ∷ (fN (suc i) ∷ [])
+learn (bin cle (lit n) nacc) = fN n ∷ []
+learn (bin ceq (dlen i) (lit n)) = fL i n ∷ (fN (suc i) ∷ [])
+learn (bin cle (lit n) (dlen i)) = fL i n ∷ (fN (suc i) ∷ [])
+learn v = []
+
+pub okN : {a b : ℕ} → ◌≡◌ {A = Res ℕ} (ok a) (ok b) → a ≡ b
+okN {a} {b} e = cc
+
+pub b2n-t : (b : Bool) (x : ℕ) → b2n b ≡ x → eqb x 0 ≡ false → b ≡ true
+unfolding b2n
+b2n-t true x e h = refl
+b2n-t false x e h = absurd (let z : true ≡ false = rw (sym e) at h in cc)
+
+pub learn-ok : (X : Ctx) (db : Db) (L : Loc) (v : Val) (x : ℕ) → Same X.db0 db → ev (envOf X) db L v ≡ ok x → eqb x 0 ≡ false
+  → FOk X (learn v)
+unfolding learn ev svm.sBPF.Prog.kref svm.sBPF.Prog.binop
+learn-ok X db L (writable i) x sm h hx =
+  let t = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (b2n (isWritable X.ix i))) x h in
+  let a = svm.sBPF.Correct.accChk-inv X.ix i t.0 t.1 in
+  (b2n-t _ x (okN t.2) hx, (omega a.0, tt))
+learn-ok X db L (keq (kOwner i) kProg) x sm h hx =
+  let t1 = svm.Account.bind-ok (bind (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (db k).owner)) (λ a. ok (b2n (eqb a X.ix.prog))) x h in
+  let t2 = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (db k).owner) t1.0 t1.1 in
+  let a = svm.sBPF.Correct.accChk-inv X.ix i t2.0 t2.1 in
+  let eo : t1.0 ≡ X.ix.prog = (eqb-eq-true_iff t1.0 X.ix.prog).0 (b2n-t _ x (okN t1.2) hx) in
+  (sym ((sm (key X.ix i)).1) ∙ ap (λ k. (db k).owner) (sym a.1) ∙ okN t2.2 ∙ eo, (omega a.0, tt))
+learn-ok X db L (bin cle (lit n) nacc) x sm h hx =
+  let z = (leb-eq-true_iff n (nAccs X.ix)).0 (b2n-t _ x (okN h) hx) in (z, tt)
+learn-ok X db L (bin ceq (dlen i) (lit n)) x sm h hx =
+  let t1 = svm.Account.bind-ok (bind (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (length (db k).bytes))) (λ a. ok (b2n (eqb a n))) x h in
+  let t2 = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (length (db k).bytes)) t1.0 t1.1 in
+  let a = svm.sBPF.Correct.accChk-inv X.ix i t2.0 t2.1 in
+  let en : t1.0 ≡ n = (eqb-eq-true_iff t1.0 n).0 (b2n-t _ x (okN t1.2) hx) in
+  let ln : length (db (key X.ix i)).bytes ≡ n = ap (λ k. length (db k).bytes) (sym a.1) ∙ okN t2.2 ∙ en in
+  (rw (sym ((sm (key X.ix i)).0), ln) omega, (omega a.0, tt))
+learn-ok X db L (bin cle (lit n) (dlen i)) x sm h hx =
+  let t1 = svm.Account.bind-ok (bind (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (length (db k).bytes))) (λ b. ok (b2n (leb n b))) x h in
+  let t2 = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (length (db k).bytes)) t1.0 t1.1 in
+  let a = svm.sBPF.Correct.accChk-inv X.ix i t2.0 t2.1 in
+  let en : n ≤ t1.0 = (leb-eq-true_iff n t1.0).0 (b2n-t _ x (okN t1.2) hx) in
+  let ln : length (db (key X.ix i)).bytes ≡ t1.0 = ap (λ k. length (db k).bytes) (sym a.1) ∙ okN t2.2 in
+  (rw (sym ((sm (key X.ix i)).0), ln) en, (omega a.0, tt))
+learn-ok X db L v x sm h hx = tt
+
+-- ---- what a statement that succeeded establishes (its own checks, not those inside it)
+abbrev pub chF : ℕ → List Fact
+chF i = fN (suc i) ∷ (fW i ∷ (fO i ∷ (fX i ∷ [])))
+
+abbrev pub wrF : ℕ → ℕ → List Fact
+wrF i m = fL i m ∷ chF i
+
+unfoldable pub postA : List Fact → Prog → List Fact
+postA F (wfld i w (lit n) v) = wrF i (n + w) ++ F
+postA F (wfld i w o v) = chF i ++ F
+postA F (wkey i o r) = wrF i (o + 32) ++ F
+postA F (wlam i v) = fN (suc i) ∷ F
+postA F p = F
+
+pub withDb-inv : (L : Loc) (r : Res Db) (b : svm.sBPF.Prog.PS) → svm.sBPF.Prog.withDb L r ≡ ok b → (d : Db) × (r ≡ ok d)
+unfolding svm.sBPF.Prog.withDb
+withDb-inv L (ok d) b h = (d, refl)
+withDb-inv L (err c) b h = absurd cc
+
+pub not-t : (b : Bool) → not b ≡ true → b ≡ false
+not-t true h = absurd cc
+not-t false h = refl
+
+-- a data write that succeeded passed its account, permission and bounds checks
+pub wdata-facts : (X : Ctx) (db : Db) (i w off x : ℕ) (d : Db) → Same X.db0 db
+  → svm.sBPF.Prog.wdata (envOf X) db i w off x ≡ ok d → FOk X (wrF i (off + w))
+unfolding svm.sBPF.Prog.wdata svm.sBPF.Prog.canChange svm.sBPF.Prog.fits
+wdata-facts X db i w off x d sm h =
+  let t = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) _ d h in
+  let a = svm.sBPF.Correct.accChk-inv X.ix i t.0 t.1 in
+  let k = key X.ix i in
+  let h2 = rw a.1 at t.2 in
+  go (isWritable X.ix i) (eqb (db k).owner X.ix.prog) ((db k).executable) (leb (off + w) (length (db k).bytes)) refl refl refl refl h2 a.0
+  where
+    go : (b1 b2 b3 b4 : Bool) → isWritable X.ix i ≡ b1 → eqb (db (key X.ix i)).owner X.ix.prog ≡ b2 → (db (key X.ix i)).executable ≡ b3
+      → leb (off + w) (length (db (key X.ix i)).bytes) ≡ b4
+      → cond ((b1 && b2) && not b3) (cond b4 (ok (svm.Account.put w db (key X.ix i) off x)) (err svm.sBPF.Prog.E_SMALL))
+           (err svm.sBPF.Prog.E_IMMUTABLE) ≡ ok d
+      → i < nAccs X.ix → FOk X (wrF i (off + w))
+    go true true false true e1 e2 e3 e4 hh hi =
+      let sk = sm (key X.ix i) in
+      (rw (sym sk.0) ((leb-eq-true_iff (off + w) _).0 e4), (omega hi, (e1, (sym sk.1 ∙ (eqb-eq-true_iff _ _).0 e2, (sym sk.2 ∙ e3, tt)))))
+    go b1 b2 b3 b4 e1 e2 e3 e4 hh hi = absurd cc
+
+pub postA-ok : (X : Ctx) (db : Db) (L : Loc) (p : Prog) (F : List Fact) (r : svm.sBPF.Prog.PS) → Same X.db0 db → FOk X F
+  → svm.sBPF.Prog.exec (envOf X) p (db, L) ≡ ok r → FOk X (postA F p)
+unfolding postA svm.sBPF.Prog.exec ev
+postA-ok X db L (wfld i w (lit n) v) F r sm f h =
+  let t = svm.Account.bind-ok (ev (envOf X) db L v) (λ x. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata (envOf X) db i w n x)) r h in
+  let d = withDb-inv L _ r t.2 in
+  fok-app X (wrF i (n + w)) F (wdata-facts X db i w n t.0 d.0 sm d.1) f
+postA-ok X db L (wfld i w o v) F r sm f h =
+  let t = svm.Account.bind-ok (ev (envOf X) db L o) (λ off. bind (ev (envOf X) db L v) (λ x. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata (envOf X) db i w off x))) r h in
+  let t2 = svm.Account.bind-ok (ev (envOf X) db L v) (λ x. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata (envOf X) db i w t.0 x)) r t.2 in
+  let d = withDb-inv L _ r t2.2 in
+  fok-app X (chF i) F (wdata-facts X db i w t.0 t2.0 d.0 sm d.1).1 f
+postA-ok X db L (wkey i o k) F r sm f h =
+  let t = svm.Account.bind-ok (svm.sBPF.Prog.kref (envOf X) db k) (λ x. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata (envOf X) db i 32 o x)) r h in
+  let d = withDb-inv L _ r t.2 in
+  fok-app X (wrF i (o + 32)) F (wdata-facts X db i 32 o t.0 d.0 sm d.1) f
+postA-ok X db L (wlam i v) F r sm f h =
+  let t = svm.Account.bind-ok (ev (envOf X) db L v) (λ x. bind (svm.sBPF.Prog.accChk X.ix i) (λ kk. ok (svm.Account.upd db kk (record (db kk) { lamports = x }), L))) r h in
+  let t2 = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ kk. ok (svm.Account.upd db kk (record (db kk) { lamports = t.0 }), L)) r t.2 in
+  (omega (svm.sBPF.Correct.accChk-inv X.ix i t2.0 t2.1).0, f)
+postA-ok X db L p F r sm f h = f
