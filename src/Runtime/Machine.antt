@@ -74,7 +74,7 @@ unfoldable pub runOn : Sha → List ℕ → (ℕ → Option Code) → (ℕ → O
   → Res (Db × ℕ × List ℕ × ℕ)
 runOn S clock reg models fuel tx zero stack cu ix db = err CALL_DEPTH
 runOn S clock reg models fuel tx (suc dep) stack cu ix db = elim (reg ix.prog)
-  [ some c ↦ runCode S clock c fuel (runOn S clock reg models fuel tx dep) tx stack cu ix db
+  [ some c ↦ runCodeM S clock c fuel (runOn S clock reg models fuel tx dep) tx stack cu ix db
   | none ↦ elim (models ix.prog)
       [ some hm ↦ bind (charge cu hm.1) (λ m. bind (hm.0 ix db) (λ d. ok (d, 0, [], m)))
       | none ↦ err UNSUPPORTED_PROGRAM_ID ] ]

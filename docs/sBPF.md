@@ -398,7 +398,7 @@ Open:
 
 ## No abort (strict mode): ops 3-5 halt (CorrectS)
 
-`CorrectS.runCode-S`: on antt-rt's machine, a program that takes no invoke on its path (`NoInvAt`) and has at least `costP p` compute units HALTS, with the program's result (accounts imaged, r0 = 0) or its error code. There is no fault disjunct.
+`CorrectS.compile-ok-S`: on antt-rt's machine (unmetered), a program meeting `okS` with at least `costP p` compute units HALTS within `stepsS X p` steps, with the program's result (accounts imaged, r0 = 0) or its error code, aborting only where the program errs (strict: the fault side is `FR`). `Meter.runCodeM-S` carries it to the metered machine (below).
 
 `Meter.ins345-bytesM` instantiates it (metered, below) for the shipped module: any instruction whose op byte is past 2 (CloseReceipt, RequestWithdraw, CancelWithdraw, or a rejected op) with `KIns X` CU halts (`insFull-cost` = 30,100: InitPool's three CPIs and its event, the largest path).
 
@@ -433,13 +433,13 @@ Open: InitPool (two-db Rep).
 THE BUDGET STATEMENT, `Meter.runCodeM-S`: with costP p + stepsS X p CU on the metered machine, the bytes halt with the program's result or its error code, aborting only where the program errs. For the shipped module (`insFull-M`, ops: `ins345-bytesM`, `deposit-bytesM`, `withdraw-bytesM`): `KIns X = 49,582 + 27 · nAccs` (30,100 + insnP insFull 19,468 + the prologue 12 + 27 · nAccs + the epilogue 2; `insnP-insFull`, `stepsS-ins`).
 
 The static count (`stepsS X p = prologueB (nAccs) + insnP p + 2`):
-- `StepB.SpecB`: a Spec with at most b steps; `specB-fwd` / `spec-bound`: a forward segment's Spec proved on the code truncated after it holds within its length (the truncation makes the witness the first exit); `specB-seq` / `specB-ite` (2 + max of the branches) / `specB-one`;
+- `StepB.SpecB`: a Spec with at most b steps; `spec-bound`: a forward segment's Spec proved on the code truncated after it holds within its length (the truncation makes the witness the first exit); `specB-seq` / `specB-ite` (2 + max of the branches) / `specB-one`;
 - `CorrectP.cp-okB`: every well-formed statement within `insnP p` (leaves and expressions forward: `fwd-cv`, `fwd-leaf`; a loop n·(body + 6) + 3); `cp-okH` is its corollary;
 - the strict chain (`CorrectS.cpS-ok`) carries it: leaves through `Lift.spec-uB` (the runtime's run is as long as the reference's), clock / log5 by truncation, invoke as the forward pre-part (`fwd-pre`) + the syscall; `Prologue.prologue-okB` (one round of 27 per account); `epi-ok` (+2).
 
 The meter, by simulation (`MeterSim.simN`): the metered run is the unmetered one (`rtCfg`, where the chain is proved) with the meter d lower, or it faults where the unmetered run ends with less than its instruction count left (or faults itself). Premises: `HostLaw` (a syscall on a lower meter answers alike, the meter lowered alike, or refuses), proved for the runtime's host on Clock, sol_log_64_ and sol_invoke_signed_c (`rt-law`: only `charge` and the callee read the meter: `chg-law`, `cpiStep-law`, `cpi-law`), for code whose syscalls are those (`sysAll`, `insFull-sys` by refl); the callee premise `CallLaw` (`liftC-law`: the charging lift meets it). `compile-ok-S` exports the success path's meter (≥ cu − costP p), which rules out an early fault there.
 
-The callee's CU: `CpiStep.liftC u callee` charges `u cix d` before running the callee (`Ctx.cuse`); `CorrectS.CUB X B` bounds it, and the CPI budget premise is stage charges + B ≤ CPI_COST, so costP is unchanged. The witnesses use cuse = 0.
+The callee's CU: `CpiStep.liftC u callee` charges `u cix d` before running the callee (`Ctx.cuse`); `CorrectS.CUB X B` bounds it, and the CPI budget premise is stage charges + B ≤ CPI_COST, so costP is unchanged. The ops 1-2 witnesses (percolator-antt) charge 2000 CU for Core (cuse = 2000, B = 2000); the close witness takes no CPI.
 
 ## Shipped bytes = the world's run (bridges)
 

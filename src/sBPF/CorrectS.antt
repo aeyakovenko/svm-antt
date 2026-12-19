@@ -643,27 +643,6 @@ unfolding svm.sBPF.Lift.isRunning
 outS-stop X p t (inl h) = rw h.0 refl
 outS-stop X p t (inr f) = rw f.0 refl
 
--- ==== ON antt-rt's MACHINE: with at least costP p compute units, for all fuel past some N the run
--- ends HALTED with the program's result or its error code (no abort), for a program taking no invoke
-pub runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
-  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog)
-  → c.code ≡ svm.sBPF.Compile.compile p → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → OkAt X S call tx stack p X.db0 (λ m. 0) → okS true p ≡ true → costP p ≤ cu
-  → (N : ℕ) × (N ≤ stepsS X p) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × RtOutS X p t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-unfolding svm.Runtime.Machine.runCode svm.sBPF.Isa.startH
-runCode-S S clk c call tx stack cu X p ec ee ek wx lam nx hs ht ck okh kb =
-  let CP = svm.Runtime.CpiGlue.rtCpi S call tx stack c.ro X.ix X.db0 in
-  let h0 : svm.Runtime.sBPFHost.RtH = record
-    { hs = record { cu = cu; prog = X.ix.prog; retProg = X.ix.prog; ret = []; clock = clk; logs = [] }
-    ; inOk = svm.Runtime.CpiGlue.regions X.ix X.db0 X.db0; acc = X.db0; cpi = CP
-    ; fault = svm.Runtime.CpiGlue.rtFaultCode X.ix X.db0 } in
-  let i0 : svm.sBPF.RtLift.RtIA X CP X.db0 h0 = ((svm.sBPF.RtLift.regions-inOk X.ix X.db0 nx, ek), refl, refl) in
-  let r = compile-ok-S S c.ro X p call tx stack h0 wx lam nx hs ht ck okh kb i0 in
-  (r.1.0, r.1.1, r.0, r.2, λ m. rw (ec, ee) (ap (svm.Runtime.Machine.endM X.ix X.db0)
-     (svm.sBPF.Lift.run-past (svm.sBPF.CorrectI.CfgI S c.ro p) r.1.0 m _ (rw (r.1.2) (outS-stop X p r.0 r.2)) ∙ r.1.2)))
-
 -- ---- THE INSURANCE MODULE: its strict form, and an instruction for ops 3 / 4 / 5 takes no invoke
 pub insFull-okS : okS true svm.sBPF.InsFull.insFull ≡ true
 unfolding okS postCl pureP svm.sBPF.Opt.Fast.noInv svm.sBPF.CorrectP.hasSys svm.sBPF.CorrectI.wfInvB svm.sBPF.CorrectP.wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen svm.sBPF.CpiEnc.wfMs svm.sBPF.CpiEnc.wfDs svm.sBPF.CpiEnc.wfSd svm.sBPF.CpiEnc.simpleV svm.sBPF.InsFull.insFull svm.sBPF.InsFull.initP svm.sBPF.InsFull.depositP svm.sBPF.InsFull.withdrawP svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs

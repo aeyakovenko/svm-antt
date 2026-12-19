@@ -217,7 +217,7 @@ cpi-step S call tx stack ro X db L t pid ms ds sd st0 wx wi r hc ha ck te l0 rg 
 
 -- ==== STRICT: with the host's stages passing (budget, privileges, depth: Stages) and no seeds, the CPI
 -- is never refused: it ends with the callee's error exactly where Prog's invoke errs, or with its
--- result imaged and the meter at the stages' c3 (liftC charges nothing)
+-- result imaged and the meter at the stages' c3 less the callee's CU (liftC charges it)
 abbrev pub CpiOutS : svm.Runtime.Pda.Sha → List ℕ → svm.sBPF.Sim.Ctx → Db → svm.sBPF.Prog.Loc → svm.sBPF.Prog.Prog → ℕ → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
 CpiOutS S ro X db L p c3 t = ((e : ℕ) × (svm.Runtime.sBPFHost.rtHostC S ro svm.sBPF.Host.H_INVOKE t.regs t.mem t.hs ≡ svm.sBPF.Isa.sysErr e)
       × (svm.sBPF.Prog.exec (svm.sBPF.Sim.envOf X) p (db, L) ≡ err e))

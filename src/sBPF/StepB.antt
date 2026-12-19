@@ -414,13 +414,6 @@ mod _ {H : Type 0} where
           (w.0, z.1 + w.1, omega (z.2, w.2), svm.sBPF.Hoare.run-add C z.1 w.1 s ∙ ap (run C w.1) z.3 ∙ w.3,
            elim w.4 [ inl q2 ↦ inl (q2.0 ∙ rw (native.List.length-append c1 c2) omega, q2.1) | inr r ↦ inr r ]) ]
 
-  -- a forward segment: its Spec on the truncated code, bounded by its length
-  pub specB-fwd : (C : CfgH H) (o : ℕ) (c : List Insn) (P Q R : StH H → Type 0) → svm.sBPF.Hoare.In C o c → fwdC c ≡ true
-    → ((s : StH H) → P s → (s.stat ≡ running) × (s.frames ≡ []))
-    → ((t : StH H) → Q t → isRunS t.stat ≡ true) → ((t : StH H) → R t → t.stat ≡ halted)
-    → svm.sBPF.Hoare.Spec (record C { code = take (o + length c) C.code }) o c P Q R → SpecB C o c (length c) P Q R
-  specB-fwd C o c P Q R hin hc hp hq hr sp = spec-bound C o c P Q R hin hc hp hq hr sp
-
   -- the truncated code still holds the segment
   pub in-take : (C : CfgH H) (o : ℕ) (c : List Insn) → svm.sBPF.Hoare.In C o c → svm.sBPF.Hoare.In (record C { code = take (o + length c) C.code }) o c
   in-take C o c h = (λ j lt. fetch-take-lt C.code (o + length c) (o + j) omega ∙ h.0 j lt, h.1)
@@ -519,7 +512,7 @@ mod _ {H : Type 0} where
     → ((s : StH H) → P s → (s.stat ≡ running) × (s.frames ≡ [])) → ((t : StH H) → Q t → t.stat ≡ running) → ((t : StH H) → R t → t.stat ≡ halted)
     → svm.sBPF.Hoare.Spec (record C { code = take (o + length c) C.code }) o c P Q R → SpecB C o c (length c) P Q R
   unfolding isRunS
-  specB-run C o c P Q R h hc hp hq hr sp = specB-fwd C o c P Q R h hc hp (λ t q. rw (hq t q) refl) hr sp
+  specB-run C o c P Q R h hc hp hq hr sp = spec-bound C o c P Q R h hc hp (λ t q. rw (hq t q) refl) hr sp
 
   -- a run of at most b steps
   abbrev pub RBH : CfgH H → StH H → StH H → ℕ → Type 0
