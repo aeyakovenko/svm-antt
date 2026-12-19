@@ -429,3 +429,55 @@ pub fork-tests : {A : Type 0} (b : Bool) (X Y : List (Bool × ℕ)) (r : Res A) 
 fork-tests b X Y r = svm.sBPF.StepB.bcase b
   (λ t. rw t (sym (svm.sBPF.ProgSpec.gthen-app (grd false X) (grd true Y) r ∙ ap (λ z. gthen z (gthen (grd true Y) r)) (grd-f X) ∙ ap (gthen X) (grd-t Y r))))
   (λ t. rw t (sym (svm.sBPF.ProgSpec.gthen-app (grd true X) (grd false Y) r ∙ grd-t X _ ∙ ap (λ z. gthen z r) (grd-f Y))))
+
+-- ---- splitting a declaration: block append, and the state before the second part as a term
+unfoldable pub bapp : B → B → B
+bapp bnil h2 = h2
+bapp (bcons st h) h2 = bcons st (bapp h h2)
+
+pub blk-app : (xs ys : List S) → blk (xs ++ ys) ≡ bapp (blk xs) (blk ys)
+unfolding blk bapp
+blk-app [] ys = refl
+blk-app (x ∷ xs) ys = ap (bcons x) (blk-app xs ys)
+
+pub and-assoc : (a b c : Bool) → (a && (b && c)) ≡ ((a && b) && c)
+and-assoc true b c = refl
+and-assoc false b c = refl
+
+pub wB-app : (bn : ℕ → Bool) (h1 h2 : B) → wB bn (bapp h1 h2) ≡ (wB bn h1 && wB (bB bn h1) h2)
+unfolding wB bB bapp
+wB-app bn bnil h2 = refl
+wB-app bn (bcons st h) h2 = ap (λ z. wS bn st && z) (wB-app (bS bn st) h h2) ∙ and-assoc (wS bn st) _ _
+
+pub bind-ext : {A B : Type 0} (r : Res A) (f g : A → Res B) → ((a : A) → f a ≡ g a) → bind r f ≡ bind r g
+bind-ext (ok a) f g h = h a
+bind-ext (err c) f g h = refl
+
+pub bind-asc : {A B C : Type 0} (r : Res A) (f : A → Res B) (g : B → Res C) → bind (bind r f) g ≡ bind r (λ a. bind (f a) g)
+bind-asc (ok a) f g = refl
+bind-asc (err c) f g = refl
+
+pub elab-app : (e : Env) (h1 h2 : B) (s : PS) → exec e (elab (bapp h1 h2)) s ≡ bind (exec e (elab h1) s) (λ t. exec e (elab h2) t)
+unfolding elab bapp exec
+elab-app e bnil h2 s = refl
+elab-app e (bcons st h) h2 s = bind-ext (exec e (elabS st) s) _ _ (λ t. elab-app e h h2 t) ∙ sym (bind-asc (exec e (elabS st) s) _ _)
+
+-- A SUCCESSFUL RUN OF h1 THEN h2: h1's declared tests pass, and h2 runs from h1's declared state
+pub runP-split : (e : Env) (h1 h2 : B) (db post : Db) → wB (λ j. true) (bapp h1 h2) ≡ true → svm.sBPF.Prog.runP e (elab (bapp h1 h2)) db ≡ ok post
+  → (allOk (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true)
+    × (bind (exec e (elab h2) (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1) (λ t. ok t.0) ≡ ok post)
+unfolding svm.sBPF.Prog.runP gthen allOk
+runP-split e h1 h2 db post w r =
+  let X = semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) in
+  let w1 : wB (λ j. true) h1 ≡ true = svm.sBPF.Correct.and-l (sym (wB-app (λ j. true) h1 h2) ∙ w) in
+  let D = dB-ok svm.sBPF.ProgSpecN.F0 (λ j. true) e h1 (db, λ j. 0) w1 (λ i il bi. omega) (svm.sBPF.ProgSpecN.holds0 e db) in
+  let r2 : bind (gthen X.0 (bind (ok X.1) (λ t. exec e (elab h2) t))) (λ t. ok t.0) ≡ ok post =
+    ap (λ z. bind z (λ t. ok t.0)) (sym (elab-app e h1 h2 (db, λ j. 0) ∙ svm.sBPF.ProgSpec.gbind X.0 X.1 _ _ D.0.0)) ∙ r in
+  go X.0 r2
+  where
+    go : (T : List (Bool × ℕ)) → bind (gthen T (bind (ok (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1) (λ t. exec e (elab h2) t))) (λ t. ok t.0) ≡ ok post
+      → (allOk T ≡ true) × (bind (exec e (elab h2) (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1) (λ t. ok t.0) ≡ ok post)
+    go [] q = (refl, q)
+    go ((b, c) ∷ cs) q = svm.sBPF.StepB.bcase b
+      (λ t. let q' = rw t at q in let g = go cs q' in (rw t g.0, g.1))
+      (λ t. absurd (let q' = rw t at q in cc))
