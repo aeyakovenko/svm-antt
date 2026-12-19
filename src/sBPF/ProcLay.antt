@@ -210,3 +210,44 @@ pub bud-fix : (T : ℕ → Prog) (j : ℕ) → svm.sBPF.ProcOk.insnT j (BBT T) (
 unfolding budL
 bud-fix T j = svm.sBPF.ProcOk.insnT-ext j (BBT T) (nthD (budL T j)) (λ k l. sym (budL-pre T j k l)) (T j)
   ∙ sym (ap (λ n. nthD (budL T j ++ (svm.sBPF.ProcOk.insnT j (nthD (budL T j)) (T j) ∷ [])) n) (sym (len-budL T j)) ∙ nth-app-eq (budL T j) _)
+
+-- ---- the per-program check (evaluated once): the region checker, each body's own checks, main's, sizes
+unfoldable pub allB : ℕ → (ℕ → Bool) → Bool
+allB zero f = true
+allB (suc n) f = allB n f && f n
+
+pub allB-at : (n : ℕ) (f : ℕ → Bool) (j : ℕ) → allB n f ≡ true → j < n → f j ≡ true
+unfolding allB
+allB-at zero f j h l = absurd (omega l)
+allB-at (suc n) f j h l = svm.sBPF.StepB.bcase (eqb j n)
+  (λ e. let q : j ≡ n = (native.Bool.eqb-eq-true_iff j n).0 e in rw q (svm.sBPF.CorrectS.and-r2 h))
+  (λ e. allB-at n f j (svm.sBPF.Correct.and-l h) (omega (l, (native.Bool.eqb-eq-false_iff j n).0 e)))
+
+abbrev pub entB : ℕ → (ℕ → Prog) → Prog → ℕ → Bool
+entB N T p j = not (svm.sBPF.Proc.isO svm.sBPF.Proc.isCallx (fetch (cB N T p j ++ (svm.sBPF.Isa.ja 65535 ∷ [])) 0))
+
+abbrev pub bodyOk : ℕ → (ℕ → Prog) → Prog → ℕ → Bool
+bodyOk N T p j = chkT N T p j && entB N T p j && svm.sBPF.ProgSpec.nzP (T j) && svm.sBPF.ProcOk.markOk j T (T j) && svm.sBPF.ProcOk.wfT j (AT N T p) (T j)
+
+abbrev pub certT : ℕ → (ℕ → Prog) → Prog → Bool
+certT N T p = svm.sBPF.Proc.chkLow (compileT N T p) (AT N T p) N && allB N (bodyOk N T p) && svm.sBPF.ProcOk.markOk N T p
+  && svm.sBPF.ProcOk.wfT N (AT N T p) p && ltb (N + 2) svm.sBPF.Isa.MAX_DEPTH && ltb (length (compileT N T p)) 1099511627776
+
+pub hd-eq : (c X : List Insn) (y : Insn) → fetch (c ++ (y ∷ X)) 0 ≡ fetch (c ++ (y ∷ [])) 0
+unfolding fetch
+hd-eq [] X y = refl
+hd-eq (x ∷ c) X y = refl
+
+pub cert-parts : (N : ℕ) (T : ℕ → Prog) (p : Prog) → certT N T p ≡ true
+  → (svm.sBPF.Proc.chkLow (compileT N T p) (AT N T p) N ≡ true) × (allB N (bodyOk N T p) ≡ true) × (svm.sBPF.ProcOk.markOk N T p ≡ true)
+    × (svm.sBPF.ProcOk.wfT N (AT N T p) p ≡ true) × (N + 2 < svm.sBPF.Isa.MAX_DEPTH) × (length (compileT N T p) < 1099511627776)
+cert-parts N T p h = let h5 = svm.sBPF.Correct.and-l h in let h4 = svm.sBPF.Correct.and-l h5 in let h3 = svm.sBPF.Correct.and-l h4 in
+  let h2 = svm.sBPF.Correct.and-l h3 in
+  (svm.sBPF.Correct.and-l h2, svm.sBPF.CorrectS.and-r2 h2, svm.sBPF.CorrectS.and-r2 h3, svm.sBPF.CorrectS.and-r2 h4,
+   svm.sBPF.Correct.lt-of (svm.sBPF.CorrectS.and-r2 h5), svm.sBPF.Correct.lt-of (svm.sBPF.CorrectS.and-r2 h))
+
+pub body-parts : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → bodyOk N T p j ≡ true
+  → (chkT N T p j ≡ true) × (entB N T p j ≡ true) × (svm.sBPF.ProgSpec.nzP (T j) ≡ true) × (svm.sBPF.ProcOk.markOk j T (T j) ≡ true)
+    × (svm.sBPF.ProcOk.wfT j (AT N T p) (T j) ≡ true)
+body-parts N T p j h = let h4 = svm.sBPF.Correct.and-l h in let h3 = svm.sBPF.Correct.and-l h4 in let h2 = svm.sBPF.Correct.and-l h3 in
+  (svm.sBPF.Correct.and-l h2, svm.sBPF.CorrectS.and-r2 h2, svm.sBPF.CorrectS.and-r2 h3, svm.sBPF.CorrectS.and-r2 h4, svm.sBPF.CorrectS.and-r2 h)
