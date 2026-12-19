@@ -32,7 +32,7 @@ isB v = false
 -- the condition of v (≠ 0), as a specification writes it
 unfoldable pub bval : Env → Db → Loc → Val → Bool
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = cond (isB a && isLit0 b) (not (bval e db l a)) (eqb (evL e db l a).1 (evL e db l b).1)
-bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = cond (isB a && isLit0 b) (bval e db l a) (not (eqb (evL e db l a).1 (evL e db l b).1))
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = cond (isLit0 b) (cond (isB a) (bval e db l a) (ltb 0 (evL e db l a).1)) (not (eqb (evL e db l a).1 (evL e db l b).1))
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = ltb (evL e db l a).1 (evL e db l b).1
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = leb (evL e db l a).1 (evL e db l b).1
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) = cond (isB a && isB b) (bval e db l a && bval e db l b) (not (eqb (bit_and (evL e db l a).1 (evL e db l b).1) 0))
@@ -71,6 +71,9 @@ unfolding isLit0
 lit0 (svm.sBPF.Prog.lit n) h = ap svm.sBPF.Prog.lit ((native.Bool.eqb-eq-true_iff n 0).0 h)
 lit0 b h = svm.sBPF.CorrectI.ff h
 
+pub lt0 : (x : ℕ) → ltb 0 x ≡ not (eqb x 0)
+lt0 x = svm.sBPF.StepB.bcase (eqb x 0) (λ h. rw ((native.Bool.eqb-eq-true_iff x 0).0 h) refl) (λ h. rw h ((native.Bool.ltb-eq-true_iff 0 x).1 (grind_qf h)))
+
 -- the condition is the value ≠ 0; a 0 / 1 value is b2n of its condition
 abbrev pub BV : Env → Db → Loc → Val → Type 0
 BV e db l v = (bval e db l v ≡ not (eqb (evL e db l v).1 0)) × (isB v ≡ true → (evL e db l v).1 ≡ b2n (bval e db l v))
@@ -86,9 +89,11 @@ bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = bv-of e db l (svm.sBPF.Pro
        ∙ ap (λ w. eqb (evL e db l a).1 (evL e db l w).1) (sym (lit0 b (svm.sBPF.CorrectS.and-r2 h)))))
     (λ h. rw h refl))
 bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) (not (eqb (evL e db l a).1 (evL e db l b).1)) refl
-  (svm.sBPF.StepB.bcase (isB a && isLit0 b)
-    (λ h. rw h (sym (nb (bval e db l a)) ∙ ap (λ z. not (eqb z 0)) (sym ((bv e db l a).1 (svm.sBPF.Correct.and-l h)))
-       ∙ ap (λ w. not (eqb (evL e db l a).1 (evL e db l w).1)) (sym (lit0 b (svm.sBPF.CorrectS.and-r2 h)))))
+  (svm.sBPF.StepB.bcase (isLit0 b)
+    (λ h. let e0 = ap (λ w. not (eqb (evL e db l a).1 (evL e db l w).1)) (sym (lit0 b h)) in
+      rw h (svm.sBPF.StepB.bcase (isB a)
+        (λ g. rw g (sym (nb (bval e db l a)) ∙ ap (λ z. not (eqb z 0)) (sym ((bv e db l a).1 g)) ∙ e0))
+        (λ g. rw g (lt0 (evL e db l a).1 ∙ e0))))
     (λ h. rw h refl))
 bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) (ltb (evL e db l a).1 (evL e db l b).1) refl refl
 bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) (leb (evL e db l a).1 (evL e db l b).1) refl refl
@@ -687,3 +692,21 @@ pub resL-cond : {A : Type 0} (c : Bool) (x d : A) (ec : ℕ) → allOk (svm.sBPF
 unfolding svm.sBPF.ProgSpec.resL allOk
 resL-cond true x d ec h = (refl, refl)
 resL-cond false x d ec h = svm.sBPF.CorrectI.ff h
+
+-- ---- the alias check of account k against accounts j, j+1, … (Examples.orK) reads as isDup
+pub orK-B : (k j m : ℕ) → isB (svm.sBPF.Examples.orK k j m) ≡ true
+unfolding isB svm.sBPF.Examples.orK
+orK-B k j zero = refl
+orK-B k j (suc n) = rw (orK-B k (suc j) n) refl
+
+pub orK-any : (e : Env) (db : Db) (l : Loc) (k j m : ℕ)
+  → bval e db l (svm.sBPF.Examples.orK k j m) ≡ svm.sBPF.ProgSpec.anyB (suc m) (λ i. eqb (key e.ix k) (key e.ix (j + i)))
+unfolding bval isB svm.sBPF.Examples.orK svm.sBPF.ProgSpec.anyB kL
+orK-any e db l k j zero = let q : j + 0 ≡ j = omega in rw q (grind_qf)
+orK-any e db l k j (suc n) = rw (orK-B k (suc j) n) (let q : j + 0 ≡ j = omega in rw q (ap (λ z. eqb (key e.ix k) (key e.ix j) || z)
+  (orK-any e db l k (suc j) n ∙ ap (λ f. svm.sBPF.ProgSpec.anyB (suc n) f) (std.Path.fun_ext (λ i. let q : suc j + i ≡ j + suc i = omega in ap (λ t. eqb (key e.ix k) (key e.ix t)) q)))))
+
+pub dup-orK : (e : Env) (db : Db) (l : Loc) (m : ℕ) → suc m ≤ nAccs e.ix → svm.Account.isDup e.ix (suc m) ≡ bval e db l (svm.sBPF.Examples.orK (suc m) 0 m)
+dup-orK e db l m h = svm.sBPF.ProgSpec.isDup-k e.ix (suc m) h ∙ sym (orK-any e db l (suc m) 0 m
+  ∙ ap (λ f. svm.sBPF.ProgSpec.anyB (suc m) f) (std.Path.fun_ext (λ i. let q : 0 + i ≡ i = omega in ap (λ t. eqb (key e.ix (suc m)) (key e.ix t)) q)))
+
