@@ -311,10 +311,11 @@ unfoldable pub keyIn : ℕ → ℕ → Val
 keyIn i zero = lit 0
 keyIn i (suc j) = vor (keyIn i j) (keq (kKey i) (kKey j))
 
--- slot i is a duplicate (Agave serializes slot i as a duplicate exactly when its key is that of an
--- earlier slot), else fail aliasedAccounts: lean-svm `svm_accounts` (dupErr := PErr.aliasedAccounts)
+-- slot i is not a duplicate (Agave serializes slot i as a duplicate exactly when its key is that of an
+-- earlier slot), else fail aliasedAccounts: lean-svm `svm_accounts` (dupErr := PErr.aliasedAccounts).
+-- It is antt-opt's `Opt.Share.aliasReq i` (the same check, so the shared alias blocks apply).
 abbrev pub nonDupP : ℕ → Prog
-nonDupP i = req (vnot (keyIn i i)) aliasedAccounts
+nonDupP i = svm.sBPF.Opt.Share.aliasReq i
 
 -- slots 1 .. n-1 are not duplicates (slot 0 never is)
 unfoldable pub nonDups : ℕ → ℕ → List Prog

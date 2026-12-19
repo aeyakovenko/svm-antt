@@ -20,3 +20,7 @@ coreWf = svm.sBPF.CorrectP.wfP core
 pub wfs : List std.Bool.Bool
 unfolding svm.sBPF.CorrectP.wfP svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.CorrectP.assigns svm.sBPF.CorrectP.lgOk svm.sBPF.Correct.isW cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Core.Oracle.updateOracle depositPool depositCollateral initPortfolio startWindDown resolveMarket claimResolved closeAccount setPortfolioMatcher svm.sBPF.Examples.seqs svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Core.Common.keyIn svm.sBPF.Core.Common.nonDups
 wfs = [ svm.sBPF.CorrectP.wfP svm.sBPF.Core.Oracle.updateOracle, svm.sBPF.CorrectP.wfP depositCollateral, svm.sBPF.CorrectP.wfP initPortfolio, svm.sBPF.CorrectP.wfP startWindDown, svm.sBPF.CorrectP.wfP resolveMarket, svm.sBPF.CorrectP.wfP claimResolved, svm.sBPF.CorrectP.wfP closeAccount, svm.sBPF.CorrectP.wfP setPortfolioMatcher ]
+
+-- with sharing (antt-opt's `Opt.Share`): the alias checks of slots 1 .. 8 and mulDivF's body
+pub coreShareElf : List ℕ
+coreShareElf = svm.sBPF.Elf.elf (svm.sBPF.Opt.Share.compileShare (std.List.◌++◌ (svm.sBPF.Opt.Share.aliasReqs 1 8) (svm.sBPF.Opt.Share.mdTpl svm.sBPF.Core.Common.E_OVERFLOW ∷ [])) core)
