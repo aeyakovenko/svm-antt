@@ -815,3 +815,13 @@ effB-app F e bnil h2 s = refl
 effB-app F e (bcons st h) h2 s =
   let X = semS F e st s in
   ap (λ l. effS F e st s ++ l) (effB-app X.2 e h h2 X.1) ∙ sym (app-assocA (effS F e st s) (effB X.2 e h X.1) _)
+
+-- reading back the last write of a field: a write of v, then effects that miss it
+pub fld-last : (es : List svm.Contract.Eff) (w k o v : ℕ) (d : Db) → 0 < w → svm.Contract.missesAll es k o w ≡ true
+  → o + w ≤ native.List.length (d k).bytes → v < 256 ^ w → svm.Account.fld w (svm.Contract.apply (svm.Contract.wfield w k o v ∷ es) d) k o ≡ v
+unfolding svm.Contract.apply1 svm.Contract.apply
+fld-last es w k o v d wp m l b =
+  svm.Contract.fld-apply-miss es (svm.Contract.apply1 (svm.Contract.wfield w k o v) d) k o w m
+    ∙ (svm.Account.fld-put w w d k o v k o
+      ∙ rw (svm.Account.eqb-refl k, svm.Account.eqb-refl o, svm.Account.eqb-refl w, (leb-eq-true_iff _ _).1 l, (ltb-eq-true_iff v _).1 b,
+            (native.Bool.leb-eq-false_iff (o + w) o).1 (omega wp)) refl)
