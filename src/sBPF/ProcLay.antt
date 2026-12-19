@@ -139,3 +139,32 @@ pub addr-end : (N : ℕ) (T : ℕ → Prog) (p : Prog) → AT N T p N ≡ length
 addr-end N T p = sym (len-bodies T (AT N T p) (baseT N T p) N) ∙ ap (λ z. z + length (bodies T (AT N T p) N)) (sym (len-pre N T p))
   ∙ sym (native.List.length-append (preT N T p) (bodies T (AT N T p) N))
   ∙ ap length (std.List.append_assoc prologue (cpT N (AT N T p) p ++ TR0) (bodies T (AT N T p) N) ∙ ap (λ z. prologue ++ z) (std.List.append_assoc (cpT N (AT N T p) p) TR0 (bodies T (AT N T p) N)))
+
+-- ---- body j's reference code against the code
+pub cref-low : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j q : ℕ) → j < N → q < AT N T p j → fetch (crefB N T p j) q ≡ fetch (compileT N T p) q
+cref-low N T p j q l h = let Lt = lay-at N T p j l in
+  svm.sBPF.ProcRun.fetch-app-lt (take (AT N T p j) (compileT N T p)) _ q (rw Lt.1 h) ∙ fetch-take (compileT N T p) (AT N T p j) q h
+
+pub cref-len : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N → length (crefB N T p j) ≡ length (compileT N T p)
+cref-len N T p j l = let Lt = lay-at N T p j l in let c = cB N T p j in
+  native.List.length-append (take (AT N T p j) (compileT N T p)) _ ∙ ap (λ z. length (take (AT N T p j) (compileT N T p)) + z)
+    (native.List.length-append c _ ∙ ap (λ z. z + length (svm.sBPF.Isa.ja 65535 ∷ (exit ∷ drop (suc (suc (AT N T p j + length c))) (compileT N T p)))) (sym (native.List.length-map c svm.sBPF.Proc.rn))
+      ∙ sym (native.List.length-append (std.List.map svm.sBPF.Proc.rn c) _) ∙ ap (λ z. length (std.List.map svm.sBPF.Proc.rn c ++ z)) (sym Lt.2))
+  ∙ sym (native.List.length-append (take (AT N T p j) (compileT N T p)) _) ∙ ap length (sym Lt.0)
+
+pub cref-at : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j i : ℕ) → j < N → fetch (crefB N T p j) (AT N T p j + i)
+  ≡ fetch (cB N T p j ++ (svm.sBPF.Isa.ja 65535 ∷ (exit ∷ drop (suc (suc (AT N T p j + length (cB N T p j)))) (compileT N T p)))) i
+cref-at N T p j i l = let Lt = lay-at N T p j l in
+  ap (fetch (crefB N T p j)) (ap (λ z. z + i) (sym Lt.1)) ∙ svm.sBPF.ProcRun.fetch-app-ge (take (AT N T p j) (compileT N T p)) _ (length (take (AT N T p j) (compileT N T p)) + i) omega
+    ∙ ap (fetch _) (let e : length (take (AT N T p j) (compileT N T p)) + i - length (take (AT N T p j) (compileT N T p)) ≡ i = omega in e)
+
+-- the trailer in the code
+pub trail0 : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N → fetch (compileT N T p) (AT N T p j + length (cB N T p j)) ≡ some (alu64 amov 0 (imm 0))
+unfolding fetch
+trail0 N T p j l = ap (fetch (compileT N T p)) (let e : AT N T p j + length (cB N T p j) ≡ AT N T p j + length (cB N T p j) + 0 = omega in e)
+  ∙ fetch-drop (compileT N T p) (AT N T p j + length (cB N T p j)) 0 ∙ ap (λ z. fetch z 0) (lay-at N T p j l).2
+
+pub trail1 : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N → fetch (compileT N T p) (suc (AT N T p j + length (cB N T p j))) ≡ some exit
+unfolding fetch
+trail1 N T p j l = ap (fetch (compileT N T p)) (let e : suc (AT N T p j + length (cB N T p j)) ≡ AT N T p j + length (cB N T p j) + 1 = omega in e)
+  ∙ fetch-drop (compileT N T p) (AT N T p j + length (cB N T p j)) 1 ∙ ap (λ z. fetch z 1) (lay-at N T p j l).2
