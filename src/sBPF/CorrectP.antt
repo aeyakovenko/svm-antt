@@ -1024,8 +1024,7 @@ OutB C s e b Q R = (t : St) × RB C s t b × (((t.pc ≡ e) × Q t) ⊎ R t)
 pub specB-rep : (X : Ctx) (C : Cfg) (o : ℕ) (c : List Insn) (db : Db) (L : Loc) (Q R : St → Type 0) → In C o c → svm.sBPF.StepB.fwdC c ≡ true
   → ((t : St) → Q t → t.stat ≡ running) → ((t : St) → R t → t.stat ≡ halted)
   → Spec (record C { code = take (o + length c) C.code }) o c (Rep X db L) Q R → SpecB C o c (length c) (Rep X db L) Q R
-unfolding svm.sBPF.StepB.isRunS
-specB-rep X C o c db L Q R h hc hq hr sp = svm.sBPF.StepB.specB-fwd C o c (Rep X db L) Q R h hc (λ s z. (z.0, z.1)) (λ t q. rw (hq t q) refl) hr sp
+specB-rep X C o c db L Q R h hc hq hr sp = svm.sBPF.StepB.specB-run C o c (Rep X db L) Q R h hc (λ s z. (z.0, z.1)) hq hr sp
 
 abbrev pub lpT3 : ℕ → List Insn
 lpT3 k = [ ldx 8 1 10 (61440 + 8 * k), alu64 aadd 1 (imm 1), stx 8 10 1 (61440 + 8 * k) ]

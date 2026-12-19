@@ -247,6 +247,18 @@ mod _ {H : Type 0} where
     let r = out-fin C1 C2 I RR o c Q R z.1.0 (dn s) s.hs z.0 z.1.1 z.2 (run-u C1 C2 I RR ec er n1 n2 iq hq z.1.0 (dn s) s.hs p.1 nf) in
     (r.0, (z.1.0, r.1), r.2)
 
+  -- the same, step bound kept (the H-machine runs as many steps)
+  pub spec-uB : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (RR : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → svm.sBPF.Hoare.NT C1 → svm.sBPF.Hoare.NT C2 → IQ C1 C2 I → HQ C1 C2 I RR
+    → (o : ℕ) (c : List Insn) (b : ℕ) (P Q R : St → Type 0)
+    → ((t : St) → Q t → t.stat ≡ faulted → ⊥) → ((t : St) → R t → t.stat ≡ faulted → ⊥)
+    → svm.sBPF.StepB.SpecB C1 o c b P Q R
+    → svm.sBPF.StepB.SpecB C2 o c b (λ s. P (dn s) × I s.hs) (λ t. Q (dn t) × I t.hs) (λ t. (R (dn t) × I t.hs) ⊎ ((t.stat ≡ faulted) × RR))
+  spec-uB C1 C2 I RR ec er n1 n2 iq hq o c b P Q R nq nr sp s pc p =
+    let z = sp (dn s) pc p.0 in
+    let nf : (run C1 z.1 (dn s)).stat ≡ faulted → ⊥ = λ f. out-nf C1 o c Q R z.0 nq nr z.4 (ap (λ x. x.stat) (sym z.3) ∙ f) in
+    let r = out-fin C1 C2 I RR o c Q R z.1 (dn s) s.hs z.0 z.3 z.4 (run-u C1 C2 I RR ec er n1 n2 iq hq z.1 (dn s) s.hs p.1 nf) in
+    (r.0, z.1, z.2, r.1, r.2)
+
 -- a halted or faulted machine stands still
 mod _ {H : Type 0} where
   pub step-stop : (C : CfgH H) (s : StH H) → isRunning s.stat ≡ false → step C s ≡ s
