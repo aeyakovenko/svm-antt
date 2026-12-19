@@ -260,6 +260,43 @@ acc-of X S tx stack pid ms ds db L kn pv pk ps tr cb cu kc =
         rw (kn, pv, pk) refl, charge-ok c2 a3 (omega (cb, kc)), tr.0, tr.1, 0,
         rw (svm.Account.eqb-refl (svm.Runtime.Ixn.lsum db [] ks)) ps), omega (cb, kc))
 
+pub datB-len : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (ds : List svm.sBPF.Prog.DField) → length (svm.sBPF.CpiEnc.datB X db L ds) ≡ svm.sBPF.Compile.dataLen ds
+unfolding svm.sBPF.CpiEnc.datB svm.sBPF.Compile.dataLen
+datB-len X db L [] = refl
+datB-len X db L (svm.sBPF.Prog.dv w v ∷ ds) = rw (native.List.length-append (svm.Bytes.le w (svm.sBPF.CpiEnc.svv L v)) _, svm.Bytes.length-le w _, datB-len X db L ds) refl
+datB-len X db L (svm.sBPF.Prog.dk r ∷ ds) = rw (native.List.length-append (svm.Bytes.le 32 _) _, svm.Bytes.length-le 32 _, datB-len X db L ds) refl
+
+-- the stages read the accounts' lengths and executable flags only: the same at a state Same as the start
+pub accCost-same : (db0 db : Db) (ks : List ℕ) → svm.sBPF.Sim.Same db0 db
+  → svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) ks ≡ svm.Runtime.CpiStep.accCost db0 (λ k. length (db0 k).bytes) ks
+unfolding svm.Runtime.CpiStep.accCost
+accCost-same db0 db [] sm = refl
+accCost-same db0 db (k ∷ ks) sm = rw ((sm k).0, (sm k).2, accCost-same db0 db ks sm) refl
+
+pub translate-same : (db0 db : Db) (n0 : ℕ → ℕ) (infos ks : List ℕ) → svm.sBPF.Sim.Same db0 db
+  → svm.Runtime.CpiStep.translate db n0 infos (λ k. length (db k).bytes) (λ k. false) ks ≡ svm.Runtime.CpiStep.translate db0 n0 infos (λ k. length (db0 k).bytes) (λ k. false) ks
+unfolding svm.Runtime.CpiStep.translate
+translate-same db0 db n0 infos [] sm = refl
+translate-same db0 db n0 infos (k ∷ ks) sm = rw ((sm k).0, (sm k).2, translate-same db0 db n0 infos ks sm) refl
+
+-- the stages from facts at the start (instruction, transaction, stack, lengths), at any state Same as it
+pub acc-db0 : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField)
+  → svm.Runtime.Invoke.known tx (svm.sBPF.CpiDec.expMetas X.ix ms) ≡ ok 0
+  → svm.Runtime.Invoke.privAll X.ix [] (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiDec.expMetas X.ix ms) ≡ ok 0
+  → svm.Account.mem (key X.ix pid) X.ix.accs ≡ true
+  → svm.Runtime.Invoke.push stack (key X.ix pid) true ≡ ok 0
+  → (y : ℕ) × (svm.Runtime.CpiStep.translate X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) (λ k. length (X.db0 k).bytes) (λ k. false)
+       (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms))) ≡ ok y)
+  → svm.Runtime.Budget.INVOKE_UNITS + (svm.sBPF.Compile.dataLen ds / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix ms) / 250)
+      + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) / 250
+         + svm.Runtime.CpiStep.accCost X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
+  → (db : Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.Sim.Same X.db0 db → AccS X S tx stack pid ms ds db L
+acc-db0 X S tx stack pid ms ds kn pv pk ps tr cb db L sm =
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) in
+  acc-of X S tx stack pid ms ds db L kn pv pk ps
+    (tr.0, translate-same X.db0 db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) ks sm ∙ tr.1)
+    (rw (datB-len X db L ds, accCost-same X.db0 db ks sm) cb)
+
 pub sys-okS : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (q : ℕ) (db : Db) (L : svm.sBPF.Prog.Loc) (A : Db) (st0 : List ℕ)
   → svm.sBPF.Correct.WfX X → svm.sBPF.RtLift.NX X.db0 X.ix.prog → svm.sBPF.CpiEnc.WfInv pid ms ds []
