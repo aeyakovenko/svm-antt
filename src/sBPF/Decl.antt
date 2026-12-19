@@ -132,6 +132,25 @@ mdLoc L x v L' m = cond (ltb m 20) (cond (eqb m x) v (L m)) (L' m)
 unfoldable pub zpre : ℕ → List ℕ → List ℕ
 zpre m bs = native.List.replicate m 0 ++ native.List.drop m bs
 
+-- the locals a statement / block may assign (a mulDiv: its destination and the kernel's scratch, 20 and up)
+unfoldable mutual
+  pub asgS : S → ℕ → Bool
+  asgS (def x v) j = eqb x j
+  asgS (get x f) j = eqb x j
+  asgS (mulDiv x a b d k) j = ltb 19 j || eqb x j
+  asgS (zero i n t) j = eqb t j
+  asgS (prog p) j = svm.sBPF.CorrectP.assigns p j
+  asgS (when v p q) j = asgB p j || asgB q j
+  asgS st j = false
+
+  pub asgB : B → ℕ → Bool
+  asgB bnil j = false
+  asgB (bcons st h) j = asgS st j || asgB h j
+
+-- a fork's state: the accounts joined (the start's if neither arm writes), each local joined only if an arm assigns it
+unfoldable pub jn : PS → Bool → Bool → PS → PS → (ℕ → Bool) → (ℕ → Bool) → PS
+jn s b nwr X Y ap aq = (cond nwr s.0 (cond b X.0 Y.0), λ j. cond (ap j || aq j) (cond b (X.1 j) (Y.1 j)) (s.1 j))
+
 -- the kernel's scratch locals after it (never read by a declaration; NOT unfoldable, so no reader computes the kernel)
 pub scr : Env → ℕ → ℕ → ℕ → ℕ → ℕ → PS → Loc
 scr e x a b d k s = outL (exec e (svm.sBPF.MulDiv.mulDivP (svm.sBPF.Prog.loc a) (svm.sBPF.Prog.loc b) (svm.sBPF.Prog.loc d) x k) s) s.1
@@ -142,9 +161,7 @@ unfoldable mutual
     (s.0, mdLoc s.1 x (s.1 a * s.1 b / s.1 d) (scr e x a b d k s)), F)
   semS F e (when v p q) s =
     ((evN F e s.0 s.1 v).0 ++ cond (bval e s.0 s.1 v) (semB (learnC (evN F e s.0 s.1 v).1 v) e p s).0 (semB (evN F e s.0 s.1 v).1 e q s).0,
-     cond (noWrite (elab p) && noWrite (elab q))
-       (s.0, λ j. cond (bval e s.0 s.1 v) ((semB (learnC (evN F e s.0 s.1 v).1 v) e p s).1.1 j) ((semB (evN F e s.0 s.1 v).1 e q s).1.1 j))
-       (cond (bval e s.0 s.1 v) (semB (learnC (evN F e s.0 s.1 v).1 v) e p s).1 (semB (evN F e s.0 s.1 v).1 e q s).1),
+     jn s (bval e s.0 s.1 v) (noWrite (elab p) && noWrite (elab q)) (semB (learnC (evN F e s.0 s.1 v).1 v) e p s).1 (semB (evN F e s.0 s.1 v).1 e q s).1 (asgB p) (asgB q),
      cond (svm.sBPF.ProgSpec.noCpi (elab p) && svm.sBPF.ProgSpec.noCpi (elab q)) (evN F e s.0 s.1 v).1 (reset (evN F e s.0 s.1 v).1))
   semS F e (zero i n t) s = ((exN F K0 e (elabS (zero i n t)) s).0,
     (svm.Account.setData s.0 (svm.Account.key e.ix i) (zpre (8 * n) (s.0 (svm.Account.key e.ix i)).bytes), setL s.1 t n), (exN F K0 e (elabS (zero i n t)) s).2)
@@ -536,6 +553,36 @@ zpre-full m bs h = rw (h, (native.List.length-eq-zero_iff (native.List.drop m bs
     app-nil [] = refl
     app-nil (x ∷ xs) = ap (λ z. x ∷ z) (app-nil xs)
 
+-- what an arm may assign covers what its program assigns
+mutual
+  unfolding asgS asgB elabS elab svm.sBPF.CorrectP.assigns
+  pub asgS-ok : (st : S) (j : ℕ) → asgS st j ≡ false → svm.sBPF.CorrectP.assigns (elabS st) j ≡ false
+  asgS-ok (chk c k) j h = refl
+  asgS-ok (def x v) j h = h
+  asgS-ok (get x f) j h = h
+  asgS-ok (put f v) j h = refl
+  asgS-ok (mulDiv x a b d k) j h = unfold svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs in grind_qf h
+  asgS-ok (zero i n t) j h = rw h refl
+  asgS-ok (prog p) j h = h
+  asgS-ok (when v p q) j h = rw (asgB-ok p j (svm.sBPF.CorrectP.or-f-l h), asgB-ok q j (svm.sBPF.CorrectP.or-f-r h)) refl
+
+  pub asgB-ok : (h : B) (j : ℕ) → asgB h j ≡ false → svm.sBPF.CorrectP.assigns (elab h) j ≡ false
+  asgB-ok bnil j h = refl
+  asgB-ok (bcons st hh) j h = rw (asgS-ok st j (svm.sBPF.CorrectP.or-f-l h), asgB-ok hh j (svm.sBPF.CorrectP.or-f-r h)) refl
+
+-- the refined join is exN's join once the taken arm leaves its unassigned locals alone
+pub joinEq : (s X Y : PS) (b nwr : Bool) (fa fb : ℕ → Bool)
+  → (b ≡ true → (j : ℕ) → fa j ≡ false → X.1 j ≡ s.1 j) → (b ≡ false → (j : ℕ) → fb j ≡ false → Y.1 j ≡ s.1 j)
+  → jn s b nwr X Y fa fb ≡ cond nwr (s.0, λ j. cond b (X.1 j) (Y.1 j)) (cond b X Y)
+unfolding jn
+joinEq s X Y b nwr fa fb hX hY = svm.sBPF.StepB.bcase b
+  (λ t. let L : (λ j. cond (fa j || fb j) (X.1 j) (s.1 j)) ≡ X.1 = std.Path.fun_ext (λ j. svm.sBPF.StepB.bcase (fa j || fb j)
+        (λ a. rw a refl) (λ a. rw a (sym (hX t j (svm.sBPF.CorrectP.or-f-l a))))) in
+    rw t (svm.sBPF.StepB.bcase nwr (λ u. rw u (ap (λ l. (s.0, l)) L)) (λ u. rw u (ap (λ l. (X.0, l)) L))))
+  (λ t. let L : (λ j. cond (fa j || fb j) (Y.1 j) (s.1 j)) ≡ Y.1 = std.Path.fun_ext (λ j. svm.sBPF.StepB.bcase (fa j || fb j)
+        (λ a. rw a refl) (λ a. rw a (sym (hY t j (svm.sBPF.CorrectP.or-f-r {a = fa j} a))))) in
+    rw t (svm.sBPF.StepB.bcase nwr (λ u. rw u (ap (λ l. (s.0, l)) L)) (λ u. rw u (ap (λ l. (Y.0, l)) L))))
+
 -- ==== THE THEOREM (proved once): a declared block runs as its declared meaning, and once its tests pass the facts and the
 -- bounded locals hold after it
 mutual
@@ -553,15 +600,30 @@ mutual
     let x = evN F e s.0 s.1 v in let bv = bval e s.0 s.1 v in
     let wp : wB bn p ≡ true = svm.sBPF.Correct.and-l w in let wq : wB bn q ≡ true = svm.sBPF.Correct.and-r {a = wB bn p} w in
     let X = semB (learnC x.1 v) e p s in let Y = semB x.1 e q s in
+    let nw = noWrite (elab p) && noWrite (elab q) in
+    let L = x.0 ++ cond bv X.0 Y.0 in
+    let OST : PS = cond nw (s.0, λ j. cond bv (X.1.1 j) (Y.1.1 j)) (cond bv X.1 Y.1) in
     let hx : allOk x.0 ≡ true → Holds x.1 e s.0 = λ pa. svm.sBPF.ProgSpecN.eqt-ok F _ e s.0 _ _ (svm.sBPF.ProgSpecN.evN-eqt F e s.0 s.1 v) h pa in
-    ( forkN-ok F e v (elab p) (elab q) s X Y h (λ h2. (dB-ok (learnC x.1 v) bn e p s wp BL h2).0) (λ h2. (dB-ok x.1 bn e q s wq BL h2).0)
-    , λ pa i il bi.
+    let OS : SpecN e (elabS (when v p q)) s (L, OST, cond (svm.sBPF.ProgSpec.noCpi (elab p) && svm.sBPF.ProgSpec.noCpi (elab q)) x.1 (reset x.1))
+      = forkN-ok F e v (elab p) (elab q) s X Y h (λ h2. (dB-ok (learnC x.1 v) bn e p s wp BL h2).0) (λ h2. (dB-ok x.1 bn e q s wq BL h2).0) in
+    let OB : allOk L ≡ true → BndL (bS bn (when v p q)) OST.1 = λ pa i il bi.
         let px = svm.sBPF.ProgSpecN.allOk-l x.0 _ pa in let pr : allOk (cond bv X.0 Y.0) ≡ true = svm.sBPF.ProgSpecN.allOk-r x.0 _ pa in
         svm.sBPF.StepB.bcase bv
           (λ t. let BX = (dB-ok (learnC x.1 v) bn e p s wp BL (svm.sBPF.ProgSpecN.learn-ok _ e s.0 s.1 v (hx px) t)).1 (rw t at pr) i il (svm.sBPF.Correct.and-l bi) in
-            rw t (svm.sBPF.StepB.bcase (noWrite (elab p) && noWrite (elab q)) (λ u. rw u BX) (λ u. rw u BX)))
+            rw t (svm.sBPF.StepB.bcase nw (λ u. rw u BX) (λ u. rw u BX)))
           (λ t. let BY = (dB-ok x.1 bn e q s wq BL (hx px)).1 (rw t at pr) i il (svm.sBPF.Correct.and-r {a = bB bn p i} bi) in
-            rw t (svm.sBPF.StepB.bcase (noWrite (elab p) && noWrite (elab q)) (λ u. rw u BY) (λ u. rw u BY))) )
+            rw t (svm.sBPF.StepB.bcase nw (λ u. rw u BY) (λ u. rw u BY))) in
+    let EQ : allOk L ≡ true → jn s bv nw X.1 Y.1 (asgB p) (asgB q) ≡ OST = λ pa.
+        let px = svm.sBPF.ProgSpecN.allOk-l x.0 _ pa in let pr : allOk (cond bv X.0 Y.0) ≡ true = svm.sBPF.ProgSpecN.allOk-r x.0 _ pa in
+        joinEq s X.1 Y.1 bv nw (asgB p) (asgB q)
+          (λ t j a. let hl = svm.sBPF.ProgSpecN.learn-ok _ e s.0 s.1 v (hx px) t in
+            svm.sBPF.CorrectP.exec-keeps e (elab p) j (asgB-ok p j a) s X.1
+              (svm.sBPF.ProgSpecN.spec-run e (elab p) s X (dB-ok (learnC x.1 v) bn e p s wp BL hl).0.0 (rw t at pr)))
+          (λ t j a. svm.sBPF.CorrectP.exec-keeps e (elab q) j (asgB-ok q j a) s Y.1
+              (svm.sBPF.ProgSpecN.spec-run e (elab q) s Y (dB-ok x.1 bn e q s wq BL (hx px)).0.0 (rw t at pr))) in
+    ( ( OS.0 ∙ svm.sBPF.ProgSpec.gthen-under L _ _ (λ pa. ap ok (sym (EQ pa)))
+      , λ pa. std.Path.subst (λ (z : PS). Holds (cond (svm.sBPF.ProgSpec.noCpi (elab p) && svm.sBPF.ProgSpec.noCpi (elab q)) x.1 (reset x.1)) e z.0) (sym (EQ pa)) (OS.1 pa) )
+    , λ pa i il bi. std.Path.subst (λ (z : PS). z.1 i < U) (sym (EQ pa)) (OB pa i il bi) )
 
   pub dB-ok : (F : Fs) (bn : ℕ → Bool) (e : Env) (h : B) (s : PS) → wB bn h ≡ true → BndL bn s.1 → Holds F e s.0
     → SpecD e (elab h) s (bB bn h) (semB F e h s)
@@ -731,7 +793,7 @@ leafE e p s X S nc pa =
 
 -- THE EFFECT THEOREM: once a CPI-free block's declared tests pass, its declared accounts are its declared effects applied
 mutual
-  unfolding effS effB semS semB elabS elab wS wB bS bB svm.sBPF.ProgSpec.noCpi
+  unfolding effS effB semS semB elabS elab wS wB bS bB svm.sBPF.ProgSpec.noCpi jn
   pub eS-ok : (F : Fs) (bn : ℕ → Bool) (e : Env) (st : S) (s : PS) → wS bn st ≡ true → BndL bn s.1 → Holds F e s.0
     → svm.sBPF.ProgSpec.noCpi (elabS st) ≡ true → allOk (semS F e st s).0 ≡ true → (semS F e st s).1.0 ≡ svm.Contract.apply (effS F e st s) s.0
   eS-ok F bn e (chk c k) s w BL h nc pa = leafE e (elabS (chk c k)) s (semS F e (chk c k) s) (dS-ok F bn e (chk c k) s w BL h).0 nc pa
@@ -825,3 +887,7 @@ fld-last es w k o v d wp m l b =
     ∙ (svm.Account.fld-put w w d k o v k o
       ∙ rw (svm.Account.eqb-refl k, svm.Account.eqb-refl o, svm.Account.eqb-refl w, (leb-eq-true_iff _ _).1 l, (ltb-eq-true_iff v _).1 b,
             (native.Bool.leb-eq-false_iff (o + w) o).1 (omega wp)) refl)
+
+-- what a reader of a concrete declaration unfolds (with svm.sBPF.ProgSpecN.SPECN)
+pub unfolding DECL = (blk, bapp, semS, semB, effS, effB, elabS, elab, cv, dups, jn, asgS, asgB, svm.sBPF.CorrectP.assigns, svm.sBPF.MulDiv.mulDivP,
+  svm.sBPF.Examples.seqs, svm.sBPF.Examples.orK, svm.Account.allOk)
