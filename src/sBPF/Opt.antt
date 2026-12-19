@@ -3,5 +3,6 @@ pub mod Unroll
 pub mod Facts
 pub mod Expr
 pub mod Fast
+pub mod MulDivF
 pub mod Pipeline
 pub mod Pilot

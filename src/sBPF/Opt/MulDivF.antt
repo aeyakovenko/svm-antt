@@ -1,0 +1,92 @@
+-- O3: a faster mulDiv with `MulDiv.mulDivP`'s contract (`MDRes`): local dst := floor(x * y / z),
+-- failing with ec exactly when z = 0 or the quotient does not fit 64 bits, keeping every other
+-- local below 20. When the product fits 64 bits (y = 0, or x ≤ (2^64 - 1) / y) it is one multiply
+-- and one divide; otherwise it is mulDivP itself (the 128-bit long division), whose proof it uses.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff, leb-eq-true_iff, leb-eq-false_iff
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Prog use Prog, Val, Env, Loc, PS, setL, b2n, binop, ev, exec, lit, loc, bin, omul, odiv, ceq, cne, cle, skip, seq, set, ite, fail
+from svm.sBPF.Examples use req
+from svm.sBPF.MulDiv use mulDivP, mulDivP-ok, MDRes, U, ex-seq, ex-seq-e, ex-set, ex-ite, ex-req-t, ex-req-f, setL-same, fr, cond-t, cond-f
+
+abbrev pub MAX64 : ℕ
+MAX64 = 18446744073709551615
+
+unfoldable pub mulDivF : ℕ → ℕ → ℕ → ℕ → ℕ → Prog
+mulDivF ia ib id dst ec = seq (req (bin cne (loc id) (lit 0)) ec)
+  (ite (bin ceq (loc ib) (lit 0)) (set dst (lit 0))
+    (ite (bin cle (loc ia) (bin odiv (lit MAX64) (loc ib)))
+       (set dst (bin odiv (bin omul (loc ia) (loc ib)) (loc id)))
+       (mulDivP (loc ia) (loc ib) (loc id) dst ec)))
+
+abbrev pub MDResF : Env → Db → Loc → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+MDResF e db L ia ib id dst ec = (L' : Loc)
+  × (exec e (mulDivF ia ib id dst ec) (db, L) ≡ cond (ltb 0 (L id) && ltb (L ia * L ib / L id) U) (ok (db, L')) (err ec))
+  × (L' dst ≡ L ia * L ib / L id) × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ L m)
+
+-- the product fits 64 bits
+pub fits64 : (x y : ℕ) → 0 < y → x ≤ MAX64 / y → x * y < U
+fits64 x y hy h = let a = native.Nat.mul-le-mul_right y h in let b = native.Nat.div-mul-le_self MAX64 y in omega (a, b)
+
+pub frame : (L : Loc) (dst v : ℕ) → (m : ℕ) → m < 20 → (m ≡ dst → ⊥) → setL L dst v m ≡ L m
+frame L dst v m h ne = fr L dst v m ((eqb-eq-false_iff m dst).1 ne)
+
+pub mulDivF-ok : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → ia < 20 → ib < 20 → id < 20 → dst < 20
+  → L ia < U → L ib < U → L id < U → MDResF e db L ia ib id dst ec
+unfolding mulDivF ev binop b2n svm.sBPF.Isa.wmul
+mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
+  where
+    x : ℕ
+    x = L ia
+    rest : Prog
+    rest = ite (bin ceq (loc ib) (lit 0)) (set dst (lit 0))
+      (ite (bin cle (loc ia) (bin odiv (lit MAX64) (loc ib)))
+         (set dst (bin odiv (bin omul (loc ia) (loc ib)) (loc id)))
+         (mulDivP (loc ia) (loc ib) (loc id) dst ec))
+    go : (b : Bool) → eqb (L id) 0 ≡ b → MDResF e db L ia ib id dst ec
+    go true ez =
+      let z0 : L id ≡ 0 = (eqb-eq-true_iff _ 0).0 ez in
+      let Ld = setL L dst (L ia * L ib / L id) in
+      let er = ex-req-f e (bin cne (loc id) (lit 0)) ec db L (not (eqb (L id) 0)) refl (ap not ez) in
+      (Ld, ex-seq-e e _ rest (db, L) ec er ∙ sym (cond-f _ (ok (db, Ld)) (err ec) (rw z0 refl)),
+       setL-same L dst _, frame L dst _)
+    go false ez =
+      let zp : 0 < L id = omega ((eqb-eq-false_iff _ 0).0 ez) in
+      let ok1 = ex-req-t e (bin cne (loc id) (lit 0)) ec db L (not (eqb (L id) 0)) refl (ap not ez) in
+      let e1 : exec e (mulDivF ia ib id dst ec) (db, L) ≡ exec e rest (db, L) = ex-seq e _ rest (db, L) (db, L) ok1 in
+      goY (eqb (L ib) 0) refl e1 zp
+      where
+        goY : (c : Bool) → eqb (L ib) 0 ≡ c → exec e (mulDivF ia ib id dst ec) (db, L) ≡ exec e rest (db, L) → 0 < L id
+          → MDResF e db L ia ib id dst ec
+        goY true ey e1 zp =
+          let y0 : L ib ≡ 0 = (eqb-eq-true_iff _ 0).0 ey in
+          let q0 : L ia * L ib / L id ≡ 0 = rw y0 (ap (λ t. t / L id) (let z : L ia * 0 ≡ 0 = omega in z) ∙ native.Nat.zero-div (L id)) in
+          let Ld = setL L dst 0 in
+          (Ld, e1 ∙ ex-ite e _ _ _ db L true (ap (λ t. ok (b2n t)) ey) ∙ ex-set e dst (lit 0) db L 0 refl
+                 ∙ sym (cond-t _ (ok (db, Ld)) (err ec) (rw (q0, (ltb-eq-true_iff 0 (L id)).1 zp) refl)),
+           setL-same L dst 0 ∙ sym q0, frame L dst 0)
+        goY false ey e1 zp =
+          let yp : 0 < L ib = omega ((eqb-eq-false_iff _ 0).0 ey) in
+          goX (leb (L ia) (MAX64 / L ib)) refl e1 zp yp
+          where
+            goX : (c : Bool) → leb (L ia) (MAX64 / L ib) ≡ c → exec e (mulDivF ia ib id dst ec) (db, L) ≡ exec e rest (db, L)
+              → 0 < L id → 0 < L ib → MDResF e db L ia ib id dst ec
+            goX true ex e1 zp yp =
+              let fx : L ia * L ib < U = fits64 (L ia) (L ib) yp ((leb-eq-true_iff _ _).0 ex) in
+              let q = L ia * L ib / L id in
+              let ql : q < U = omega (native.Nat.div-le_self (L ia * L ib) (L id), fx) in
+              let Ld = setL L dst q in
+              let ev1 : ev e db L (bin cle (loc ia) (bin odiv (lit MAX64) (loc ib))) ≡ ok (b2n true) =
+                rw (ey, ex) refl in
+              let ev2 : ev e db L (bin odiv (bin omul (loc ia) (loc ib)) (loc id)) ≡ ok q =
+                rw (ez, native.Nat.mod-eq_of_lt fx) refl in
+              (Ld, e1 ∙ ex-ite e _ _ _ db L false (ap (λ t. ok (b2n t)) ey) ∙ ex-ite e _ _ _ db L true ev1 ∙ ex-set e dst _ db L q ev2
+                     ∙ sym (cond-t _ (ok (db, Ld)) (err ec) (rw ((ltb-eq-true_iff 0 (L id)).1 zp, (ltb-eq-true_iff q U).1 ql) refl)),
+               setL-same L dst q, frame L dst q)
+            goX false ex e1 zp yp =
+              let md = mulDivP-ok e db L ia ib id dst ec ha hb hid hd hx hy hz in
+              let ev1 : ev e db L (bin cle (loc ia) (bin odiv (lit MAX64) (loc ib))) ≡ ok (b2n false) =
+                rw (ey, ex) refl in
+              (md.0, e1 ∙ ex-ite e _ _ _ db L false (ap (λ t. ok (b2n t)) ey) ∙ ex-ite e _ _ _ db L false ev1 ∙ md.1, md.2, md.3)
