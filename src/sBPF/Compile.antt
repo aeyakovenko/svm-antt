@@ -10,11 +10,13 @@
 --   [2336, 4096)  scratch (syscall buffers)
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
 from native.List use length
+from native.Bool use eqb
+from std.Bool use cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.sBPF.Isa use Insn, Src, Cnd, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
-from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
+from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke, Seed, sLit, sKey, sFld, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
-from svm.sBPF.Host use H_CLOCK, H_LOG64
+from svm.sBPF.Host use H_CLOCK, H_LOG64, H_INVOKE
 
 -- frame layout
 abbrev pub TMPB : ℕ
@@ -123,6 +125,73 @@ abbrev pub chg : List Insn
 chg = ldx 1 3 2 2 ∷ (guard jeq 3 (imm 1) E_IMMUTABLE ++ (ldx 1 3 2 3 ∷ (guard jeq 3 (imm 0) E_IMMUTABLE
   ++ (ldx 8 4 10 (fo PIDB) ∷ (chgWord 0 ++ (chgWord 1 ++ (chgWord 2 ++ chgWord 3)))))))
 
+-- ---- CPI: the C structures of sol_invoke_signed_c in the frame from CPIB (lean-svm's layout:
+-- SolInstruction 40 B, SolAccountMeta 16 B, SolAccountInfo 56 B, data, seed bytes, seed slices, signer)
+abbrev pub CPIB : ℕ
+CPIB = 2384
+abbrev pub MTB : ℕ
+MTB = CPIB + 40
+abbrev pub INB : ℕ
+INB = CPIB + 168
+abbrev pub DTB : ℕ
+DTB = CPIB + 616
+abbrev pub SLB : ℕ
+SLB = CPIB + 680
+abbrev pub SVB : ℕ
+SVB = CPIB + 744
+abbrev pub SGB : ℕ
+SGB = CPIB + 872
+
+-- r := the VM address of frame byte b
+abbrev pub faddr : ℕ → ℕ → List Insn
+faddr r b = [ alu64 amov r (reg 10), alu64 asub r (imm (4096 - b)) ]
+
+-- meta j and info j of account i
+abbrev pub cpMeta : ℕ → ℕ → ℕ → ℕ → List Insn
+cpMeta j i w g = accAddr i ++
+  [ alu64 amov 3 (reg 2), alu64 aadd 3 (imm 8)
+  , stx 8 10 3 (fo (MTB + 16 * j)), st 1 10 (fo (MTB + 16 * j + 8)) w, st 1 10 (fo (MTB + 16 * j + 9)) g
+  , stx 8 10 3 (fo (INB + 56 * j))
+  , alu64 amov 4 (reg 2), alu64 aadd 4 (imm 72), stx 8 10 4 (fo (INB + 56 * j + 8))
+  , ldx 8 4 2 80, stx 8 10 4 (fo (INB + 56 * j + 16))
+  , alu64 amov 4 (reg 2), alu64 aadd 4 (imm 88), stx 8 10 4 (fo (INB + 56 * j + 24))
+  , alu64 amov 4 (reg 2), alu64 aadd 4 (imm 40), stx 8 10 4 (fo (INB + 56 * j + 32))
+  , st 8 10 (fo (INB + 56 * j + 40)) 0
+  , ldx 1 4 2 1, stx 1 10 4 (fo (INB + 56 * j + 48))
+  , ldx 1 4 2 2, stx 1 10 4 (fo (INB + 56 * j + 49))
+  , ldx 1 4 2 3, stx 1 10 4 (fo (INB + 56 * j + 50)) ]
+
+unfoldable pub cpMetas : ℕ → List (ℕ × ℕ × ℕ) → List Insn
+cpMetas j [] = []
+cpMetas j ((i, w, g) ∷ ms) = cpMeta j i w g ++ cpMetas (suc j) ms
+
+unfoldable pub dataLen : List (ℕ × Val) → ℕ
+dataLen [] = 0
+dataLen ((w, v) ∷ ds) = w + dataLen ds
+
+unfoldable pub cpData : ℕ → List (ℕ × Val) → List Insn
+cpData off [] = []
+cpData off ((w, v) ∷ ds) = cv v 0 ++ (stx w 10 1 (fo (DTB + off)) ∷ cpData (off + w) ds)
+
+-- seed k (its slice at SVB + 16 k); literal seeds are stored at SLB + 8 n
+unfoldable pub cpSeeds : ℕ → ℕ → List Seed → List Insn
+cpSeeds k n [] = []
+cpSeeds k n (sLit v ∷ sd) = ldi 3 v ++ (stx 8 10 3 (fo (SLB + 8 * n)) ∷ (faddr 3 (SLB + 8 * n)
+  ++ (stx 8 10 3 (fo (SVB + 16 * k)) ∷ (st 8 10 (fo (SVB + 16 * k + 8)) 8 ∷ cpSeeds (suc k) (suc n) sd))))
+cpSeeds k n (sKey a ∷ sd) = accAddr a ++ (alu64 aadd 2 (imm 8) ∷ (stx 8 10 2 (fo (SVB + 16 * k))
+  ∷ (st 8 10 (fo (SVB + 16 * k + 8)) 32 ∷ cpSeeds (suc k) n sd)))
+cpSeeds k n (sFld a o w ∷ sd) = accAddr a ++ (alu64 aadd 2 (imm (88 + o)) ∷ (stx 8 10 2 (fo (SVB + 16 * k))
+  ∷ (st 8 10 (fo (SVB + 16 * k + 8)) w ∷ cpSeeds (suc k) n sd)))
+
+unfoldable pub cpInvoke : ℕ → List (ℕ × ℕ × ℕ) → List (ℕ × Val) → List Seed → List Insn
+cpInvoke pid ms ds sd = cpMetas 0 ms ++ (cpData 0 ds ++ (accAddr pid
+  ++ ([ alu64 aadd 2 (imm 8), stx 8 10 2 (fo CPIB) ] ++ (faddr 3 MTB ++ ([ stx 8 10 3 (fo (CPIB + 8)), st 8 10 (fo (CPIB + 16)) (length ms) ]
+  ++ (faddr 3 DTB ++ ([ stx 8 10 3 (fo (CPIB + 24)), st 8 10 (fo (CPIB + 32)) (dataLen ds) ]
+  ++ (cpSeeds 0 0 sd ++ (faddr 3 SVB ++ ([ stx 8 10 3 (fo SGB), st 8 10 (fo (SGB + 8)) (length sd) ]
+  ++ (faddr 1 CPIB ++ (faddr 2 INB ++ ([ alu64 amov 3 (imm (length ms)) ]
+  ++ (cond (eqb (length sd) 0) [ alu64 amov 4 (imm 0), alu64 amov 5 (imm 0) ] (faddr 4 SGB ++ [ alu64 amov 5 (imm 1) ])
+  ++ [ syscall H_INVOKE ]))))))))))))))
+
 -- a log argument into register r: a local (one load from the frame) or a literal below 2^31 (one move)
 unfoldable pub lgArg : ℕ → Val → Insn
 lgArg r (loc n) = ldx 8 r 10 (offL n)
@@ -146,6 +215,7 @@ cp (loop n k body) = [ st 8 10 (offL k) 0, ldx 8 1 10 (offL k), jmp jge 1 (imm n
   ++ (cp body ++ [ ldx 8 1 10 (offL k), alu64 aadd 1 (imm 1), stx 8 10 1 (offL k), ja (65536 - (length (cp body) + 6)) ])
 cp (clock a b) = [ alu64 amov 1 (reg 10), alu64 asub 1 (imm (4096 - SCRB)), syscall H_CLOCK
   , ldx 8 1 10 (fo SCRB), stx 8 10 1 (offL a), ldx 8 1 10 (fo (SCRB + 32)), stx 8 10 1 (offL b) ]
+cp (invoke pid ms ds sd) = cpInvoke pid ms ds sd
 cp (log5 a b c d f) = [ lgArg 1 a, lgArg 2 b, lgArg 3 c, lgArg 4 d, lgArg 5 f, syscall H_LOG64 ]
 
 -- the entry: walk the serialized accounts, fill the account table, find the instruction data

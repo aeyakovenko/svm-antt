@@ -58,6 +58,12 @@ pub data Val : Type 0 where
   keq : KRef → KRef → Val     -- 1 if the two 32-byte values are equal, else 0
   bin : Op → Val → Val → Val
 
+-- a PDA seed: a u64 literal (8 bytes), an account's key (32), or a field of an account's data
+pub data Seed : Type 0 where
+  sLit : ℕ → Seed
+  sKey : ℕ → Seed
+  sFld : ℕ → ℕ → ℕ → Seed      -- account, offset, width
+
 pub data Prog : Type 0 where
   skip : Prog
   seq : Prog → Prog → Prog
@@ -70,11 +76,15 @@ pub data Prog : Type 0 where
   loop : ℕ → ℕ → Prog → Prog          -- loop n k body: k := 0; while k < n { body; k := k + 1 }
   clock : ℕ → ℕ → Prog                -- locals a, b := Clock.slot, Clock.unix_timestamp
   log5 : Val → Val → Val → Val → Val → Prog  -- sol_log_64_(a, b, c, d, e): an event; no effect on the state
+  -- CPI: callee program (account index), metas (account, writable 0/1, signer 0/1), instruction data
+  -- as (width, value) fields, the PDA signer's seeds (empty: no PDA signer)
+  invoke : ℕ → List (ℕ × ℕ × ℕ) → List (ℕ × Val) → List Seed → Prog
 
 -- what a run sees besides the accounts: the instruction and the Clock's unix timestamp
 pub record Env : Type 0 where
   pub ix : Ix
   pub ts : ℕ
+  pub callee : Ix → Db → Res Db       -- what a CPI's callee does (svm.Cpi.invoke applies the boundary)
 
 abbrev pub Loc : Type 0
 Loc = ℕ → ℕ
@@ -152,6 +162,25 @@ unfoldable pub iterL : (PS → Res PS) → ℕ → ℕ → ℕ → PS → Res PS
 iterL body n k zero t = ok t
 iterL body n k (suc f) t = cond (ltb (t.1 k) n) (bind (body t) (λ u. iterL body n k f (u.0, setL u.1 k (wadd (u.1 k) 1)))) (ok t)
 
+-- the keys of a CPI's metas (each account must be present)
+unfoldable pub metaKeys : Ix → List (ℕ × ℕ × ℕ) → Res (List ℕ)
+metaKeys ix [] = ok []
+metaKeys ix ((i, w, g) ∷ ms) = bind (accChk ix i) (λ k. bind (metaKeys ix ms) (λ ks. ok (k ∷ ks)))
+
+-- the instruction data: each field little-endian at its width
+unfoldable pub evData : Env → Db → Loc → List (ℕ × Val) → Res (List ℕ)
+evData e db l [] = ok []
+evData e db l ((w, v) ∷ ds) = bind (ev e db l v) (λ x. bind (evData e db l ds) (λ bs. ok (std.List.◌++◌ (svm.Bytes.le w x) bs)))
+
+unfoldable pub pick : ℕ → List (ℕ × ℕ × ℕ) → List ℕ → List ℕ
+pick f [] ks = []
+pick f (m ∷ ms) [] = []
+pick f ((i, w, g) ∷ ms) (k ∷ ks) = cond (eqb (cond (eqb f 0) w g) 0) (pick f ms ks) (k ∷ pick f ms ks)
+
+-- the callee's instruction: program, accounts, writable keys, signer keys, data
+unfoldable pub cpiIx : Ix → ℕ → List (ℕ × ℕ × ℕ) → List ℕ → List ℕ → Ix
+cpiIx ix pk ms ks bs = record { prog = pk; accs = ks; signers = pick 1 ms ks; writable = pick 0 ms ks; ixd = bs; slot = ix.slot; slot_ok = ix.slot_ok }
+
 unfoldable pub exec : Env → Prog → PS → Res PS
 exec e skip s = ok s
 exec e (seq p q) s = bind (exec e p s) (λ t. exec e q t)
@@ -164,6 +193,8 @@ exec e (wlam i v) s = bind (ev e s.0 s.1 v) (λ x. bind (accChk e.ix i) (λ k. o
 exec e (loop n k body) s = iterL (λ t. exec e body t) n k n (s.0, setL s.1 k 0)
 exec e (clock a b) s = ok (s.0, setL (setL s.1 a e.ix.slot) b e.ts)
 exec e (log5 a b c d f) s = ok s
+exec e (invoke pid ms ds sd) s = bind (accChk e.ix pid) (λ pk. bind (metaKeys e.ix ms) (λ ks. bind (evData e s.0 s.1 ds) (λ bs.
+  bind (svm.Cpi.invoke e.callee e.ix.prog (cpiIx e.ix pk ms ks bs) s.0) (λ db'. ok (db', s.1)))))
 
 -- the program's result on (ix, db): locals start at 0
 unfoldable pub runP : Env → Prog → Db → Res Db

@@ -16,7 +16,7 @@ from svm.Serial use image, slotAddr, firstIdx
 from svm.sBPF.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, st, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
 from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-one, spec-mono, spec-guard, spec-skip, spec-ite, spec-ex, spec-exT, spec-nil, spec-fail, fblk, iteB, gblk, in-l, in-r
 from svm.sBPF.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-same, setR-other
-from svm.sBPF.Prog use Val, Prog, Loc, PS, ev, exec, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5
+from svm.sBPF.Prog use Val, Prog, Loc, PS, ev, exec, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
 from svm.sBPF.Compile use cv, cp, TMPB
 from svm.sBPF.Correct use WfX, CfgOk, wfV, wfK, isW, Pre, PostV, FailV, cv-ok, ev-lt, lt-of, and-l, and-r, spec-stf, spec-ldf, spec-alu, WordsOk, KAt
 
@@ -33,6 +33,7 @@ assigns (wlam i v) k = false
 assigns (loop n j b) k = eqb j k || assigns b k
 assigns (clock a b) k = eqb a k || eqb b k
 assigns (log5 a b c d f) k = false
+assigns (invoke p ms ds sd) k = false
 
 -- a log argument: a local, or a literal below 2^31 (one instruction each)
 unfoldable pub lgOk : Val → Bool
@@ -54,6 +55,8 @@ wfP (wlam i v) = ltb i 64 && wfV v 0
 wfP (loop n k b) = ltb n 2147483648 && (ltb k 192 && (not (assigns b k) && (ltb (length (cp b) + 6) 32768 && wfP b)))
 wfP (clock a b) = ltb a 192 && ltb b 192
 wfP (log5 a b c d f) = lgOk a && (lgOk b && (lgOk c && (lgOk d && lgOk f)))
+-- CPI: compiled and tested, its proof is next (so compile-ok does not cover it yet)
+wfP (invoke p ms ds sd) = false
 
 abbrev pub PostS : Ctx → Prog → Db → Loc → St → Type 0
 PostS X p db L t = (r : PS) × (exec (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t
@@ -954,6 +957,11 @@ or-f-r {a} {b} h = grind_qf
 pub setL-other : (L : Loc) (n x k : ℕ) → eqb n k ≡ false → svm.sBPF.Prog.setL L n x k ≡ L k
 setL-other L n x k h = svm.sBPF.Sim.setL-at L n x k ∙ rw ((eqb-eq-false_iff k n).1 (λ z. absurd (let q = (eqb-eq-false_iff n k).0 h in q (sym z)))) refl
 
+pub bind-pres : {A : Type 0} (r : svm.Account.Res A) (f : A → svm.Account.Res PS) (y : PS) (L : Loc) (k : ℕ)
+  → ((x : A) (z : PS) → f x ≡ svm.Account.ok z → z.1 k ≡ L k) → svm.Account.bind r f ≡ svm.Account.ok y → y.1 k ≡ L k
+bind-pres (svm.Account.ok x) f y L k g h = g x y h
+bind-pres (svm.Account.err c) f y L k g h = absurd (let q = h in cc)
+
 pub exec-keeps : (e : svm.sBPF.Prog.Env) (p : Prog) (k : ℕ) → assigns p k ≡ false → (a b : PS) → exec e p a ≡ ok b → b.1 k ≡ a.1 k
 unfolding exec assigns
 exec-keeps e skip k h a b x = ap (λ z. z.1 k) (sym (okPS-inj _ _ x))
@@ -990,6 +998,16 @@ exec-keeps e (loop n j body) k h a b x =
 exec-keeps e (clock c d) k h a b x =
   ap (λ z. z.1 k) (sym (okPS-inj _ _ x)) ∙ setL-other _ d e.ts k (or-f-r {a = eqb c k} h) ∙ setL-other a.1 c e.ix.slot k (or-f-l h)
 exec-keeps e (log5 v1 v2 v3 v4 v5) k h a b x = ap (λ z. z.1 k) (sym (okPS-inj _ _ x))
+exec-keeps e (invoke p ms ds sd) k h a b x =
+  let f4 : svm.Account.Db → svm.Account.Res PS = λ db'. svm.Account.ok (db', a.1) in
+  let f3 : List ℕ → List ℕ → ℕ → svm.Account.Res PS = λ ks bs pk. svm.Account.bind (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f4 in
+  let f2 : List ℕ → ℕ → svm.Account.Res PS = λ ks pk. svm.Account.bind (svm.sBPF.Prog.evData e a.0 a.1 ds) (λ bs. f3 ks bs pk) in
+  let f1 : ℕ → svm.Account.Res PS = λ pk. svm.Account.bind (svm.sBPF.Prog.metaKeys e.ix ms) (λ ks. f2 ks pk) in
+  bind-pres (svm.sBPF.Prog.accChk e.ix p) f1 b a.1 k (λ pk y1 x1.
+    bind-pres (svm.sBPF.Prog.metaKeys e.ix ms) (λ ks. f2 ks pk) y1 a.1 k (λ ks y2 x2.
+      bind-pres (svm.sBPF.Prog.evData e a.0 a.1 ds) (λ bs. f3 ks bs pk) y2 a.1 k (λ bs y3 x3.
+        bind-pres (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f4 y3 a.1 k
+          (λ db' y4 x4. ap (λ z. z.1 k) (sym (okPS-inj _ _ x4))) x3) x2) x1) x
 
 abbrev pub Out : Cfg → St → ℕ → (St → Type 0) → (St → Type 0) → Type 0
 Out C s e Q R = (t : St) × svm.sBPF.Hoare.Reach C s t × (((t.pc ≡ e) × Q t) ⊎ R t)
@@ -1285,6 +1303,7 @@ cp-ok X C wx co ho (loop n k b) o wf h db L =
     db L
 cp-ok X C wx co ho (clock a b) o wf h db L = cp-clock X C a b o wx ho wf h db L
 cp-ok X C wx co ho (log5 a b c d f) o wf h db L = cp-log X C a b c d f o ho wf h db L
+cp-ok X C wx co ho (invoke p ms ds sd) o wf h db L = absurd (unfold wfP in cc)
 
 -- the model host (sBPF.Host.stdHost) meets the clock and log hypotheses
 pub stdHost-ok : (X : Ctx) (C : Cfg) → ((h : ℕ) (rs : ℕ → ℕ) (m : Mem) → C.host h rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Host.stdHost X.ix.slot X.ts h rs m svm.sBPF.Isa.u0) → HostOk X C

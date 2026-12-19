@@ -117,7 +117,7 @@ abbrev db0 : Db
 db0 k = {dbexpr}
 
 pub p0 : List ℕ
-p0 = sumP (runP (record {{ ix = ix0; ts = {ts} }}) {spec['program']} db0) {lst(accs)}
+p0 = sumP (runP (record {{ ix = ix0; ts = {ts}; callee = λ i d. svm.Account.err 1 }}) {spec['program']} db0) {lst(accs)}
 
 pub m0 : List ℕ
 m0 = sumM ix0 db0 (runM {spec['program']} ix0 db0 {ts} {spec.get('fuel', 100000)}) {lst(accs)}

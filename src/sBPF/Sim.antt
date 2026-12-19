@@ -27,9 +27,10 @@ pub record Ctx : Type 0 where
   pub ix : Ix
   pub db0 : Db
   pub ts : ℕ
+  pub callee : Ix → Db → svm.Account.Res Db
 
 abbrev pub envOf : Ctx → Env
-envOf X = record { ix = X.ix; ts = X.ts }
+envOf X = record { ix = X.ix; ts = X.ts; callee = X.callee }
 
 -- the account table entry of account i: the VM address of its first occurrence's slot
 abbrev pub tblv : Ctx → ℕ → ℕ
