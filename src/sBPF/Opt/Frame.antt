@@ -23,6 +23,13 @@ mentD K [] = false
 mentD K (dv w v ∷ ds) = mentV K v || mentD K ds
 mentD K (dk r ∷ ds) = mentD K ds
 
+unfoldable pub mentS : ℕ → List svm.sBPF.Prog.Seed → Bool
+mentS K [] = false
+mentS K (svm.sBPF.Prog.sVal v ∷ sd) = mentV K v || mentS K sd
+mentS K (svm.sBPF.Prog.sKey a ∷ sd) = mentS K sd
+mentS K (svm.sBPF.Prog.sFld a o w ∷ sd) = mentS K sd
+mentS K (svm.sBPF.Prog.sIxd o w ∷ sd) = mentS K sd
+
 unfoldable pub mentP : ℕ → Prog → Bool
 mentP K (seq p q) = mentP K p || mentP K q
 mentP K (set n v) = eqb n K || mentV K v
@@ -32,7 +39,7 @@ mentP K (wlam i v) = mentV K v
 mentP K (loop n k b) = eqb k K || mentP K b
 mentP K (clock a b) = eqb a K || eqb b K
 mentP K (log5 a b c d f) = mentV K a || (mentV K b || (mentV K c || (mentV K d || mentV K f)))
-mentP K (invoke pid ms ds sd) = mentD K ds
+mentP K (invoke pid ms ds sd) = mentD K ds || mentS K sd
 mentP K p = false
 
 -- the result with local K set to x
@@ -67,6 +74,15 @@ unfolding mentD evData
 evData-frame e db L K x [] h = refl
 evData-frame e db L K x (dv w v ∷ ds) h = rw (ev-frame e db L K x v (or-f-l h), evData-frame e db L K x ds (or-f-r {a = mentV K v} h)) refl
 evData-frame e db L K x (dk r ∷ ds) h = rw (evData-frame e db L K x ds h) refl
+
+pub seedChk-frame : (e : Env) (db : Db) (L : Loc) (K x : ℕ) (sd : List svm.sBPF.Prog.Seed) → mentS K sd ≡ false
+  → svm.sBPF.Prog.seedChk e db (setL L K x) sd ≡ svm.sBPF.Prog.seedChk e db L sd
+unfolding mentS svm.sBPF.Prog.seedChk
+seedChk-frame e db L K x [] h = refl
+seedChk-frame e db L K x (svm.sBPF.Prog.sVal v ∷ sd) h = rw (ev-frame e db L K x v (or-f-l h), seedChk-frame e db L K x sd (or-f-r {a = mentV K v} h)) refl
+seedChk-frame e db L K x (svm.sBPF.Prog.sKey a ∷ sd) h = rw (seedChk-frame e db L K x sd h) refl
+seedChk-frame e db L K x (svm.sBPF.Prog.sFld a o w ∷ sd) h = rw (seedChk-frame e db L K x sd h) refl
+seedChk-frame e db L K x (svm.sBPF.Prog.sIxd o w ∷ sd) h = rw (seedChk-frame e db L K x sd h) refl
 
 pub mapK-bind : {A : Type 0} (K x : ℕ) (r : Res A) (f : A → Res PS) → mapK K x (bind r f) ≡ bind r (λ a. mapK K x (f a))
 unfolding mapK
@@ -130,13 +146,15 @@ exec-frame e K x (clock a b) h s =
   ap (λ l. ok (s.0, l)) (ap (λ l. setL l b e.ts) (setL-comm s.1 K x a e.ix.slot (or-f-l h)) ∙ setL-comm (setL s.1 a e.ix.slot) K x b e.ts (or-f-r {a = eqb a K} h))
 exec-frame e K x (log5 a b c d f) h s = refl
 exec-frame e K x (invoke pid ms ds sd) h s =
-  rw (evData-frame e s.0 s.1 K x ds h, mapK-bind K x (svm.sBPF.Prog.accChk e.ix pid) _)
-    (ap (bind (svm.sBPF.Prog.accChk e.ix pid)) (fun_ext (λ pk.
-       ap (bind (svm.sBPF.Prog.metaKeys e.ix ms)) (fun_ext (λ ks.
-         ap (bind (evData e s.0 s.1 ds)) (fun_ext (λ bs.
-           sym (mapK-bind K x (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) s.0) _)))
-         ∙ sym (mapK-bind K x (evData e s.0 s.1 ds) _)))
-       ∙ sym (mapK-bind K x (svm.sBPF.Prog.metaKeys e.ix ms) _))))
+  rw (evData-frame e s.0 s.1 K x ds (or-f-l h), seedChk-frame e s.0 s.1 K x sd (or-f-r {a = mentD K ds} h), mapK-bind K x (svm.sBPF.Prog.metaKeys e.ix ms) _)
+    (ap (bind (svm.sBPF.Prog.metaKeys e.ix ms)) (fun_ext (λ ks.
+       ap (bind (evData e s.0 s.1 ds)) (fun_ext (λ bs.
+         ap (bind (svm.sBPF.Prog.accChk e.ix pid)) (fun_ext (λ pk.
+           ap (bind (svm.sBPF.Prog.seedChk e s.0 s.1 sd)) (fun_ext (λ u.
+             sym (mapK-bind K x (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) s.0) _)))
+           ∙ sym (mapK-bind K x (svm.sBPF.Prog.seedChk e s.0 s.1 sd) _)))
+         ∙ sym (mapK-bind K x (svm.sBPF.Prog.accChk e.ix pid) _)))
+       ∙ sym (mapK-bind K x (evData e s.0 s.1 ds) _))))
 
 pub setL-self : (L : Loc) (K : ℕ) → setL L K (L K) ≡ L
 unfolding setL

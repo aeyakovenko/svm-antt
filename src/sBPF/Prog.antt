@@ -182,6 +182,16 @@ evData e db l [] = ok []
 evData e db l (dv w v ∷ ds) = bind (ev e db l v) (λ x. bind (evData e db l ds) (λ bs. ok (std.List.◌++◌ (svm.Bytes.le w x) bs)))
 evData e db l (dk r ∷ ds) = bind (kref e db r) (λ x. bind (evData e db l ds) (λ bs. ok (std.List.◌++◌ (svm.Bytes.le 32 x) bs)))
 
+-- the seeds' checks, as the compiled code makes them while building the seed slices: a value seed is
+-- evaluated, an account's key or field needs the account (instruction-data and field bounds are left
+-- to the runtime's read of the seed bytes)
+unfoldable pub seedChk : Env → Db → Loc → List Seed → Res ℕ
+seedChk e db l [] = ok 0
+seedChk e db l (sVal v ∷ sd) = bind (ev e db l v) (λ x. seedChk e db l sd)
+seedChk e db l (sKey a ∷ sd) = bind (accChk e.ix a) (λ k. seedChk e db l sd)
+seedChk e db l (sFld a o w ∷ sd) = bind (accChk e.ix a) (λ k. seedChk e db l sd)
+seedChk e db l (sIxd o w ∷ sd) = seedChk e db l sd
+
 unfoldable pub pick : ℕ → List (ℕ × ℕ × ℕ) → List ℕ → List ℕ
 pick f [] ks = []
 pick f (m ∷ ms) [] = []
@@ -203,8 +213,9 @@ exec e (wlam i v) s = bind (ev e s.0 s.1 v) (λ x. bind (accChk e.ix i) (λ k. o
 exec e (loop n k body) s = iterL (λ t. exec e body t) n k n (s.0, setL s.1 k 0)
 exec e (clock a b) s = ok (s.0, setL (setL s.1 a e.ix.slot) b e.ts)
 exec e (log5 a b c d f) s = ok s
-exec e (invoke pid ms ds sd) s = bind (accChk e.ix pid) (λ pk. bind (metaKeys e.ix ms) (λ ks. bind (evData e s.0 s.1 ds) (λ bs.
-  bind (svm.Cpi.invoke e.callee e.ix.prog (cpiIx e.ix pk ms ks bs) s.0) (λ db'. ok (db', s.1)))))
+-- (the checks in the compiled code's order: metas, data, program account, seeds; then the CPI)
+exec e (invoke pid ms ds sd) s = bind (metaKeys e.ix ms) (λ ks. bind (evData e s.0 s.1 ds) (λ bs. bind (accChk e.ix pid) (λ pk.
+  bind (seedChk e s.0 s.1 sd) (λ u. bind (svm.Cpi.invoke e.callee e.ix.prog (cpiIx e.ix pk ms ks bs) s.0) (λ db'. ok (db', s.1))))))
 
 -- the program's result on (ix, db): locals start at 0
 unfoldable pub runP : Env → Prog → Db → Res Db

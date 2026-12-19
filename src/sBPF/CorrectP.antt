@@ -999,15 +999,17 @@ exec-keeps e (clock c d) k h a b x =
   ap (λ z. z.1 k) (sym (okPS-inj _ _ x)) ∙ setL-other _ d e.ts k (or-f-r {a = eqb c k} h) ∙ setL-other a.1 c e.ix.slot k (or-f-l h)
 exec-keeps e (log5 v1 v2 v3 v4 v5) k h a b x = ap (λ z. z.1 k) (sym (okPS-inj _ _ x))
 exec-keeps e (invoke p ms ds sd) k h a b x =
-  let f4 : svm.Account.Db → svm.Account.Res PS = λ db'. svm.Account.ok (db', a.1) in
-  let f3 : List ℕ → List ℕ → ℕ → svm.Account.Res PS = λ ks bs pk. svm.Account.bind (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f4 in
-  let f2 : List ℕ → ℕ → svm.Account.Res PS = λ ks pk. svm.Account.bind (svm.sBPF.Prog.evData e a.0 a.1 ds) (λ bs. f3 ks bs pk) in
-  let f1 : ℕ → svm.Account.Res PS = λ pk. svm.Account.bind (svm.sBPF.Prog.metaKeys e.ix ms) (λ ks. f2 ks pk) in
-  bind-pres (svm.sBPF.Prog.accChk e.ix p) f1 b a.1 k (λ pk y1 x1.
-    bind-pres (svm.sBPF.Prog.metaKeys e.ix ms) (λ ks. f2 ks pk) y1 a.1 k (λ ks y2 x2.
-      bind-pres (svm.sBPF.Prog.evData e a.0 a.1 ds) (λ bs. f3 ks bs pk) y2 a.1 k (λ bs y3 x3.
-        bind-pres (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f4 y3 a.1 k
-          (λ db' y4 x4. ap (λ z. z.1 k) (sym (okPS-inj _ _ x4))) x3) x2) x1) x
+  let f5 : svm.Account.Db → svm.Account.Res PS = λ db'. svm.Account.ok (db', a.1) in
+  let f4 : List ℕ → List ℕ → ℕ → svm.Account.Res PS = λ ks bs pk. svm.Account.bind (svm.sBPF.Prog.seedChk e a.0 a.1 sd)
+    (λ u. svm.Account.bind (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f5) in
+  let f3 : List ℕ → List ℕ → svm.Account.Res PS = λ ks bs. svm.Account.bind (svm.sBPF.Prog.accChk e.ix p) (λ pk. f4 ks bs pk) in
+  let f2 : List ℕ → svm.Account.Res PS = λ ks. svm.Account.bind (svm.sBPF.Prog.evData e a.0 a.1 ds) (λ bs. f3 ks bs) in
+  bind-pres (svm.sBPF.Prog.metaKeys e.ix ms) f2 b a.1 k (λ ks y1 x1.
+    bind-pres (svm.sBPF.Prog.evData e a.0 a.1 ds) (λ bs. f3 ks bs) y1 a.1 k (λ bs y2 x2.
+      bind-pres (svm.sBPF.Prog.accChk e.ix p) (λ pk. f4 ks bs pk) y2 a.1 k (λ pk y3 x3.
+        bind-pres (svm.sBPF.Prog.seedChk e a.0 a.1 sd) (λ u. svm.Account.bind (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f5) y3 a.1 k (λ u y4 x4.
+          bind-pres (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) a.0) f5 y4 a.1 k
+            (λ db' y5 x5. ap (λ z. z.1 k) (sym (okPS-inj _ _ x5))) x4) x3) x2) x1) x
 
 abbrev pub Out : Cfg → St → ℕ → (St → Type 0) → (St → Type 0) → Type 0
 Out C s e Q R = (t : St) × svm.sBPF.Hoare.Reach C s t × (((t.pc ≡ e) × Q t) ⊎ R t)
