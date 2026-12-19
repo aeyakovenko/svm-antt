@@ -130,3 +130,78 @@ insFull-callOk-dep X S call tx stack op dc db L =
 -- a registry that runs the callee as is refines it
 pub callRef-lift : (callee : Ix → Db → Res Db) → svm.sBPF.CorrectI.CallRef (svm.Runtime.CpiStep.liftC callee) callee
 callRef-lift callee st c cix d r h = let b = bind-inv (callee cix d) _ r h in b.1 ∙ ap ok (ap (λ z. z.0) (ok-inj _ _ b.2))
+
+-- ==== WITHDRAW: its one CPI (Core op 9 / 25 by local 19, pool-PDA-signed, four seed variants)
+abbrev pub WdCall : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Type 0
+WdCall X S call tx stack = (db : Db) (L : svm.sBPF.Prog.Loc) → (L 19 ≡ 9) ⊎ (L 19 ≡ 25)
+  → CallAt X S call tx stack 9 (svm.sBPF.InsFull.coreMetas 0) [ dv 1 (loc 19), dv 8 (loc 13) ] db L
+
+pub ite-both : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  (v : svm.sBPF.Prog.Val) (a b : Prog) (db : Db) (L : svm.sBPF.Prog.Loc)
+  → CallOkI X S call tx stack a db L → CallOkI X S call tx stack b db L → CallOkI X S call tx stack (ite v a b) db L
+unfolding CallOkI
+ite-both X S call tx stack v a b db L ka kb x ex = svm.sBPF.Tail.by-cases (eqb x 0)
+  (λ q. std.Path.subst (λ c. cond c (CallOkI X S call tx stack b db L) (CallOkI X S call tx stack a db L)) (sym q) kb)
+  (λ q. std.Path.subst (λ c. cond c (CallOkI X S call tx stack b db L) (CallOkI X S call tx stack a db L)) (sym q) ka)
+
+pub set-lit : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (i n : ℕ) (r : PS)
+  → exec (svm.sBPF.Sim.envOf X) (set i (lit n)) (db, L) ≡ ok r → r.1 i ≡ n
+unfolding exec svm.sBPF.Prog.ev
+set-lit X db L i n r h = ap (λ z. z.1 i) (sym (ok-inj _ _ h)) ∙ svm.sBPF.Sim.setL-at L i n i ∙ std.Path.subst (λ c. cond c n (L i) ≡ n) (sym ((native.Bool.eqb-eq-true_iff i i).1 refl)) refl
+
+pub withdrawPre-ni : allNI svm.sBPF.InsFull.withdrawPre ≡ true
+unfolding allNI svm.sBPF.Opt.Fast.noInv svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.Examples.seqs
+withdrawPre-ni = refl
+
+pub or-map : (a g : ℕ) → a ≡ g → (g ≡ 9) ⊎ (g ≡ 25) → (a ≡ 9) ⊎ (a ≡ 25)
+or-map a g e (inl h) = inl (e ∙ h)
+or-map a g e (inr h) = inr (e ∙ h)
+
+pub wd-branch : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  → WdCall X S call tx stack → (t g : ℕ) → (g ≡ 9) ⊎ (g ≡ 25) → (db : Db) (L : svm.sBPF.Prog.Loc)
+  → CallOkI X S call tx stack (svm.sBPF.Examples.seqs [ set 19 (lit g), ite (svm.sBPF.Ins.vne (loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke t true) (svm.sBPF.InsFull.wInvoke t false) ]) db L
+unfolding svm.sBPF.Examples.seqs CallOkI svm.sBPF.Opt.Fast.noInv
+wd-branch X S call tx stack wc t g hg db L =
+  (svm.sBPF.Isa.u0,
+   λ r e. let w = wc r.0 r.1 (or-map (r.1 19) g (set-lit X db L 19 g r e) hg) in
+     (ite-both X S call tx stack _ (svm.sBPF.InsFull.wInvoke t true) (svm.sBPF.InsFull.wInvoke t false) r.0 r.1 w w, λ r2 e2. svm.sBPF.Isa.u0))
+
+pub withdrawP-callOk : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  → WdCall X S call tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack svm.sBPF.InsFull.withdrawP db L
+unfolding svm.sBPF.InsFull.withdrawP svm.sBPF.Examples.seqs CallOkI svm.sBPF.Opt.Fast.noInv allNI
+withdrawP-callOk X S call tx stack wc db L =
+  let RQ = svm.sBPF.Examples.req in let W = svm.sBPF.Prog.writable in let E_ACCDATA = svm.sBPF.Ins.E_ACCDATA in
+  let br : ℕ → ℕ → Prog = λ g t. svm.sBPF.Examples.seqs [ set 19 (lit g), ite (svm.sBPF.Ins.vne (loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke t true) (svm.sBPF.InsFull.wInvoke t false) ] in
+  let pre : List Prog = [ RQ (W 3) E_ACCDATA, RQ (W 4) E_ACCDATA, RQ (W 5) E_ACCDATA, RQ (W 7) E_ACCDATA
+          , RQ (svm.sBPF.Ins.vor (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN) (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN22)) 120 ] in
+  let v1 = svm.sBPF.Ins.veq (loc 1) (lit 0) in
+  let tl : List Prog = [ ite v1 (br 9 svm.sBPF.InsFull.TAG_INS) (br 25 svm.sBPF.InsFull.TAG_BUF) ] in
+  callOk-seqs-app X S call tx stack svm.sBPF.InsFull.withdrawPre svm.sBPF.InsFull.withdrawInv withdrawPre-ni
+    (λ db1 L1. (ite-both X S call tx stack (svm.sBPF.Ins.vlt (lit 0) (loc 13)) (svm.sBPF.Examples.seqs (pre ++ tl)) skip db1 L1
+       (callOk-seqs-app X S call tx stack pre tl refl
+          (λ db2 L2. (ite-both X S call tx stack v1 (br 9 svm.sBPF.InsFull.TAG_INS) (br 25 svm.sBPF.InsFull.TAG_BUF) db2 L2
+              (wd-branch X S call tx stack wc svm.sBPF.InsFull.TAG_INS 9 (inl refl) db2 L2)
+              (wd-branch X S call tx stack wc svm.sBPF.InsFull.TAG_BUF 25 (inr refl) db2 L2), λ r e. svm.sBPF.Isa.u0)) db1 L1)
+       svm.sBPF.Isa.u0,
+     λ r e. callOk-noInv X S call tx stack (svm.sBPF.Examples.seqs [ svm.sBPF.Prog.log5 (lit 53) (loc 4) (loc 13) (loc 15) (loc 11) ]) refl r.0 r.1))
+    db L
+
+
+-- ---- THE WHOLE MODULE ON A WITHDRAW INSTRUCTION (op byte 2): only Withdraw's CPI is asked for
+pub insFull-callOk-wd : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 2 → WdCall X S call tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack svm.sBPF.InsFull.insFull db L
+unfolding svm.sBPF.InsFull.insFull svm.sBPF.Examples.seqs CallOkI svm.sBPF.Opt.Fast.noInv svm.sBPF.Prog.b2n
+insFull-callOk-wd X S call tx stack op wc db L =
+  (callOk-noInv X S call tx stack (svm.sBPF.Examples.req (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.ixlen) svm.sBPF.Ins.E_IXDATA) refl db L,
+   λ r1 e1. (callOk-noInv X S call tx stack (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) refl r1.0 r1.1,
+   λ r2 e2. let o0 : r2.1 0 ≡ 2 = set-op X r1.0 r1.1 r2 e2 ∙ op in
+     let K : Prog → Type 0 = λ p. CallOkI X S call tx stack p r2.0 r2.1 in
+     let D3 : Prog = ite (svm.sBPF.Ins.veq (loc 0) (lit 3)) svm.sBPF.Ins.closeP
+       (ite (svm.sBPF.Ins.veq (loc 0) (lit 4)) svm.sBPF.Ins.requestP (ite (svm.sBPF.Ins.veq (loc 0) (lit 5)) svm.sBPF.Ins.cancelP (svm.sBPF.Prog.fail svm.sBPF.Ins.E_INSTR))) in
+     let D2 : Prog = ite (svm.sBPF.Ins.veq (loc 0) (lit 2)) svm.sBPF.InsFull.withdrawP D3 in
+     (λ x ex. std.Path.subst (λ c. cond c (K (ite (svm.sBPF.Ins.veq (loc 0) (lit 1)) svm.sBPF.InsFull.depositP D2)) (K svm.sBPF.InsFull.initP))
+          (sym (ap (λ z. eqb z 0) (ok-inj _ _ (sym ex ∙ ev-op X r2.0 r2.1 0 2 o0))))
+        (λ y ey. std.Path.subst (λ c. cond c (K D2) (K svm.sBPF.InsFull.depositP)) (sym (ap (λ z. eqb z 0) (ok-inj _ _ (sym ey ∙ ev-op X r2.0 r2.1 1 2 o0))))
+          (λ w ew. std.Path.subst (λ c. cond c (K D3) (K svm.sBPF.InsFull.withdrawP)) (sym (ap (λ z. eqb z 0) (ok-inj _ _ (sym ew ∙ ev-op X r2.0 r2.1 2 2 o0))))
+             (withdrawP-callOk X S call tx stack wc r2.0 r2.1))),
+      λ r3 e3. svm.sBPF.Isa.u0)))

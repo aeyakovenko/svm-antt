@@ -118,8 +118,8 @@ abbrev pub wInvoke : ℕ → Bool → Prog
 wInvoke tag dl = invoke 9 (coreMetas 0) [ dv 1 (loc 19), dv 8 (loc 13) ]
   (std.Bool.cond dl [ sVal (lit tag), sKey 4, sFld 0 8 8, sFld 0 152 8, sFld 0 4 1 ] [ sVal (lit tag), sKey 4, sFld 0 8 8, sFld 0 4 1 ])
 
-abbrev pub withdrawL : List Prog
-withdrawL =
+abbrev pub withdrawPre : List Prog
+withdrawPre =
   [ peekK
   , req (vand (vle (lit 10) nacc) (vle (lit 9) ixlen)) E_IXDATA
   , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
@@ -169,8 +169,12 @@ withdrawL =
       (seqs [ set 18 (bin osub (dat 1 8 (lit 88)) (loc 4)), wfld 1 8 (lit 88) (loc 18)
             , ite (veq (loc 18) (lit 0))
                 (seqs [ wfld 1 8 (lit 112) (lit 0), wfld 1 8 (lit 96) (lit 0), wfld 1 8 (lit 120) (lit 0) ])
-                (wfld 1 8 (lit 120) (bin osub (dat 1 8 (lit 120)) (loc 10))) ]) skip
-  , ite (vlt (lit 0) (loc 13))
+                (wfld 1 8 (lit 120) (bin osub (dat 1 8 (lit 120)) (loc 10))) ]) skip ]
+
+-- the payout CPI (Core op 9 / 25, tag in local 19) and the event
+abbrev pub withdrawInv : List Prog
+withdrawInv =
+  [ ite (vlt (lit 0) (loc 13))
       (seqs [ req (writable 3) E_ACCDATA, req (writable 4) E_ACCDATA, req (writable 5) E_ACCDATA, req (writable 7) E_ACCDATA
             , req (vor (keyIs 8 TOKEN) (keyIs 8 TOKEN22)) 120
             , ite (veq (loc 1) (lit 0))
@@ -178,6 +182,9 @@ withdrawL =
                 (seqs [ set 19 (lit 25), ite (vne (loc 9) (lit 0)) (wInvoke TAG_BUF true) (wInvoke TAG_BUF false) ]) ])
       skip
   , log5 (lit 53) (loc 4) (loc 13) (loc 15) (loc 11) ]
+
+abbrev pub withdrawL : List Prog
+withdrawL = std.List.◌++◌ withdrawPre withdrawInv
 
 unfoldable pub withdrawP : Prog
 withdrawP = seqs withdrawL
