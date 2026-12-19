@@ -342,3 +342,17 @@ in-eq C a b c h e = rw (sym e) h
 
 pub spec-eq : (C : Cfg) (a b : ℕ) (c : List Insn) (P Q R : St → Type 0) → Spec C a c P Q R → b ≡ a → Spec C b c P Q R
 spec-eq C a b c P Q R h e = rw e h
+
+-- a fact about no state rides along
+pub spec-pure : (C : Cfg) (o : ℕ) (c : List Insn) (P Q R : St → Type 0) (F : Type 0)
+  → Spec C o c P Q R → Spec C o c (λ s. P s × F) (λ t. Q t × F) (λ t. R t × F)
+spec-pure C o c P Q R F h s e p = go (h s e p.0)
+  where
+    go : ((t : St) × Reach C s t × (((t.pc ≡ o + length c) × Q t) ⊎ R t)) → (t : St) × Reach C s t × (((t.pc ≡ o + length c) × (Q t × F)) ⊎ (R t × F))
+    go (t, r, inl (a, q)) = (t, r, inl (a, (q, p.1)))
+    go (t, r, inr x) = (t, r, inr (x, p.1))
+
+-- a fact about no state may be assumed while proving the block
+pub spec-hyp : (C : Cfg) (o : ℕ) (c : List Insn) (P Q R : St → Type 0) (F : Type 0)
+  → (F → Spec C o c P Q R) → Spec C o c (λ s. P s × F) (λ t. Q t × F) (λ t. R t × F)
+spec-hyp C o c P Q R F h s e p = spec-pure C o c P Q R F (h p.1) s e p

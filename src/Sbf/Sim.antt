@@ -158,3 +158,10 @@ pub st-input : (C : Cfg) (s : St) (w b r off x : ℕ) → s.regs b ≡ MMI + x �
   → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = record s.mem { input = wr w s.mem.input (x + off) (s.regs r) } }
 st-input C s w b r off x e a c l k =
   svm.Sbf.Hoare.exec-stx C s w b r off _ (rw (e, svm.Sbf.Hoare.input-addr x off a c) (svm.Sbf.Hoare.store-input C s.mem w (x + off) (s.regs r) l c k))
+
+-- the temporaries below d of an extended frame
+pub tmp-pop : (T : ℕ → ℕ) (d x : ℕ) (st : List ℕ) → Tmp (svm.Sbf.Prog.setL T d x) (suc d) st → Tmp T d st
+tmp-pop T d x st h t c = h t omega ∙ rw (setL-at T d x t, (eqb-eq-false_iff t d).1 (λ e. absurd omega)) refl
+
+pub tmp-top : (T : ℕ → ℕ) (d x : ℕ) (st : List ℕ) → Tmp (svm.Sbf.Prog.setL T d x) (suc d) st → rd 8 st (TMPB + 8 * d) ≡ x
+tmp-top T d x st h = h d omega ∙ rw (setL-at T d x d, svm.Account.eqb-refl d) refl

@@ -13,10 +13,10 @@ from svm.Bytes use rd, wr
 from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen, Res, ok, err, bind
 from svm.Serial use image, slotAddr, firstIdx
 from svm.Sbf.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
-from svm.Sbf.Hoare use Spec, In, in-eq, spec-eq, spec-seq, spec-one, spec-mono, spec-guard, spec-skip, spec-ite, spec-ex, iteB, gblk, in-l, in-r
+from svm.Sbf.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-one, spec-mono, spec-guard, spec-skip, spec-ite, spec-ex, iteB, gblk, in-l, in-r
 from svm.Sbf.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-same, setR-other
 from svm.Sbf.Prog use Val, Loc, ev, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin
-from svm.Sbf.Compile use cv, NACCB, IXLENB
+from svm.Sbf.Compile use cv, NACCB, IXLENB, TMPB
 
 -- well-formed widths
 unfoldable pub isW : ℕ → Bool
@@ -699,6 +699,85 @@ opc-ok X C db L T d o svm.Sbf.Prog.omod x y R a b h =
        (λ s p g. (x % y, unfold svm.Sbf.Isa.alu in rw (g.0.0, g.0.1, g.1) refl, unfold setR in rw g.1 refl)))
     (λ s e p. (p.0.0.0, (λ c. (p.0, let ey : eqb y 0 ≡ true = rw (sym p.1.1) (unfold svm.Sbf.Isa.sext32 in c) in rw (ey, p.1.0) refl)),
        (λ c. (p.0, (p.1, rw (sym p.1.1) (unfold svm.Sbf.Isa.sext32 in c))))))
+
+-- ---- binary operators
+pub wf-bin : (op : svm.Sbf.Prog.Op) (a b : Val) (d : ℕ) → wfV (bin op a b) d ≡ true → (d < 32) × (wfV a d ≡ true) × (wfV b (suc d) ≡ true)
+unfolding wfV
+wf-bin op a b d h = (lt-of (and-l {a = ltb d 32} h), and-l (and-r {a = ltb d 32} h), and-r (and-r {a = ltb d 32} h))
+
+pub ev-bin : (X : Ctx) (db : Db) (L : Loc) (op : svm.Sbf.Prog.Op) (a b : Val) (x y : ℕ) → ev (envOf X) db L a ≡ ok x → ev (envOf X) db L b ≡ ok y
+  → ev (envOf X) db L (bin op a b) ≡ ok (svm.Sbf.Prog.binop op x y)
+unfolding ev
+ev-bin X db L op a b x y ha hb = rw (ha, hb) refl
+
+pub ev-bin-errb : (X : Ctx) (db : Db) (L : Loc) (op : svm.Sbf.Prog.Op) (a b : Val) (x c : ℕ) → ev (envOf X) db L a ≡ ok x → ev (envOf X) db L b ≡ err c
+  → ev (envOf X) db L (bin op a b) ≡ err c
+unfolding ev
+ev-bin-errb X db L op a b x c ha hb = rw (ha, hb) refl
+
+pub ev-bin-erra : (X : Ctx) (db : Db) (L : Loc) (op : svm.Sbf.Prog.Op) (a b : Val) (c : ℕ) → ev (envOf X) db L a ≡ err c
+  → ev (envOf X) db L (bin op a b) ≡ err c
+unfolding ev
+ev-bin-erra X db L op a b c ha = rw ha refl
+
+pub cv-bin : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (op : svm.Sbf.Prog.Op) (a b : Val) (d o : ℕ) → WfX X → CfgOk X C
+  → wfV (bin op a b) d ≡ true → In C o (cv (bin op a b) d)
+  → Spec C o (cv a d) (Pre X db L T d) (PostV X db L T d a) (FailV X db L a)
+  → ((T' : ℕ → ℕ) → Spec C (o + length (cv a d) + 1) (cv b (suc d)) (Pre X db L T' (suc d)) (PostV X db L T' (suc d) b) (FailV X db L b))
+  → Spec C o (cv (bin op a b) d) (Pre X db L T d) (PostV X db L T d (bin op a b)) (FailV X db L (bin op a b))
+unfolding cv setR wfV
+cv-bin X C db L T op a b d o wx co wf h iha ihb =
+  let wb = wf-bin op a b d wf in
+  let dl : d < 32 = wb.0 in
+  let tb : TMPB + 8 * d + 8 ≤ 4096 = omega dl in
+  let A : List Insn = cv a d in
+  let S : List Insn = [ stx 8 10 1 (61440 + (TMPB + 8 * d)) ] in
+  let B : List Insn = cv b (suc d) in
+  let M : List Insn = [ alu64 amov 2 (reg 1) ] in
+  let Ld : List Insn = [ ldx 8 1 10 (61440 + (TMPB + 8 * d)) ] in
+  let O : List Insn = svm.Sbf.Compile.opc op in
+  let r4 : List Insn = Ld ++ O in
+  let r3 : List Insn = M ++ r4 in
+  let r2 : List Insn = B ++ r3 in
+  let r1 : List Insn = S ++ r2 in
+  let oB = o + length A + 1 in
+  let FX : ℕ → Type 0 = λ x. (ev (envOf X) db L a ≡ ok x) × (x < U64) in
+  let MX : ℕ → St → Type 0 = λ x t. Pre X db L (svm.Sbf.Prog.setL T d x) (suc d) t × FX x in
+  let hS = in-l C (o + length A) S r2 (in-r C o A r1 h) in
+  let h2 = in-r C (o + length A) S r2 (in-r C o A r1 h) in
+  spec-seq C o A r1 _ (PostV X db L T d a) _ _
+    (spec-mono C o A _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0, ev-bin-erra X db L op a b (t.regs 0) p.1)) iha)
+  (spec-seq C (o + length A) S r2 _ (λ t. (x : ℕ) × MX x t) _ _
+    (spec-stf X C db L (o + length A) 1 (TMPB + 8 * d) _ _ _ tb hS (λ s p.
+       let xl = ev-lt X db L a d wx p.0.5 p.0.6 wb.1 (s.regs 1) p.2 in
+       (p.0, (s.regs 1, (((p.0.0, p.0.1, p.0.2, p.0.3, svm.Sbf.Sim.frm-wr X L s.mem.stack 8 (TMPB + 8 * d) (s.regs 1) (inl (omega, omega)) p.0.4, p.0.5, p.0.6),
+          svm.Sbf.Sim.tmp-push T d (s.regs 1) s.mem.stack dl xl p.0.4.0 p.1), (p.2, xl))))))
+  (spec-ex C (o + length A + 1) r2 MX _ _ (λ x.
+    spec-seq C oB B r3 _ (λ t. PostV X db L (svm.Sbf.Prog.setL T d x) (suc d) b t × FX x) _ _
+      (spec-mono C oB B _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0.0, ev-bin-errb X db L op a b x (t.regs 0) p.1.0 p.0.1))
+        (spec-pure C oB B _ _ _ (FX x) (ihb (svm.Sbf.Prog.setL T d x))))
+    (let T' = svm.Sbf.Prog.setL T d x in
+     let oM = oB + length B in
+     let MY : ℕ → St → Type 0 = λ y t. RS X db L T' (suc d) t × (t.regs 2 ≡ y) × (ev (envOf X) db L b ≡ ok y) × (y < U64) × FX x in
+     let F2 : ℕ → Type 0 = λ y. (ev (envOf X) db L a ≡ ok x) × (ev (envOf X) db L b ≡ ok y) × (x < U64) × (y < U64) in
+     let hM = in-l C oM M r4 (in-r C oB B r3 (in-eq C _ oB r2 (in-r C (o + length A) S r2 (in-r C o A r1 h)) omega)) in
+     let h4 = in-r C oM M r4 (in-r C oB B r3 (in-eq C _ oB r2 (in-r C (o + length A) S r2 (in-r C o A r1 h)) omega)) in
+     spec-seq C oM M r4 _ (λ t. (y : ℕ) × MY y t) _ _
+       (spec-alu C oM amov 2 (reg 1) _ _ _ hM (λ s p.
+          let yl = ev-lt X db L b (suc d) wx p.0.0.5 p.0.0.6 wb.2 (s.regs 1) p.0.2 in
+          (p.0.0.0, s.regs 1, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in ap some (native.Nat.mod-eq_of_lt yl),
+           (s.regs 1, ((rep-reg X db L s (suc s.pc) 2 (s.regs 1) (λ z. absurd omega) p.0.0, p.0.1), refl, p.0.2, yl, p.1)))))
+     (spec-ex C (oM + 1) r4 MY _ _ (λ y.
+       spec-seq C (oM + 1) Ld O _ (λ t. (RS X db L T' (suc d) t × XY x y t) × F2 y) _ _
+         (spec-ldf X C db L (oM + 1) 1 (TMPB + 8 * d) _ _ _ tb (in-l C (oM + 1) Ld O h4) (λ s p.
+            (p.0.0, (((rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.stack (TMPB + 8 * d)) (λ z. absurd omega) p.0.0, p.0.1),
+              (svm.Sbf.Sim.tmp-top T d x s.mem.stack p.0.1, p.1)), (p.4.0, p.2, p.4.1, p.3)))))
+         (spec-mono C (oM + 1 + 1) O _ _ _ _ _ _ (λ s p. p)
+            (λ t p. (p.0.0.0, svm.Sbf.Sim.tmp-pop T d x t.mem.stack p.0.0.1, ev-bin X db L op a b x y p.1.0 p.1.1 ∙ ap ok (sym p.0.1)))
+            (λ t p. p.0)
+            (spec-hyp C (oM + 1 + 1) O _ _ _ (F2 y) (λ f.
+               opc-ok X C db L T' (suc d) (oM + 1 + 1) op x y (FailV X db L (bin op a b)) f.2 f.3
+                  (in-eq C _ (oM + 1 + 1) O (in-r C (oM + 1) Ld O h4) omega))))))))))
 
 pub cv-ok : (X : Ctx) (C : Cfg) (v : Val) (d o : ℕ) → WfX X → CfgOk X C → wfV v d ≡ true → In C o (cv v d)
   → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cv v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
