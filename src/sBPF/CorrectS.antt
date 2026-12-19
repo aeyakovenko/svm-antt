@@ -258,7 +258,11 @@ pc-ite-all cl v a b = svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (ite v a b
 abbrev pub AccS : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → List ℕ → List ℕ → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List svm.sBPF.Prog.Seed → Db → svm.sBPF.Prog.Loc → Type 0
 AccS X S tx stack pid ms ds sd db L = svm.sBPF.Sim.Same X.db0 db → (cu : ℕ) → svm.sBPF.CorrectI.CPI_COST ≤ cu
   → (c3 : ℕ) × svm.Runtime.CpiImage.Stages S tx stack X.ix (λ k. length (X.db0 k).bytes) cu db (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds) (svm.sBPF.CpiSeeds.sgB X db L sd) c3
-    × (cu - svm.sBPF.CorrectI.CPI_COST ≤ c3)
+    × (cu - svm.sBPF.CorrectI.CPI_COST + X.cuse (svm.Runtime.CpiStep.cixOf X.ix (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds)) db ≤ c3)
+
+-- THE CALLEE'S COMPUTE UNITS: at most B on every call (the callee premise; the model's `cuse`)
+abbrev pub CUB : svm.sBPF.Sim.Ctx → ℕ → Type 0
+CUB X B = (cix : Ix) (d : Db) → X.cuse cix d ≤ B
 
 pub charge-ok : (m c : ℕ) → c ≤ m → svm.Runtime.Budget.charge m c ≡ ok (m - c)
 unfolding svm.Runtime.Budget.charge
@@ -272,12 +276,13 @@ pub acc-of : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List �
   → svm.Runtime.Invoke.push stack (key X.ix pid) true ≡ ok 0
   → (y : ℕ) × (svm.Runtime.CpiStep.translate db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) (λ k. length (db k).bytes) (λ k. false)
        (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms))) ≡ ok y)
+  → (B : ℕ) → CUB X B
   → svm.Runtime.Budget.INVOKE_UNITS + (length (svm.sBPF.CpiEnc.datB X db L ds) / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix ms) / 250)
       + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) / 250
-         + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
+         + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) + B ≤ svm.sBPF.CorrectI.CPI_COST
   → AccS X S tx stack pid ms ds [] db L
 unfolding svm.Runtime.Invoke.cpiChecks svm.Runtime.Invoke.signPdas
-acc-of X S tx stack pid ms ds db L kn pv pk ps tr cb sm0 cu kc =
+acc-of X S tx stack pid ms ds db L kn pv pk ps tr B ub cb sm0 cu kc =
   let mt = svm.sBPF.CpiDec.expMetas X.ix ms in
   let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf mt) in
   let a1 = svm.Runtime.Budget.INVOKE_UNITS in
@@ -286,7 +291,7 @@ acc-of X S tx stack pid ms ds db L kn pv pk ps tr cb sm0 cu kc =
   let c1 = cu - a1 in let c2 = c1 - a2 in let c3 = c2 - a3 in
   (c3, (c1, charge-ok cu a1 (omega (cb, kc)), c2, charge-ok c1 a2 (omega (cb, kc)), [],
         rw (kn, pv, pk) refl, charge-ok c2 a3 (omega (cb, kc)), tr.0, tr.1, 0,
-        rw (svm.Account.eqb-refl (svm.Runtime.Ixn.lsum db [] ks)) ps), omega (cb, kc))
+        rw (svm.Account.eqb-refl (svm.Runtime.Ixn.lsum db [] ks)) ps), omega (cb, kc, ub (svm.Runtime.CpiStep.cixOf X.ix (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds)) db))
 
 -- the same with one signer seed list: its PDA (under the runtime's hash S) is the signer the privileges allow
 pub acc-sd : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField)
@@ -298,12 +303,13 @@ pub acc-sd : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List �
   → svm.Runtime.Invoke.push stack (key X.ix pid) true ≡ ok 0
   → (y : ℕ) × (svm.Runtime.CpiStep.translate db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) (λ k. length (db k).bytes) (λ k. false)
        (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms))) ≡ ok y)
+  → (B : ℕ) → CUB X B
   → svm.Runtime.Budget.INVOKE_UNITS + (length (svm.sBPF.CpiEnc.datB X db L ds) / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix ms) / 250)
       + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) / 250
-         + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
+         + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) + B ≤ svm.sBPF.CorrectI.CPI_COST
   → AccS X S tx stack pid ms ds sd db L
 unfolding svm.Runtime.Invoke.cpiChecks svm.Runtime.Invoke.signPdas
-acc-sd X S tx stack pid ms ds sd db L ss a hs hl hc kn pv pk ps tr cb sm0 cu kc =
+acc-sd X S tx stack pid ms ds sd db L ss a hs hl hc kn pv pk ps tr B ub cb sm0 cu kc =
   let mt = svm.sBPF.CpiDec.expMetas X.ix ms in
   let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf mt) in
   let a1 = svm.Runtime.Budget.INVOKE_UNITS in
@@ -312,7 +318,7 @@ acc-sd X S tx stack pid ms ds sd db L ss a hs hl hc kn pv pk ps tr cb sm0 cu kc 
   let c1 = cu - a1 in let c2 = c1 - a2 in let c3 = c2 - a3 in
   (c3, (c1, charge-ok cu a1 (omega (cb, kc)), c2, charge-ok c1 a2 (omega (cb, kc)), a ∷ [],
         rw (hs, (native.Bool.leb-eq-true_iff (length ss) 16).1 hl, hc, kn, pv, pk) refl, charge-ok c2 a3 (omega (cb, kc)), tr.0, tr.1, 0,
-        rw (svm.Account.eqb-refl (svm.Runtime.Ixn.lsum db [] ks)) ps), omega (cb, kc))
+        rw (svm.Account.eqb-refl (svm.Runtime.Ixn.lsum db [] ks)) ps), omega (cb, kc, ub (svm.Runtime.CpiStep.cixOf X.ix (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds)) db))
 
 pub datB-len : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (ds : List svm.sBPF.Prog.DField) → length (svm.sBPF.CpiEnc.datB X db L ds) ≡ svm.sBPF.Compile.dataLen ds
 unfolding svm.sBPF.CpiEnc.datB svm.sBPF.Compile.dataLen
@@ -341,25 +347,26 @@ pub acc-db0 : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List 
   → svm.Runtime.Invoke.push stack (key X.ix pid) true ≡ ok 0
   → (y : ℕ) × (svm.Runtime.CpiStep.translate X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) (λ k. length (X.db0 k).bytes) (λ k. false)
        (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms))) ≡ ok y)
+  → (B : ℕ) → CUB X B
   → svm.Runtime.Budget.INVOKE_UNITS + (svm.sBPF.Compile.dataLen ds / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix ms) / 250)
       + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) / 250
-         + svm.Runtime.CpiStep.accCost X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
+         + svm.Runtime.CpiStep.accCost X.db0 (λ k. length (X.db0 k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) + B ≤ svm.sBPF.CorrectI.CPI_COST
   → (db : Db) (L : svm.sBPF.Prog.Loc) → AccS X S tx stack pid ms ds [] db L
-acc-db0 X S tx stack pid ms ds kn pv pk ps tr cb db L sm =
+acc-db0 X S tx stack pid ms ds kn pv pk ps tr B ub cb db L sm =
   let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) in
   acc-of X S tx stack pid ms ds db L kn pv pk ps
     (tr.0, translate-same X.db0 db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) ks sm ∙ tr.1)
-    (rw (datB-len X db L ds, accCost-same X.db0 db ks sm) cb) sm
+    B ub (rw (datB-len X db L ds, accCost-same X.db0 db ks sm) cb) sm
 
 pub sys-okS : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (q : ℕ) (db : Db) (L : svm.sBPF.Prog.Loc) (A : Db) (st0 : List ℕ)
   → svm.sBPF.Correct.WfX X → svm.sBPF.RtLift.NX X.db0 X.ix.prog → svm.sBPF.CpiEnc.WfInv pid ms ds sd → svm.sBPF.CpiSeeds.SdIn X sd → svm.sBPF.CpiEnc.wfSdX sd ≡ true
-  → svm.sBPF.CorrectI.CallAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack pid ms ds db L → AccS X S tx stack pid ms ds sd db L
+  → svm.sBPF.CorrectI.CallAt X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack pid ms ds db L → AccS X S tx stack pid ms ds sd db L
   → svm.sBPF.CorrectI.CPI_COST ≤ K
   → svm.sBPF.Hoare.In (svm.Runtime.sBPFHost.rtCfg S code ro) q [ svm.sBPF.Isa.syscall svm.sBPF.Host.H_INVOKE ]
   → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) q [ svm.sBPF.Isa.syscall svm.sBPF.Host.H_INVOKE ] 1
-      (λ t. svm.sBPF.CorrectI.MB X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) db L pid ms ds sd A st0 t × (K ≤ t.hs.hs.cu))
-      (PostI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) true (invoke pid ms ds sd) db L)
+      (λ t. svm.sBPF.CorrectI.MB X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) db L pid ms ds sd A st0 t × (K ≤ t.hs.hs.cu))
+      (PostI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) true (invoke pid ms ds sd) db L)
       (FailI true X (invoke pid ms ds sd) db L)
 unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.sysRet svm.sBPF.Isa.fetch postCl costP
 sys-okS {K = K} S tx stack ro X code pid ms ds sd q db L A st0 wx nx wi si wsx ca ac kk h =
@@ -369,13 +376,13 @@ sys-okS {K = K} S tx stack ro X code pid ms ds sd q db L A st0 wx nx wi si wsx c
     let cs = ca rep.5 in
     let ha : svm.sBPF.RtLift.AgB X.ix t.hs.acc db = std.Path.subst (λ a. svm.sBPF.RtLift.AgB X.ix a db) (sym z.1.2) z.0.1.0 in
     let acc = ac rep.5 t.hs.hs.cu (omega (kk, zz.1)) in
-    (rep.0, go t e z zz.1 acc.0 acc.2 rep (svm.sBPF.CpiRun.cpi-stepS S tx stack ro X db L t pid ms ds sd st0 acc.0 wx wi rep z.1.1 ha z.1.0.0 z.0.0.1 z.0.0.2 z.0.1.1 z.0.0.3 (λ e. (z.0.0.4 wsx, si, z.0.1.1)) cs.0 cs.1 acc.1)))
+    (rep.0, go t e z zz.1 (acc.0 - X.cuse (svm.Runtime.CpiStep.cixOf X.ix (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds)) db) (omega acc.2) rep (svm.sBPF.CpiRun.cpi-stepS S tx stack ro X db L t pid ms ds sd st0 acc.0 wx wi rep z.1.1 ha z.1.0.0 z.0.0.1 z.0.0.2 z.0.1.1 z.0.0.3 (λ e. (z.0.0.4 wsx, si, z.0.1.1)) cs.0 cs.1 acc.1 (omega acc.2))))
   where
-    go : (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → t.pc ≡ q → svm.sBPF.CorrectI.MB X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) db L pid ms ds sd A st0 t
+    go : (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → t.pc ≡ q → svm.sBPF.CorrectI.MB X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) db L pid ms ds sd A st0 t
       → K ≤ t.hs.hs.cu → (c3 : ℕ) → t.hs.hs.cu - svm.sBPF.CorrectI.CPI_COST ≤ c3 → svm.sBPF.Sim.Rep X db L t
       → svm.sBPF.CpiRun.CpiOutS S ro X db L (invoke pid ms ds sd) c3 t
       → (((svm.sBPF.Isa.sysRet t (svm.Runtime.sBPFHost.rtHostC S ro svm.sBPF.Host.H_INVOKE t.regs t.mem t.hs)).pc ≡ q + 1)
-          × PostI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) true (invoke pid ms ds sd) db L (svm.sBPF.Isa.sysRet t (svm.Runtime.sBPFHost.rtHostC S ro svm.sBPF.Host.H_INVOKE t.regs t.mem t.hs)))
+          × PostI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) true (invoke pid ms ds sd) db L (svm.sBPF.Isa.sysRet t (svm.Runtime.sBPFHost.rtHostC S ro svm.sBPF.Host.H_INVOKE t.regs t.mem t.hs)))
         ⊎ FailI true X (invoke pid ms ds sd) db L (svm.sBPF.Isa.sysRet t (svm.Runtime.sBPFHost.rtHostC S ro svm.sBPF.Host.H_INVOKE t.regs t.mem t.hs))
     go t e z kc c3 c3l rep (inl w) = inr (inr (rw w.1 refl, (w.0, w.2)))
     go t e z kc c3 c3l rep (inr w) =
@@ -420,15 +427,15 @@ fwd-pre pid ms ds sd =
 pub invS : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (o : ℕ) (db : Db) (L : svm.sBPF.Prog.Loc)
   → svm.sBPF.Correct.WfX X → svm.sBPF.RtLift.NX X.db0 X.ix.prog
-  → svm.sBPF.CpiEnc.WfInv pid ms ds sd → svm.sBPF.CpiSeeds.SdIn X sd → svm.sBPF.CpiEnc.wfSdX sd ≡ true → svm.sBPF.CorrectI.CallAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack pid ms ds db L → AccS X S tx stack pid ms ds sd db L
+  → svm.sBPF.CpiEnc.WfInv pid ms ds sd → svm.sBPF.CpiSeeds.SdIn X sd → svm.sBPF.CpiEnc.wfSdX sd ≡ true → svm.sBPF.CorrectI.CallAt X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack pid ms ds db L → AccS X S tx stack pid ms ds sd db L
   → svm.sBPF.CorrectI.CPI_COST ≤ K
   → svm.sBPF.Hoare.In (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (invoke pid ms ds sd))
   → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (invoke pid ms ds sd)) (svm.sBPF.CorrectP.insnP (invoke pid ms ds sd))
-      (PreI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) true db L)
-      (PostI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) true (invoke pid ms ds sd) db L) (FailI true X (invoke pid ms ds sd) db L)
+      (PreI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) true db L)
+      (PostI true K X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) true (invoke pid ms ds sd) db L) (FailI true X (invoke pid ms ds sd) db L)
 unfolding svm.sBPF.Compile.cp svm.sBPF.Compile.cpInvoke svm.sBPF.CorrectP.insnP
 invS {K = K} S tx stack ro X code pid ms ds sd o db L wx nx wi si wsx ca ac kk h =
-  let CP = svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0 in
+  let CP = svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0 in
   let C1 = svm.sBPF.RtLift.refCfgZ X code ro in
   let C2 = svm.Runtime.sBPFHost.rtCfg S code ro in
   let A1 : List svm.sBPF.Isa.Insn = svm.sBPF.Compile.cpPre pid ms ds sd in
@@ -468,7 +475,7 @@ invS {K = K} S tx stack ro X code pid ms ds sd o db L wx nx wi si wsx ca ac kk h
   where
     fm : (A : Db) (st0 : List ℕ) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
       → (((svm.sBPF.CorrectP.FailS X (invoke pid ms ds sd) db L (svm.sBPF.Lift.dn t) × svm.sBPF.CorrectI.FB X db A st0)
-          × (svm.sBPF.RtLift.RtIA X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.callee) tx stack ro X.ix X.db0) A t.hs × (K ≤ t.hs.hs.cu))) ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × ⊥))
+          × (svm.sBPF.RtLift.RtIA X (svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack ro X.ix X.db0) A t.hs × (K ≤ t.hs.hs.cu))) ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × ⊥))
       → FailI true X (invoke pid ms ds sd) db L t
     fm A st0 t (inl z) = inl (z.0.0.0, z.0.0.1)
     fm A st0 t (inr f) = absurd f.1
@@ -492,7 +499,7 @@ unfoldable pub OkAt : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → (List ℕ →
 OkAt X S call tx stack (seq a b) db L = OkAt X S call tx stack a db L × ((r : PS) → exec (svm.sBPF.Sim.envOf X) a (db, L) ≡ ok r → OkAt X S call tx stack b r.0 r.1)
 OkAt X S call tx stack (ite v a b) db L = (x : ℕ) → svm.sBPF.Prog.ev (svm.sBPF.Sim.envOf X) db L v ≡ ok x
   → cond (eqb x 0) (OkAt X S call tx stack b db L) (OkAt X S call tx stack a db L)
-OkAt X S call tx stack (invoke pid ms ds sd) db L = svm.sBPF.CpiSeeds.SdIn X sd × (svm.sBPF.CpiEnc.wfSdX sd ≡ true) × (call ≡ svm.Runtime.CpiStep.liftC X.callee)
+OkAt X S call tx stack (invoke pid ms ds sd) db L = svm.sBPF.CpiSeeds.SdIn X sd × (svm.sBPF.CpiEnc.wfSdX sd ≡ true) × (call ≡ svm.Runtime.CpiStep.liftC X.cuse X.callee)
   × svm.sBPF.CorrectI.CallAt X S call tx stack pid ms ds db L × AccS X S tx stack pid ms ds sd db L
 OkAt X S call tx stack p db L = svm.sBPF.Isa.One
 
@@ -551,7 +558,7 @@ cpS-ok {K = K} S ro X code call tx stack (invoke pid ms ds sd) o cl db L wx nx h
   let wi = svm.sBPF.CorrectI.wfInv-of pid ms ds sd (and-r2 {a = cl} okh) in
   go wi call ck.2 cl ocl ck.3 h
   where
-    go : svm.sBPF.CpiEnc.WfInv pid ms ds sd → (call2 : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → call2 ≡ svm.Runtime.CpiStep.liftC X.callee
+    go : svm.sBPF.CpiEnc.WfInv pid ms ds sd → (call2 : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → call2 ≡ svm.Runtime.CpiStep.liftC X.cuse X.callee
       → (cl2 : Bool) → cl2 ≡ true → svm.sBPF.CorrectI.CallAt X S call2 tx stack pid ms ds db L
       → svm.sBPF.Hoare.In (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (invoke pid ms ds sd))
       → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (invoke pid ms ds sd)) (svm.sBPF.CorrectP.insnP (invoke pid ms ds sd))
@@ -735,7 +742,7 @@ abbrev pub wIx3 : Ix
 wIx3 = record { prog = 2; accs = 19 ∷ 13 ∷ []; signers = 13 ∷ []; writable = 19 ∷ 13 ∷ []; ixd = 3 ∷ []; slot = 5; slot_ok = omega }
 
 abbrev pub wX3 : svm.sBPF.Sim.Ctx
-wX3 = record { ix = wIx3; db0 = wDb; ts = 7; callee = λ cix d. err 0 }
+wX3 = record { ix = wIx3; db0 = wDb; ts = 7; callee = λ cix d. err 0; cuse = λ cix d. 0 }
 
 unfoldable pub resOut : Res Db → List ℕ
 resOut (ok g) = (g 19).lamports ∷ (g 13).lamports ∷ svm.Bytes.rd 4 (g 19).bytes 0 ∷ []

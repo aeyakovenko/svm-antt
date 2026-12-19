@@ -128,8 +128,10 @@ insFull-callOk-dep X S call tx stack op dc db L =
       λ r3 e3. svm.sBPF.Isa.u0)))
 
 -- a registry that runs the callee as is refines it
-pub callRef-lift : (callee : Ix → Db → Res Db) → svm.sBPF.CorrectI.CallRef (svm.Runtime.CpiStep.liftC callee) callee
-callRef-lift callee st c cix d r h = let b = bind-inv (callee cix d) _ r h in b.1 ∙ ap ok (ap (λ z. z.0) (ok-inj _ _ b.2))
+pub callRef-lift : (u : Ix → Db → ℕ) (callee : Ix → Db → Res Db) → svm.sBPF.CorrectI.CallRef (svm.Runtime.CpiStep.liftC u callee) callee
+callRef-lift u callee st c cix d r h =
+  let b0 = bind-inv (svm.Runtime.Budget.charge c (u cix d)) _ r h in
+  let b = bind-inv (callee cix d) _ r b0.2 in b.1 ∙ ap ok (ap (λ z. z.0) (ok-inj _ _ b.2))
 
 -- ==== WITHDRAW: its one CPI (Core op 9 / 25 by local 19, pool-PDA-signed, four seed variants)
 abbrev pub WdCall : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Type 0

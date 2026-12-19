@@ -23,26 +23,26 @@ okAt-seqs-app X S call tx stack (p ∷ ps) tl h k db L =
 -- Deposit's CPI premises and its stages, at the tag 8 / 24 in local 17
 abbrev pub DepAcc : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → List ℕ → List ℕ → Type 0
 DepAcc X S tx stack = (db : Db) (L : svm.sBPF.Prog.Loc) → (L 17 ≡ 8) ⊎ (L 17 ≡ 24)
-  → svm.sBPF.CorrectI.CallAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack 9 (svm.sBPF.InsFull.coreMetas 2) [ dv 1 (loc 17), dv 8 (loc 4) ] db L
+  → svm.sBPF.CorrectI.CallAt X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack 9 (svm.sBPF.InsFull.coreMetas 2) [ dv 1 (loc 17), dv 8 (loc 4) ] db L
     × AccS X S tx stack 9 (svm.sBPF.InsFull.coreMetas 2) [ dv 1 (loc 17), dv 8 (loc 4) ] [] db L
 
 pub depositP-okAt : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
-  → DepAcc X S tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack svm.sBPF.InsFull.depositP db L
+  → DepAcc X S tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → OkAt X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack svm.sBPF.InsFull.depositP db L
 unfolding svm.sBPF.InsFull.depositP svm.sBPF.Examples.seqs OkAt svm.sBPF.Opt.Fast.noInv svm.sBPF.CpiSeeds.SdIn svm.sBPF.CpiEnc.wfSdX
 depositP-okAt X S tx stack da db L =
-  okAt-seqs-app X S (svm.Runtime.CpiStep.liftC X.callee) tx stack svm.sBPF.InsFull.depositPre svm.sBPF.InsFull.depositInv svm.sBPF.InsCpi.depositPre-ni
-    (λ db1 L1. (noInv-at X S (svm.Runtime.CpiStep.liftC X.callee) tx stack (ite (svm.sBPF.Ins.veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))) refl db1 L1,
+  okAt-seqs-app X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack svm.sBPF.InsFull.depositPre svm.sBPF.InsFull.depositInv svm.sBPF.InsCpi.depositPre-ni
+    (λ db1 L1. (noInv-at X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack (ite (svm.sBPF.Ins.veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))) refl db1 L1,
        λ r e. let w = da r.0 r.1 (svm.sBPF.InsCpi.tag17 X db1 L1 r e) in
          ((svm.sBPF.Isa.u0, refl, refl, w.0, w.1),
-          λ r2 e2. noInv-at X S (svm.Runtime.CpiStep.liftC X.callee) tx stack (svm.sBPF.Examples.seqs [ svm.sBPF.Prog.log5 (lit 52) (loc 4) (loc 10) (loc 11) (loc 7) ]) refl r2.0 r2.1)))
+          λ r2 e2. noInv-at X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack (svm.sBPF.Examples.seqs [ svm.sBPF.Prog.log5 (lit 52) (loc 4) (loc 10) (loc 11) (loc 7) ]) refl r2.0 r2.1)))
     db L
 
 -- the whole module on a Deposit instruction
 pub insFull-okAt-dep : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
-  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → DepAcc X S tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack svm.sBPF.InsFull.insFull db L
+  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → DepAcc X S tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → OkAt X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack svm.sBPF.InsFull.insFull db L
 unfolding svm.sBPF.InsFull.insFull svm.sBPF.Examples.seqs OkAt svm.sBPF.Opt.Fast.noInv svm.sBPF.Prog.b2n
 insFull-okAt-dep X S tx stack op da db L =
-  let C = svm.Runtime.CpiStep.liftC X.callee in
+  let C = svm.Runtime.CpiStep.liftC X.cuse X.callee in
   (noInv-at X S C tx stack (svm.sBPF.Examples.req (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.ixlen) svm.sBPF.Ins.E_IXDATA) refl db L,
    λ r1 e1. (noInv-at X S C tx stack (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) refl r1.0 r1.1,
    λ r2 e2. let o0 : r2.1 0 ≡ 1 = svm.sBPF.InsCpi.set-op X r1.0 r1.1 r2 e2 ∙ op in
@@ -62,9 +62,9 @@ pub deposit-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runt
   → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
   → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → 30100 ≤ cu → DepAcc X S tx stack
   → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.CorrectS.RtOutS X svm.sBPF.InsFull.insFull t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
 deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
-  let r = svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
+  let r = svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
     (insFull-okAt-dep X S tx stack op da X.db0 (λ m. 0)) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb) in
   (r.0, r.2, r.3, r.4)
 
@@ -147,7 +147,7 @@ pub deposit-bytes : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.
   → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
   → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → 30100 ≤ cu → DepAcc X S tx stack
   → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × OutG X (svm.sBPF.InsSpec.deposit X.callee X.ix X.db0) t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
 deposit-bytes S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
   let eq = svm.sBPF.InsBridgeD.insFull-deposit (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (ixLen-op1 X.ix op) op in
   let r = deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da in

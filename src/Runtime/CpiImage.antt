@@ -392,14 +392,6 @@ unfolding svm.Runtime.CpiStep.cpiDb svm.Runtime.CpiStep.cpiStep
 cpiDb-call S call tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st =
   rw (st.1, st.3, st.5, st.6, st.8, svm.Runtime.CpiStep.syncIn-id ix.prog ix.writable db (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms)), st.10) refl
 
--- (E) the callee fails with c: so does the CPI
-pub cpiDb-err : (S : svm.Runtime.Pda.Sha) (callee : Ix → Db → svm.Account.Res Db) (tx stack : List ℕ) (ix : Ix)
-  (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (c3 c : ℕ)
-  → Stages S tx stack ix n0 cu db cid ms dat seeds c3 → callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.err c
-  → svm.Runtime.CpiStep.cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.err c
-cpiDb-err S callee tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 c st h =
-  cpiDb-call S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st ∙ rw h refl
-
 -- syncOut succeeds when no length grew past the realloc allowance
 pub syncOut-ok : (n0 : ℕ → ℕ) (ws : List ℕ) (db : Db) (v : View) (ks : List ℕ)
   → ((k : ℕ) → mem k ks ≡ true → mem k ws ≡ true → length (db k).bytes ≤ n0 k + svm.Runtime.Ixn.MAX_INCREASE)
@@ -412,36 +404,6 @@ syncOut-ok n0 ws db v (k ∷ ks) h = go (mem k ws) refl (λ u. syncOut-ok n0 ws 
       → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db v (k ∷ ks) ≡ svm.Account.ok v')
     go false t ih = rw t (ih v)
     go true t ih = rw (t, (leb-eq-true_iff _ _).1 (h k (rw (eqb-refl k) refl) t)) (ih _)
-
--- (O) the callee succeeds with post, growing nothing past the allowance: so does the CPI, with post
-pub cpiDb-ok : (S : svm.Runtime.Pda.Sha) (callee : Ix → Db → svm.Account.Res Db) (tx stack : List ℕ) (ix : Ix)
-  (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (c3 : ℕ) (post : Db)
-  → Stages S tx stack ix n0 cu db cid ms dat seeds c3 → callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.ok post
-  → ((k : ℕ) → mem k (svm.Runtime.Invoke.wKeys ms) ≡ true → length (post k).bytes ≤ n0 k + svm.Runtime.Ixn.MAX_INCREASE)
-  → (v : View) × (svm.Runtime.CpiStep.cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.ok v) × (v.live ≡ post)
-cpiDb-ok S callee tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 post st h hl =
-  let W : View = record (svm.Runtime.CpiStep.viewOf db cu rp ret0) { cu = c3; live = post; retProg = 0; ret = [] } in
-  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
-  let so = syncOut-ok n0 (svm.Runtime.Invoke.wKeys ms) post W ks (λ k m w. hl k w) in
-  let e : svm.Runtime.CpiStep.cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.ok so.0 =
-    cpiDb-call S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st ∙ rw h so.1 in
-  (so.0, e, svm.Runtime.CpiStep.syncOut-live n0 (svm.Runtime.Invoke.wKeys ms) post W so.0 ks so.1)
-
--- (E) at the host: with the request decoded as in rtCpi-image and the host-side stages passing, the
--- host's sol_invoke_signed_c aborts with the callee's code exactly when the callee fails
-pub rtCpi-err : (S : svm.Runtime.Pda.Sha) (callee : Ix → Db → svm.Account.Res Db) (tx stack ro : List ℕ) (ix : Ix) (db0 db : Db)
-  (rs : ℕ → ℕ) (m : svm.sBPF.Isa.Mem) (hs : svm.Runtime.Sys.HS) (inOk : ℕ → ℕ → Bool → Bool) (q : svm.Runtime.CpiDecode.CReq) (c3 c : ℕ)
-  → svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ svm.Account.ok q
-  → m.input ≡ image ix db → SameLens db0 db → ((k : ℕ) → mem k ix.accs ≡ true → svm.Serial.Fits (db k))
-  → svm.Runtime.CpiGlue.InfOk db q.infos → svm.Runtime.CpiGlue.PtrOk ix db0 q.infos
-  → svm.Runtime.CpiGlue.infoKeys q.infos ≡ svm.Runtime.Invoke.keysOf q.metas
-  → Stages S tx stack ix (λ k. length (db0 k).bytes) hs.cu db q.prog q.metas q.dat q.seeds c3
-  → callee (svm.Runtime.CpiStep.cixOf ix q.prog q.metas q.dat) db ≡ svm.Account.err c
-  → svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC callee) tx stack ro ix db0 rs m hs db inOk ≡ svm.Runtime.sBPFHost.cerr c
-rtCpi-err S callee tx stack ro ix db0 db rs m hs inOk q c3 c hd hin sl hf hn hp hk st h =
-  let hm : svm.Runtime.CpiGlue.ImgOk ix db0 db m.input = rw hin (imgOk-image ix db0 db sl hf) in
-  rw (svm.Runtime.CpiGlue.rtCpi-cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ro ix db0 db rs m hs inOk q hd hm hn hp hk,
-      cpiDb-err S callee tx stack ix (λ k. length (db0 k).bytes) hs.cu hs.retProg hs.ret db q.prog q.metas q.dat q.seeds c3 c st h) refl
 
 -- THE BRIDGE FOR ANY CALLEE RUNNER that refines a Db-level callee (a registry call: machine code,
 -- models): when cpiDb with `call` succeeds, svm.Cpi.invoke callee gives the same accounts

@@ -437,15 +437,16 @@ abbrev pub CallLaw : (List ℕ → ℕ → svm.Account.Ix → svm.Account.Db →
 CallLaw call = (stk : List ℕ) (c : ℕ) (cix : svm.Account.Ix) (db : svm.Account.Db) (d : ℕ) → d ≤ c
   → Rr {A = CallRes} cuR shR c (call stk c cix db) (call stk (c - d) cix db) d
 
--- the model callee (liftC: the callee charges nothing) meets it
-pub liftC-law : (callee : svm.Account.Ix → svm.Account.Db → svm.Account.Res svm.Account.Db) → CallLaw (svm.Runtime.CpiStep.liftC callee)
+-- the model callee (liftC u: u's compute units charged, then the callee) meets it
+pub liftC-law : (u : svm.Account.Ix → svm.Account.Db → ℕ) (callee : svm.Account.Ix → svm.Account.Db → svm.Account.Res svm.Account.Db) → CallLaw (svm.Runtime.CpiStep.liftC u callee)
 unfolding Rr svm.Account.bind
-liftC-law callee stk c cix db d dl = go (callee cix db)
+liftC-law u callee stk c cix db d dl =
+  bind-law (λ m. m) (λ m d2. m - d2) cuR shR c d _ _ _ (charge-law c (u cix db) d dl) (λ m d2 l2. go m d2 l2 (callee cix db))
   where
-    go : (r : svm.Account.Res svm.Account.Db)
-      → Rr {A = CallRes} cuR shR c (svm.Account.bind r (λ d'. svm.Account.ok (d', 0, [], c))) (svm.Account.bind r (λ d'. svm.Account.ok (d', 0, [], c - d))) d
-    go (svm.Account.ok d') = (omega, inl (dl, refl))
-    go (svm.Account.err e) = (e, refl)
+    go : (m d2 : ℕ) → d2 ≤ m → (r : svm.Account.Res svm.Account.Db)
+      → Rr {A = CallRes} cuR shR m (svm.Account.bind r (λ d'. svm.Account.ok (d', 0, [], m))) (svm.Account.bind r (λ d'. svm.Account.ok (d', 0, [], m - d2))) d2
+    go m d2 l2 (svm.Account.ok d') = (omega, inl (l2, refl))
+    go m d2 l2 (svm.Account.err e) = (e, refl)
 
 abbrev pub cuV : svm.Runtime.CpiStep.View → ℕ
 cuV w = w.cu

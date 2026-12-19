@@ -28,6 +28,8 @@ pub record Ctx : Type 0 where
   pub db0 : Db
   pub ts : ℕ
   pub callee : Ix → Db → svm.Account.Res Db
+  -- the compute units the callee uses (charged on the caller's meter by CpiStep.liftC)
+  pub cuse : Ix → Db → ℕ
 
 abbrev pub envOf : Ctx → Env
 envOf X = record { ix = X.ix; ts = X.ts; callee = X.callee }
