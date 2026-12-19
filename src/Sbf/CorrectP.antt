@@ -276,3 +276,200 @@ cp-clock X C a b o wx ho wf h db L =
        (z.0, ((db, L2), unfold exec in refl,
          std.Path.subst (λ v. Rep X db (svm.Sbf.Prog.setL L1 b v) (record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack (8 * b) (s.regs 1) } }))
            z.1 (rep-loc X db L1 s (suc s.pc) b (s.regs 1) bl (rw z.1 wx.5) z.0))))))))))
+
+-- ---- the changeability check of the slot at r2
+abbrev pub Stab034 : (St → Type 0) → Type 0
+Stab034 E = ((s : St) (p r v : ℕ) → (r ≡ 0) ⊎ (r ≡ 3) ⊎ (r ≡ 4) → E s → E (record s { pc = p; regs = setR s.regs r v }))
+  × ((s : St) (p : ℕ) → E s → E (record s { pc = p }))
+  × ((s : St) (p v : ℕ) → E s → E (record s { pc = p; regs = setR s.regs 0 v; stat = halted }))
+
+abbrev pub canCh : Ctx → Db → ℕ → Bool
+canCh X db i = svm.Sbf.Prog.canChange (envOf X) db i (key X.ix i)
+
+pub canCh-eq : (X : Ctx) (db : Db) (i : ℕ) → canCh X db i ≡ ((svm.Account.isWritable X.ix i && eqb (db (key X.ix i)).owner X.ix.prog) && not (db (key X.ix i)).executable)
+unfolding svm.Sbf.Prog.canChange
+canCh-eq X db i = refl
+
+pub owner-words : (X : Ctx) (db : Db) (i : ℕ) → WfX X → svm.Sbf.Sim.Same X.db0 db → i < nAccs X.ix
+  → let sa = slotAddr X.ix X.db0 (svm.Sbf.Correct.fi X i) in let pa = svm.Sbf.Layout.ixdOff X.ix X.db0 + ixLen X.ix in let m = image X.ix db in
+    eqb (db (key X.ix i)).owner X.ix.prog
+    ≡ (eqb (rd 8 m (sa + 40)) (rd 8 m (pa + 0)) && (eqb (rd 8 m (sa + 48)) (rd 8 m (pa + 8))
+       && (eqb (rd 8 m (sa + 56)) (rd 8 m (pa + 16)) && eqb (rd 8 m (sa + 64)) (rd 8 m (pa + 24)))))
+owner-words X db i wx sm hi =
+  let f = svm.Sbf.Layout.first-of X.ix i hi in
+  let j = svm.Sbf.Correct.fi X i in
+  let sa = slotAddr X.ix X.db0 j in
+  let pa = svm.Sbf.Layout.ixdOff X.ix X.db0 + ixLen X.ix in
+  let ow32 : rd 32 (image X.ix db) (sa + 40) ≡ (db (key X.ix i)).owner =
+    rw (← svm.Sbf.Correct.sa-eq X db j sm) (svm.Serial.rd-owner X.ix db j f.0 f.2 (rw ((sm _).1) (wx.4 _))) ∙ ap (λ k. (db k).owner) f.1 in
+  let pg32 : rd 32 (image X.ix db) pa ≡ X.ix.prog = rw (← svm.Sbf.Correct.ixd-eq X db sm) (svm.Sbf.Layout.rd-prog X.ix db wx.3) in
+  let e1 : sa + 40 + 8 ≡ sa + 48 = omega in let e2 : sa + 40 + 16 ≡ sa + 56 = omega in let e3 : sa + 40 + 24 ≡ sa + 64 = omega in
+  rw (add-zero pa, ← e1, ← e2, ← e3)
+    (ap (λ a. eqb a X.ix.prog) (sym ow32) ∙ ap (λ b. eqb (rd 32 (image X.ix db) (sa + 40)) b) (sym pg32)
+      ∙ svm.Sbf.Words.eq32-words (image X.ix db) (image X.ix db) (sa + 40) pa)
+
+-- one owner word against the program id's word (r2 = MMI + sa, r4 = MMI + pa)
+pub cw-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i k o : ℕ) → WfX X → CfgOk X C → Stab034 E → i < nAccs X.ix → k < 4
+  → In C o (svm.Sbf.Compile.chgWord k)
+  → let sa = slotAddr X.ix X.db0 (svm.Sbf.Correct.fi X i) in let pa = svm.Sbf.Layout.ixdOff X.ix X.db0 + ixLen X.ix in let m = image X.ix db in
+    Spec C o (svm.Sbf.Compile.chgWord k)
+      (λ s. Rep X db L s × E s × (s.regs 2 ≡ MMI + sa) × (s.regs 4 ≡ MMI + pa))
+      (λ t. (Rep X db L t × E t × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ MMI + pa)) × (eqb (rd 8 m (sa + (40 + 8 * k))) (rd 8 m (pa + 8 * k)) ≡ true))
+      (λ t. (t.stat ≡ halted) × (t.regs 0 ≡ svm.Sbf.Prog.E_IMMUTABLE) × (eqb (rd 8 m (sa + (40 + 8 * k))) (rd 8 m (pa + 8 * k)) ≡ false) × E t)
+unfolding setR
+cw-ok X C db L E i k o wx co sb hi kl h =
+  let f = svm.Sbf.Layout.first-of X.ix i hi in
+  let j = svm.Sbf.Correct.fi X i in
+  let sa = slotAddr X.ix X.db0 j in
+  let pa = svm.Sbf.Layout.ixdOff X.ix X.db0 + ixLen X.ix in
+  let si = svm.Sbf.Layout.slot-in X.ix X.db0 j f.0 f.2 in
+  let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+  let IM = svm.Sbf.Prog.E_IMMUTABLE in
+  let c0 : List Insn = [ ldx 8 3 2 (40 + 8 * k) ] in
+  let c1 : List Insn = [ ldx 8 0 4 (8 * k) ] in
+  let g : List Insn = gblk svm.Sbf.Isa.jeq 3 (reg 0) IM in
+  let B : St → Type 0 = λ t. Rep X db L t × E t × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ MMI + pa) in
+  let ow : ℕ = rd 8 (image X.ix db) (sa + (40 + 8 * k)) in
+  let pw : ℕ = rd 8 (image X.ix db) (pa + 8 * k) in
+  spec-seq C o c0 (c1 ++ g) _ (λ t. B t × (t.regs 3 ≡ ow)) _ _
+    (svm.Sbf.Correct.spec-ldin C o 8 3 2 (40 + 8 * k) _ _ _ (in-l C o c0 (c1 ++ g) h) (λ s z.
+       (z.0.0, sa, z.2, omega kl, omega (si, li, wx.1), rw (z.0.3, svm.Sbf.Correct.len-image-eq X db z.0.5) (omega (si, li)),
+        co _ 8 false ∙ svm.Sbf.Layout.inOk-hdr X.ix X.db0 X.ix.prog j (40 + 8 * k) 8 false f.0 f.2 (omega kl),
+        ((rep-reg X db L s (suc s.pc) 3 (rd 8 s.mem.input (sa + (40 + 8 * k))) (λ q. absurd omega) z.0, sb.0 s (suc s.pc) 3 _ (inr (inl refl)) z.1, z.2, z.3), rw z.0.3 refl))))
+  (spec-seq C (o + 1) c1 g _ (λ t. B t × (t.regs 3 ≡ ow) × (t.regs 0 ≡ pw)) _ _
+    (svm.Sbf.Correct.spec-ldin C (o + 1) 8 0 4 (8 * k) _ _ _ (in-l C (o + 1) c1 g (in-r C o c0 (c1 ++ g) h)) (λ s z.
+       (z.0.0.0, pa, z.0.3, omega kl, omega (li, wx.1), rw (z.0.0.3, svm.Sbf.Correct.len-image-eq X db z.0.0.5) (omega li),
+        co _ 8 false ∙ rw (let e : pa + 8 * k ≡ 8 + length (svm.Serial.slots X.ix X.db0 0 (nAccs X.ix)) + (8 + ixLen X.ix + 8 * k) = omega in e)
+          (svm.Sbf.Layout.inOk-tr X.ix X.db0 X.ix.prog _ 8 false (omega kl)),
+        ((rep-reg X db L s (suc s.pc) 0 (rd 8 s.mem.input (pa + 8 * k)) (λ q. absurd omega) z.0.0, sb.0 s (suc s.pc) 0 _ (inl refl) z.0.1, z.0.2, z.0.3), z.1, rw z.0.0.3 refl))))
+    (spec-guard C (o + 1 + 1) svm.Sbf.Isa.jeq 3 (reg 0) IM _ _ _ (in-r C (o + 1) c1 g (in-r C o c0 (c1 ++ g) h)) (λ s e z.
+       let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jeq (s.regs 3) (svm.Sbf.Isa.operand s.regs (reg 0)) ≡ eqb ow pw =
+         unfold svm.Sbf.Isa.cnd svm.Sbf.Isa.operand in rw (z.1, z.2) refl in
+       (z.0.0.0, z.0.0.1, (λ c. ((z.0.0, sb.1 s (o + 1 + 1 + 4) z.0.1, z.0.2, z.0.3), sym ci ∙ c)),
+        (λ c. (refl, refl, sym ci ∙ c, sb.2 s (o + 1 + 1 + 3) _ z.0.1))))))
+
+pub eqb-bit1 : (b : Bool) → eqb (svm.Serial.bit b) 1 ≡ b
+eqb-bit1 true = refl
+eqb-bit1 false = refl
+
+pub eqb-bit0 : (b : Bool) → eqb (svm.Serial.bit b) 0 ≡ not b
+eqb-bit0 true = refl
+eqb-bit0 false = refl
+
+pub stab-and : (E : St → Type 0) (F : Type 0) → Stab034 E → Stab034 (λ t. E t × F)
+stab-and E F h = ((λ s p r v q z. (h.0 s p r v q z.0, z.1)), (λ s p z. (h.1 s p z.0, z.1)), (λ s p v z. (h.2 s p v z.0, z.1)))
+
+pub go-not : {c : Bool} → not c ≡ true → c ≡ false
+go-not {c} h = grind_qf
+
+pub go-not2 : {c : Bool} → not c ≡ false → c ≡ true
+go-not2 {c} h = grind_qf
+
+pub cf-lem : (b c x : Bool) → (b ≡ false) ⊎ (c ≡ true) → ((b && x) && not c) ≡ false
+cf-lem b c x (inl e) = rw e refl
+cf-lem b c x (inr e) = rw e (go (b && x))
+  where
+    go : (y : Bool) → (y && false) ≡ false
+    go true = refl
+    go false = refl
+
+pub conj4-false : (w : ℕ → Bool) (k : ℕ) → k < 4 → w k ≡ false → (w 0 && (w 1 && (w 2 && w 3))) ≡ false
+conj4-false w zero kl e = rw e refl
+conj4-false w (suc zero) kl e = rw e (go (w 0))
+  where
+    go : (y : Bool) → (y && false) ≡ false
+    go true = refl
+    go false = refl
+conj4-false w (suc (suc zero)) kl e = rw e (go (w 0) (w 1))
+  where
+    go : (y z : Bool) → (y && (z && false)) ≡ false
+    go y z = grind_qf
+conj4-false w (suc (suc (suc zero))) kl e = rw e (go (w 0) (w 1) (w 2))
+  where
+    go : (y z u : Bool) → (y && (z && (u && false))) ≡ false
+    go y z u = grind_qf
+conj4-false w (suc (suc (suc (suc k)))) kl e = absurd omega
+
+pub chg-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) → WfX X → CfgOk X C → Stab034 E → i < nAccs X.ix
+  → In C o svm.Sbf.Compile.chg
+  → Spec C o svm.Sbf.Compile.chg (λ s. Rep X db L s × E s × (s.regs 2 ≡ svm.Sbf.Sim.tblv X i))
+      (λ t. Rep X db L t × E t × (t.regs 2 ≡ svm.Sbf.Sim.tblv X i) × (canCh X db i ≡ true))
+      (λ t. (t.stat ≡ halted) × (t.regs 0 ≡ svm.Sbf.Prog.E_IMMUTABLE) × (canCh X db i ≡ false) × E t)
+unfolding setR
+chg-ok X C db L E i o wx co sb hi h =
+  let f = svm.Sbf.Layout.first-of X.ix i hi in
+  let j = svm.Sbf.Correct.fi X i in
+  let sa = slotAddr X.ix X.db0 j in
+  let pa = svm.Sbf.Layout.ixdOff X.ix X.db0 + ixLen X.ix in
+  let IM = svm.Sbf.Prog.E_IMMUTABLE in
+  let wr? = svm.Account.isWritable X.ix i in
+  let ex? = (db (key X.ix i)).executable in
+  let c0 : List Insn = [ ldx 1 3 2 2 ] in
+  let g1 : List Insn = gblk svm.Sbf.Isa.jeq 3 (imm 1) IM in
+  let c2 : List Insn = [ ldx 1 3 2 3 ] in
+  let g3 : List Insn = gblk svm.Sbf.Isa.jeq 3 (imm 0) IM in
+  let c4 : List Insn = [ ldx 8 4 10 (61440 + svm.Sbf.Compile.PIDB) ] in
+  let W0 = svm.Sbf.Compile.chgWord 0 in let W1 = svm.Sbf.Compile.chgWord 1 in let W2 = svm.Sbf.Compile.chgWord 2 in let W3 = svm.Sbf.Compile.chgWord 3 in
+  let r7 : List Insn = W2 ++ W3 in let r6 : List Insn = W1 ++ r7 in let r5 : List Insn = W0 ++ r6 in let r4 : List Insn = c4 ++ r5 in
+  let r3 : List Insn = g3 ++ r4 in let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = g1 ++ r2 in
+  let m = image X.ix db in
+  let w : ℕ → Bool = λ k. eqb (rd 8 m (sa + (40 + 8 * k))) (rd 8 m (pa + 8 * k)) in
+  let F0 : Type 0 = svm.Sbf.Sim.Same X.db0 db × (wr? ≡ true) × (ex? ≡ false) in
+  let F1 : Type 0 = F0 × (w 0 ≡ true) in
+  let F2 : Type 0 = F1 × (w 1 ≡ true) in
+  let F3 : Type 0 = F2 × (w 2 ≡ true) in
+  let Rf : St → Type 0 = λ t. (t.stat ≡ halted) × (t.regs 0 ≡ IM) × (canCh X db i ≡ false) × E t in
+  let cfalse : (b c : Bool) → wr? ≡ b → ex? ≡ c → (b ≡ false) ⊎ (c ≡ true) → canCh X db i ≡ false =
+    λ b c eb ec q. rw (canCh-eq X db i, eb, ec) (cf-lem b c _ q) in
+  let ownF : svm.Sbf.Sim.Same X.db0 db → (k : ℕ) → k < 4 → w k ≡ false → eqb (db (key X.ix i)).owner X.ix.prog ≡ false =
+    λ sm k kl wf. owner-words X db i wx sm hi ∙ conj4-false w k kl wf in
+  let h1 = in-r C o c0 r1 h in let h2 = in-r C (o + 1) g1 r2 h1 in let h3 = in-r C (o + 1 + 4) c2 r3 h2 in
+  let h4 = in-r C (o + 1 + 4 + 1) g3 r4 h3 in let h5 = in-r C (o + 1 + 4 + 1 + 4) c4 r5 h4 in
+  let h6 = in-r C (o + 1 + 4 + 1 + 4 + 1) W0 r6 h5 in let h7 = in-r C (o + 1 + 4 + 1 + 4 + 1 + 6) W1 r7 h6 in
+  let h8 = in-r C (o + 1 + 4 + 1 + 4 + 1 + 6 + 6) W2 W3 h7 in
+  spec-seq C o c0 r1 _ (λ t. Rep X db L t × E t × (t.regs 2 ≡ MMI + sa) × (t.regs 3 ≡ svm.Serial.bit wr?)) _ _
+    (svm.Sbf.Correct.spec-hdrld X C db L o 1 3 2 i _ _ _ wx co omega (in-l C o c0 r1 h) (λ s z.
+       (z.0, hi, z.2, (rep-reg X db L s (suc s.pc) 3 (rd 1 (image X.ix db) (slotAddr X.ix db j + 2)) (λ q. absurd omega) z.0, sb.0 s (suc s.pc) 3 _ (inr (inl refl)) z.1, z.2,
+         setR-same s.regs 3 _ ∙ svm.Sbf.Layout.rd-writable X.ix db j f.0 f.2 ∙ ap svm.Serial.bit (svm.Sbf.Correct.isWritable-first X.ix i hi)))))
+  (spec-seq C (o + 1) g1 r2 _ (λ t. (Rep X db L t × E t × (t.regs 2 ≡ MMI + sa)) × (wr? ≡ true)) _ _
+    (spec-guard C (o + 1) svm.Sbf.Isa.jeq 3 (imm 1) IM _ _ _ (in-l C (o + 1) g1 r2 h1) (λ s e z.
+       let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jeq (s.regs 3) (svm.Sbf.Isa.operand s.regs (imm 1)) ≡ wr? =
+         unfold svm.Sbf.Isa.cnd svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw z.3 (eqb-bit1 wr?) in
+       (z.0.0, z.0.1, (λ c. ((z.0, sb.1 s _ z.1, z.2), sym ci ∙ c)),
+        (λ c. (refl, refl, cfalse false ex? (sym ci ∙ c) refl (inl refl), sb.2 s _ _ z.1)))))
+  (spec-seq C (o + 1 + 4) c2 r3 _ (λ t. ((Rep X db L t × E t × (t.regs 2 ≡ MMI + sa)) × (wr? ≡ true)) × (t.regs 3 ≡ svm.Serial.bit ex?)) _ _
+    (svm.Sbf.Correct.spec-hdrld X C db L (o + 1 + 4) 1 3 3 i _ _ _ wx co omega (in-l C (o + 1 + 4) c2 r3 h2) (λ s z.
+       (z.0.0, hi, z.0.2, (((rep-reg X db L s (suc s.pc) 3 (rd 1 (image X.ix db) (slotAddr X.ix db j + 3)) (λ q. absurd omega) z.0.0,
+          sb.0 s (suc s.pc) 3 _ (inr (inl refl)) z.0.1, z.0.2), z.1),
+         setR-same s.regs 3 _ ∙ svm.Serial.rd-exec X.ix db j f.0 f.2 ∙ ap (λ k. svm.Serial.bit (db k).executable) f.1))))
+  (spec-seq C (o + 1 + 4 + 1) g3 r4 _ (λ t. (Rep X db L t × E t × (t.regs 2 ≡ MMI + sa)) × F0) _ _
+    (spec-guard C (o + 1 + 4 + 1) svm.Sbf.Isa.jeq 3 (imm 0) IM _ _ _ (in-l C (o + 1 + 4 + 1) g3 r4 h3) (λ s e z.
+       let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jeq (s.regs 3) (svm.Sbf.Isa.operand s.regs (imm 0)) ≡ not ex? =
+         unfold svm.Sbf.Isa.cnd svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw z.1 (eqb-bit0 ex?) in
+       (z.0.0.0.0, z.0.0.0.1, (λ c. ((z.0.0.0, sb.1 s _ z.0.0.1, z.0.0.2), (z.0.0.0.5, z.0.1, go-not (sym ci ∙ c)))),
+        (λ c. (refl, refl, cfalse true ex? z.0.1 refl (inr (go-not2 (sym ci ∙ c))), sb.2 s _ _ z.0.0.1)))))
+  (spec-seq C (o + 1 + 4 + 1 + 4) c4 r5 _ (λ t. Rep X db L t × (E t × F0) × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ MMI + pa)) _ _
+    (spec-ldf X C db L (o + 1 + 4 + 1 + 4) 4 svm.Sbf.Compile.PIDB _ _ _ omega (in-l C (o + 1 + 4 + 1 + 4) c4 r5 h4) (λ s z.
+       (z.0.0, (rep-reg X db L s (suc s.pc) 4 (rd 8 s.mem.stack svm.Sbf.Compile.PIDB) (λ q. absurd omega) z.0.0,
+         (sb.0 s (suc s.pc) 4 _ (inr (inr refl)) z.0.1, z.1), z.0.2, setR-same s.regs 4 _ ∙ z.0.0.4.6 ∙ add_assoc MMI _ _))))
+  (let E0 : St → Type 0 = λ t. E t × F0 in
+   let E1 : St → Type 0 = λ t. E t × (F0 × (w 0 ≡ true)) in
+   let E2 : St → Type 0 = λ t. E t × ((F0 × (w 0 ≡ true)) × (w 1 ≡ true)) in
+   let E3 : St → Type 0 = λ t. E t × (((F0 × (w 0 ≡ true)) × (w 1 ≡ true)) × (w 2 ≡ true)) in
+   let wfail : (k : ℕ) → k < 4 → (t : St) → (F : Type 0) → (F → F0) → (t.stat ≡ halted) × (t.regs 0 ≡ IM) × (w k ≡ false) × (E t × F) → Rf t =
+     λ k kl t F g z. (z.0, z.1, rw (canCh-eq X db i, (g z.3.1).1, ownF (g z.3.1).0 k kl z.2) refl, z.3.0) in
+   spec-seq C (o + 1 + 4 + 1 + 4 + 1) W0 r6 _ (λ t. Rep X db L t × E1 t × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ MMI + pa)) _ _
+     (spec-mono C _ W0 _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, (z.0.1.0, (z.0.1.1, z.1)), z.0.2, z.0.3)) (λ t z. wfail 0 omega t F0 (λ q. q) z)
+       (cw-ok X C db L E0 i 0 _ wx co (stab-and E F0 sb) hi omega (in-l C _ W0 r6 h5)))
+   (spec-seq C (o + 1 + 4 + 1 + 4 + 1 + 6) W1 r7 _ (λ t. Rep X db L t × E2 t × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ MMI + pa)) _ _
+     (spec-mono C _ W1 _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, (z.0.1.0, (z.0.1.1, z.1)), z.0.2, z.0.3)) (λ t z. wfail 1 omega t _ (λ q. q.0) z)
+       (cw-ok X C db L E1 i 1 _ wx co (stab-and E _ sb) hi omega (in-l C _ W1 r7 h6)))
+   (spec-seq C (o + 1 + 4 + 1 + 4 + 1 + 6 + 6) W2 W3 _ (λ t. Rep X db L t × E3 t × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ MMI + pa)) _ _
+     (spec-mono C _ W2 _ _ _ _ _ _ (λ s z. z) (λ t z. (z.0.0, (z.0.1.0, (z.0.1.1, z.1)), z.0.2, z.0.3)) (λ t z. wfail 2 omega t _ (λ q. q.0.0) z)
+       (cw-ok X C db L E2 i 2 _ wx co (stab-and E _ sb) hi omega (in-l C _ W2 W3 h7)))
+     (spec-mono C _ W3 _ _ _ _ _ _ (λ s z. z)
+       (λ t z. (z.0.0, z.0.1.0, z.0.2,
+          rw (canCh-eq X db i, z.0.1.1.0.0.0.1, z.0.1.1.0.0.0.2, owner-words X db i wx z.0.1.1.0.0.0.0 hi,
+              z.0.1.1.0.0.1, z.0.1.1.0.1, z.0.1.1.1, z.1) refl))
+       (λ t z. wfail 3 omega t _ (λ q. q.0.0.0) z)
+       (cw-ok X C db L E3 i 3 _ wx co (stab-and E _ sb) hi omega (in-eq C _ _ W3 h8 omega))))))))))
