@@ -14,3 +14,4 @@ pub mod CpiStep
 pub mod Frame
 pub mod CpiDecode
 pub mod CpiGlue
+pub mod Machine

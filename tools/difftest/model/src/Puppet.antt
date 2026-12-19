@@ -135,7 +135,7 @@ uniq seen (k ∷ ks) = cond (mem k seen) (uniq seen ks) (k ∷ uniq (k ∷ seen)
 unfoldable pub cpi : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → List ℕ → (ℕ → ℕ)
   → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
 cpi S call tx stack ix n0 s infos ilen cid ms dat seeds =
-  bind (cpiStep S call tx stack ix n0 infos (record { cu = s.hs.cu; live = s.live; hdr = s.hdr; ilen = ilen; retProg = s.hs.retProg; ret = s.hs.ret }) cid ms dat seeds)
+  bind (cpiStep S call tx stack ix n0 infos (λ k. false) (record { cu = s.hs.cu; live = s.live; hdr = s.hdr; ilen = ilen; retProg = s.hs.retProg; ret = s.hs.ret }) cid ms dat seeds)
     (λ v. ok (record s { live = v.live; hdr = v.hdr; hs = record s.hs { cu = v.cu; retProg = v.retProg; ret = v.ret } }))
 
 -- op 17's info list: the instruction's accounts minus the skipped indexes
@@ -210,3 +210,5 @@ cuP S clock call tx ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
                  ; scr = replicate 256 0
                  ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
     [ ok s ↦ 1400000 - s.hs.cu | err e ↦ 0 ]
+
+-- ---- the puppet on the sBPF machine: `svm.Runtime.Machine.runCode` with its decoded ELF

@@ -56,6 +56,8 @@ to a newer LiteSVM.
 | `Runtime.sBPFHost` | `Runtime.Sys` as the STATEFUL host of the machine (`CfgH RtH`, antt-sbf 2687e40): the machine's memory as a `MemI` (rodata, stack, heap, input through the CURRENT region table), dispatch by static syscall hash (murmur3-32: clock 3580583913, memcpy 1904002211, sha256 301243782, …). `RtH` = `Sys.HS` (tx CU meter, program id, return data, Clock, log) + the live input-region table (the machine's `inOk`, replaceable by a CPI that reallocs) + the CPI step (account semantics `CpiStep.cpiStep`; C-ABI decoding from `Mem` is the integration step). `rtCfg` builds the machine configuration. | `rtHost-clock`: with Clock `[slot,0,0,0,ts]`, ≥ 140 CU, r1 = the frame's scratch area and a full stack, the host's `sol_get_clock_sysvar` writes antt-sbf's `VCLK` at `SCRB`, returns 0 and charges 140. This is the content of `sBPF.CorrectP.HostOk`, for the stateful host. |
 | `Runtime.Frame` | `FRun`: `Exec.Run` where each CPI carries the callee's instruction, with writable keys among the caller's. `Invoke.cpi-writable` gives that for every CPI that passes Agave's checks, and `CpiStep` builds the callee instruction with exactly those keys. `FChain n` covers nested CPIs; each callee is an sBPF `FRun` or any builtin (`BRun`). | **`svm.Trace.Frame` over CPI chains**: stores, the CPI pre-sync and every builtin step change only writable accounts (`store-frame`, `syncIn-frame`, `brun-frame`), and so does every run and chain (`frun-frame`, `fchain-frame`, `top-frame`). |
 | `Runtime.CpiDecode` | `sol_invoke_signed_c`'s C structures read from memory over `MemI`: SolInstruction (40 B), metas (16 B; flag bytes above 1 → InvalidArgument), data, signer seeds (VmSlices; at most 16 signers), account infos (56 B; at most 255; the array must end below MM_INPUT), and the SIMD-0459 pointer test `ptrOk` (key/lamports/owner/data pointers = the serialized addresses; the data_len field below MM_INPUT). It feeds `CpiStep.cpiStep`. | — (untested until the machine integration) |
+| `Runtime.CpiGlue` | `sol_invoke_signed_c` at machine level: the `RtH.cpi` hook decodes the C structures from `Mem` (`CpiDecode`) and builds the account view. The borrowed lamports and owner come from `RtH.acc`; data is live in the image at the serialization-time slot positions, and header values are read from the image. It runs `CpiStep.cpiStep` with the SIMD-0459 info pointer test, writes the callee-writable accounts' headers and data back into the image and changed info data_len fields into memory, and recomputes the region table (`regions`: slot positions from `db0`, data mapped to the current length). `rtFault` / `rtFaultCode` are Agave's access-violation handler and its error codes for the machine's fault hook. | — (tested: the rustc-built puppet ELF on `sBPF.Isa.run`, below) |
+| `Runtime.Splice` | Writing a byte list by splicing. | `putL-wr`: splicing the little-endian bytes of v is `Bytes.wr`, so the host writes long buffers linearly while the Clock write stays literally `wr` (`rtHost-clock`; `rtHost-log64` for antt-sbf's log clause). |
 | `Runtime.Pda` | `create_program_address` and `try_find_program_address` (bumps 255 down to 1; 0 is never tried). | Unless SHA-256 collides on the two preimages, a PDA determines its program (`pda-prog`). |
 | `Runtime.Invoke` | CPI checks (cpi.rs:773-891, invoke_context.rs:275-304 and 349-496). Signer seeds are derived with the caller's id. Pass 1: every meta must be a transaction account. Pass 2: in meta order, with duplicate flags OR-ed, the key must be a caller account and no writable or signer escalation is allowed. Then the program id must be a caller account. `push` checks reentrancy, then balance, then depth 5. | No privilege escalation (`cpi-writable`, `cpi-signer`). Reentrancy only as direct self-recursion; depth below 5 (`push-ok`). A CPI never signs for another program's PDA unless SHA-256 collides with one of this CPI's seed lists (`signPdas-foreign`). Every checked CPI satisfies `svm.Trace.sigOk` for a `World` that classifies this CPI's PDAs as the caller's (`cpi-sigOk`). |
 
@@ -176,6 +178,22 @@ info's data_len (cpi.rs 1235-1327); System's "too few accounts" is `MissingAccou
 (instruction.rs:109-118), not `NotEnoughAccountKeys`; `Runtime.Mem` reported an access wholly
 past the reserved space as a fault, but on mainnet it reaches the serialized metadata that
 follows and succeeds.
+
+## Machine-level run (`--machine`)
+
+With `--machine` the model runs the puppet's OWN ELF: the harness decodes the rustc-built sBPF v3
+binary into `sBPF.Isa` instructions. It runs on antt-sbf's machine (`Isa.run`) with the stateful
+host (`sBPFHost.rtCfg`) and the machine-level CPI (`CpiGlue.rtCpi`), from `Serial.image`, and ends
+with the runtime's deserialization of the image. This tests the syscall host, the C-ABI decoder
+and the CPI glue on real sBPF memory, and also tests the machine itself on compiler output. It
+takes about 10-15 s per puppet vector. Known machine-level gaps:
+* A memory fault leaves `ecode = 0` (ProgramFailedToComplete). Agave maps a fault inside account
+  data to AccountDataTooSmall, InvalidRealloc, ReadonlyDataModified or ExternalAccountDataModified.
+  The proposed fix is a fault-code hook in `CfgH`, with `CpiGlue.rtFaultCode` as its host side.
+* No grow-on-store: the machine refuses a store past data_len, so the `pup-grow-*` vectors and
+  `pup-store-past-reserved` fault. That is stricter than Agave by design (`sBPF.Load`).
+* rustc's output contains `callx` (0x8d), which `Isa.Insn` lacks; the harness emits a faulting
+  slot. It is proposed to antt-sbf.
 
 ## Reproduce
 

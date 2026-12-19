@@ -12,8 +12,8 @@
 --      owner) and data into the image, and the changed info data_len fields into memory;
 --   5. the new borrowed accounts, and the region table recomputed from their lengths and owners
 --      (slot positions from `db0`, data mapped to the CURRENT length: cpi.rs 867-888).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
-from native.Bool use leb, eqb
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from native.Bool use leb, ltb, eqb
 from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
@@ -96,3 +96,41 @@ rtCpi S call tx stack ro ix db0 rs m hs acc inOk = let I : MemI Mem = isaMem ro 
       elim (lensBack I q.infos v il0 ws (record m { input = backAll ix db0 v ws im }))
       [ err e ↦ cerr e
       | ok m2 ↦ cok 0 m2 (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live (regions ix db0 v.live) ] ] ]
+
+-- ---- the access-violation handler (for the machine's fault hook): Agave's SIMD-0460 rules for an
+-- access the region table refused (transaction.rs 518-610 grow-on-store; vm.rs 386-447 codes)
+
+pub data FaultR : Type 0 where
+  fretry : Mem → Db → (ℕ → ℕ → Bool → Bool) → FaultR
+  fabort : ℕ → FaultR
+
+-- the instruction account index whose reserved data range holds input offset o (nAccs if none)
+unfoldable pub inData : Ix → Db → ℕ → ℕ → ℕ → ℕ
+inData ix db0 o j zero = j
+inData ix db0 o j (suc n) = let s = slotAddr ix db0 j + 88 in
+  cond (isDup ix j || not (leb s o && ltb o (s + length (db0 (key ix j)).bytes + maxPermittedDataIncrease)))
+    (inData ix db0 o (suc j) n) j
+
+unfoldable pub rtFault : Ix → Db → Db → Mem → ℕ → ℕ → Bool → FaultR
+rtFault ix db0 acc m a w st = cond (eqb (a / 4294967296) 4)
+  (let o = a % 4294967296 in let j = inData ix db0 o 0 (nAccs ix) in
+   cond (ltb j (nAccs ix))
+     (let k = key ix j in let s = slotAddr ix db0 j + 88 in let res = length (db0 k).bytes + maxPermittedDataIncrease in
+      let can = isWritable ix j && eqb (acc k).owner ix.prog in
+      cond (leb (o + w) (s + res))
+        (cond st
+          (cond can
+            (let acc2 : Db = svm.Account.upd acc k (record (acc k) { bytes = svm.Runtime.Ixn.resize (acc k).bytes res }) in
+             let z = res - length (acc k).bytes in
+             fretry (record m { input = putL m.input (s + length (acc k).bytes) (native.List.replicate z 0) }) acc2 (regions ix db0 acc2))
+            (fabort (cond (isWritable ix j) svm.Runtime.Err.EXTERNAL_ACCOUNT_DATA_MODIFIED svm.Runtime.Err.READONLY_DATA_MODIFIED)))
+          (fabort (cond can svm.Runtime.Err.INVALID_REALLOC svm.Runtime.Err.ACCOUNT_DATA_TOO_SMALL)))
+        (fabort PFC))
+     (fabort PFC))
+  (fabort PFC)
+
+-- the error code alone (for a machine without retry): a store that Agave would answer by growing
+-- the account is reported as InvalidRealloc (what Agave reports when that growth is impossible)
+unfoldable pub rtFaultCode : Ix → Db → Db → ℕ → ℕ → Bool → ℕ
+rtFaultCode ix db0 acc a w st = elim (rtFault ix db0 acc (record { stack = []; heap = []; input = [] }) a w st)
+  [ fretry m d t ↦ svm.Runtime.Err.INVALID_REALLOC | fabort e ↦ e ]

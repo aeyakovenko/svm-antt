@@ -1,0 +1,58 @@
+-- PROGRAMS ON THE sBPF MACHINE, CPIs included: a registry of sBPF programs (code, rodata, entry),
+-- each run by `svm.sBPF.Isa.run` with the stateful host (`sBPFHost.rtCfg`) and the machine-level
+-- CPI (`CpiGlue.rtCpi`) from the serialized input, ending with the runtime's deserialization of
+-- the image (`Ixn.postIx`: header values from the image, data live in the image). Callees are
+-- registry programs (recursively, at most `depth` deep) or the System program; anything else is
+-- UnsupportedProgramId here. Tested: the rustc-built difftest puppet (tools/difftest --machine).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use eqb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from svm.Bytes use rd
+from svm.Account use Db, Ix, Res, ok, err, bind
+from svm.Runtime.Ixn use Out, postIx
+from svm.Runtime.Pda use Sha
+from svm.Runtime.Err use UNSUPPORTED_PROGRAM_ID, CALL_DEPTH
+from svm.Runtime.Sys use PFC
+from svm.Runtime.Budget use charge
+from svm.Runtime.sBPFHost use RtH, rtCfg
+from svm.Runtime.CpiGlue use slotOf, regions, rtCpi
+
+pub record Code : Type 0 where
+  pub code : List svm.sBPF.Isa.Insn
+  pub ro : List ℕ
+  pub entry : ℕ
+
+-- the end of a machine run
+unfoldable pub endM : Ix → Db → svm.sBPF.Isa.StH RtH → Res (Db × ℕ × List ℕ × ℕ)
+endM ix db0 s = let im = s.mem.input in
+  let n0 : ℕ → ℕ = λ k. length (db0 k).bytes in
+  let live : Db = λ k. record (s.hs.acc k) { bytes = take (length (s.hs.acc k).bytes) (drop (slotOf ix db0 k + 88) im) } in
+  let hdr : ℕ → Out = λ k. record { lam = rd 8 im (slotOf ix db0 k + 72); len = rd 8 im (slotOf ix db0 k + 80); own = rd 32 im (slotOf ix db0 k + 40) } in
+  elim s.stat
+  [ svm.sBPF.Isa.halted ↦ cond (eqb (s.regs 0) 0)
+      (bind (postIx ix n0 hdr live) (λ d. ok (d, s.hs.hs.retProg, s.hs.hs.ret, s.hs.hs.cu)))
+      (err (s.regs 0))
+  | svm.sBPF.Isa.faulted ↦ err (cond (eqb s.ecode 0) PFC s.ecode)
+  | svm.sBPF.Isa.running ↦ err PFC ]
+
+-- one program on the machine, with callee runner `call`
+unfoldable pub runCode : Sha → List ℕ → Code → ℕ → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  → List ℕ → List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)
+runCode S clock c fuel call tx stack cu ix db =
+  let rt0 : RtH = record
+    { hs = record { cu = cu; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] }
+    ; inOk = regions ix db db; acc = db
+    ; cpi = rtCpi S call tx stack c.ro ix db } in
+  endM ix db (svm.sBPF.Isa.run (rtCfg S c.code c.ro) fuel (record (svm.sBPF.Isa.startH rt0 (svm.Serial.image ix db)) { pc = c.entry }))
+
+-- the registry run: sBPF programs on the machine, System as its model (150 CU)
+unfoldable pub runOn : Sha → List ℕ → (ℕ → Option Code) → ℕ → List ℕ → ℕ → List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)
+runOn S clock reg fuel tx zero stack cu ix db = err CALL_DEPTH
+runOn S clock reg fuel tx (suc dep) stack cu ix db = cond (eqb ix.prog 0)
+  (bind (charge cu 150) (λ m. bind (svm.Runtime.System.run ix db) (λ d. ok (d, 0, [], m))))
+  (elim (reg ix.prog)
+    [ some c ↦ runCode S clock c fuel (runOn S clock reg fuel tx dep) tx stack cu ix db
+    | none ↦ err UNSUPPORTED_PROGRAM_ID ])
