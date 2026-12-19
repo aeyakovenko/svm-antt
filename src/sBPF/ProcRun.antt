@@ -1,0 +1,117 @@
+-- B2 THE RUN SIMULATION. A procedure body j (base-10 reference code at depth 0) against the bytes (body j
+-- renamed, its callees below it), step by step over the relation TR (Proc), from the region checker.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from native.List use length, replicate
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, exit, fetch
+from svm.sBPF.Proc use allP, allP-at, stepOk, chkR, chkSeg, chkLow, chkBody, dsB, cls9, ok9
+from svm.sBPF.StepB use bcase
+from svm.sBPF.Correct use and-l
+from svm.sBPF.CorrectS use and-r2
+
+-- ---- Half A: the checker's facts at a pc
+pub chkR-at : (cls : Insn → Bool) (b : ℕ) (cs ds : List Insn) (a e x P Q p : ℕ) → chkR cls b cs ds a e x P Q ≡ true → a ≤ p → p < e
+  → (i : Insn) × (fetch ds p ≡ some i) × (stepOk cls b cs ds a e x P Q p i ≡ true)
+chkR-at cls b cs ds a e x P Q p h l u = go (fetch ds p) refl (allP-at _ a (e - a) p h l omega)
+  where
+    go : (o : Option Insn) → fetch ds p ≡ o → elim o [ some i ↦ stepOk cls b cs ds a e x P Q p i | none ↦ false ] ≡ true
+      → (i : Insn) × (fetch ds p ≡ some i) × (stepOk cls b cs ds a e x P Q p i ≡ true)
+    go (some i) f q = (i, f, q)
+    go none f q = svm.sBPF.CorrectI.ff q
+
+pub chkLow-at : (cs : List Insn) (a : ℕ → ℕ) (N k : ℕ) → chkLow cs a N ≡ true → k < N
+  → (a k ≤ a (suc k)) × (chkSeg cs (a 0) (a k) (a (suc k)) ≡ true)
+chkLow-at cs a N k h l = let q = allP-at _ 0 N k h omega (omega l) in
+  ((native.Bool.leb-eq-true_iff _ _).0 (and-l q), and-r2 {a = leb (a k) (a (suc k))} q)
+
+-- the lower body holding t
+pub lookup : (cs : List Insn) (a : ℕ → ℕ) (N : ℕ) → chkLow cs a N ≡ true → (k t : ℕ) → k ≤ N → a 0 ≤ t → t < a k
+  → (k' : ℕ) × (k' < k) × (a k' ≤ t) × (t < a (suc k'))
+lookup cs a N h zero t l lo hi = absurd (omega (lo, hi))
+lookup cs a N h (suc m) t l lo hi = bcase (ltb t (a m))
+  (λ e. let r = lookup cs a N h m t omega lo ((native.Bool.ltb-eq-true_iff _ _).0 e) in (r.0, omega r.1, r.2, r.3))
+  (λ e. (m, omega, omega ((native.Bool.ltb-eq-false_iff _ _).0 e), hi))
+
+pub fetch-rep : (s p : ℕ) (x : Insn) (c : List Insn) → s ≤ p → fetch (replicate s x ++ c) p ≡ fetch c (p - s)
+unfolding replicate fetch
+fetch-rep zero p x c l = ap (fetch c) (let e : p ≡ p - 0 = omega in e)
+fetch-rep (suc s) zero x c l = absurd (omega l)
+fetch-rep (suc s) (suc p) x c l = fetch-rep s p x c omega ∙ ap (fetch c) (let e : p - s ≡ suc p - suc s = omega in e)
+
+-- ---- the successors of one instruction
+abbrev pub optEq : Option ℕ → ℕ → Bool
+optEq o q = elim o [ some t ↦ eqb t q | none ↦ false ]
+
+unfoldable pub nxt : ℕ → Insn → ℕ → Bool
+nxt p (svm.sBPF.Isa.ja off) q = optEq (svm.sBPF.Isa.jtgt p off) q
+nxt p (svm.sBPF.Isa.jmp k d src off) q = optEq (svm.sBPF.Isa.jtgt p off) q || eqb q (suc p)
+nxt p (svm.sBPF.Isa.lddw d v) q = eqb q (suc (suc p))
+nxt p (svm.sBPF.Isa.lddw2 v) q = false
+nxt p i q = eqb q (suc p)
+
+abbrev pub isRun : svm.sBPF.Isa.Stat → Bool
+isRun t = elim t [ svm.sBPF.Isa.running ↦ true | svm.sBPF.Isa.halted ↦ false | svm.sBPF.Isa.faulted ↦ false ]
+
+pub eqb-refl : (n : ℕ) → eqb n n ≡ true
+eqb-refl n = (native.Bool.eqb-eq-true_iff n n).1 refl
+
+mod _ {H : Type 0} where
+  abbrev pub NxR : svm.sBPF.Isa.StH H → ℕ → Insn → Type 0
+  NxR t p i = isRun t.stat ≡ true → nxt p i t.pc ≡ true
+
+  pub nx-setOpt : (s : svm.sBPF.Isa.StH H) (d : ℕ) (x : Option ℕ) (i : Insn) → ((q : ℕ) → nxt s.pc i q ≡ eqb q (suc s.pc))
+    → NxR (svm.sBPF.Isa.setOpt s d x) s.pc i
+  unfolding svm.sBPF.Isa.setOpt
+  nx-setOpt s d (some v) i n r = n _ ∙ eqb-refl _
+  nx-setOpt s d none i n r = svm.sBPF.CorrectI.ff r
+
+  pub nx-setOptE : (s : svm.sBPF.Isa.StH H) (d e : ℕ) (x : Option ℕ) (i : Insn) → ((q : ℕ) → nxt s.pc i q ≡ eqb q (suc s.pc))
+    → NxR (svm.sBPF.Isa.setOptE s d e x) s.pc i
+  unfolding svm.sBPF.Isa.setOptE
+  nx-setOptE s d e (some v) i n r = n _ ∙ eqb-refl _
+  nx-setOptE s d e none i n r = svm.sBPF.CorrectI.ff r
+
+  pub nx-memOptE : (s : svm.sBPF.Isa.StH H) (e : ℕ) (x : Option svm.sBPF.Isa.Mem) (i : Insn) → ((q : ℕ) → nxt s.pc i q ≡ eqb q (suc s.pc))
+    → NxR (svm.sBPF.Isa.memOptE s e x) s.pc i
+  unfolding svm.sBPF.Isa.memOptE
+  nx-memOptE s e (some m) i n r = n _ ∙ eqb-refl _
+  nx-memOptE s e none i n r = svm.sBPF.CorrectI.ff r
+
+  pub nx-sysRet : (s : svm.sBPF.Isa.StH H) (x : svm.sBPF.Isa.SysRes H) (i : Insn) → ((q : ℕ) → nxt s.pc i q ≡ eqb q (suc s.pc))
+    → NxR (svm.sBPF.Isa.sysRet s x) s.pc i
+  unfolding svm.sBPF.Isa.sysRet
+  nx-sysRet s (svm.sBPF.Isa.sysOk v m h) i n r = n _ ∙ eqb-refl _
+  nx-sysRet s (svm.sBPF.Isa.sysErr e) i n r = svm.sBPF.CorrectI.ff r
+
+  pub nx-goto : (s : svm.sBPF.Isa.StH H) (x : Option ℕ) → isRun (svm.sBPF.Isa.goto s x).stat ≡ true → optEq x (svm.sBPF.Isa.goto s x).pc ≡ true
+  unfolding svm.sBPF.Isa.goto
+  nx-goto s (some t) r = eqb-refl t
+  nx-goto s none r = svm.sBPF.CorrectI.ff r
+
+  pub nx-branch : (s : svm.sBPF.Isa.StH H) (b : Bool) (off : ℕ) → isRun (svm.sBPF.Isa.branch s b off).stat ≡ true
+    → (optEq (svm.sBPF.Isa.jtgt s.pc off) (svm.sBPF.Isa.branch s b off).pc || eqb (svm.sBPF.Isa.branch s b off).pc (suc s.pc)) ≡ true
+  unfolding svm.sBPF.Isa.branch
+  nx-branch s true off r = svm.sBPF.CorrectP.or-l (nx-goto s (svm.sBPF.Isa.jtgt s.pc off) r)
+  nx-branch s false off r = svm.sBPF.CorrectP.or-r (eqb-refl (suc s.pc))
+
+  -- an instruction writing no r10 and making no call / exit moves to one of its successors (or stops)
+  pub exec-nxt : (C : svm.sBPF.Isa.CfgH H) (s : svm.sBPF.Isa.StH H) (i : Insn) → svm.sBPF.Proc.noD10 i ≡ true → NxR (svm.sBPF.Isa.exec C s i) s.pc i
+  unfolding svm.sBPF.Isa.exec svm.sBPF.Proc.noD10 nxt svm.sBPF.Isa.fault
+  exec-nxt C s (svm.sBPF.Isa.alu64 op d src) h = nx-setOpt s d _ (svm.sBPF.Isa.alu64 op d src) (λ q. refl)
+  exec-nxt C s (svm.sBPF.Isa.lddw d v) h = λ r. eqb-refl _
+  exec-nxt C s (svm.sBPF.Isa.lddw2 v) h = λ r. svm.sBPF.CorrectI.ff r
+  exec-nxt C s (svm.sBPF.Isa.ldx w d b off) h = nx-setOptE s d _ _ (svm.sBPF.Isa.ldx w d b off) (λ q. refl)
+  exec-nxt C s (svm.sBPF.Isa.stx w b r off) h = nx-memOptE s _ _ (svm.sBPF.Isa.stx w b r off) (λ q. refl)
+  exec-nxt C s (svm.sBPF.Isa.st w b off i) h = nx-memOptE s _ _ (svm.sBPF.Isa.st w b off i) (λ q. refl)
+  exec-nxt C s (svm.sBPF.Isa.ja off) h = nx-goto s _
+  exec-nxt C s (svm.sBPF.Isa.jmp k d src off) h = nx-branch s _ off
+  exec-nxt C s (svm.sBPF.Isa.syscall n) h = nx-sysRet s _ (svm.sBPF.Isa.syscall n) (λ q. refl)
+  exec-nxt C s (svm.sBPF.Isa.alu32 op d src) h = svm.sBPF.CorrectI.ff h
+  exec-nxt C s (svm.sBPF.Isa.jmp32 k d src off) h = svm.sBPF.CorrectI.ff h
+  exec-nxt C s (svm.sBPF.Isa.call n) h = svm.sBPF.CorrectI.ff h
+  exec-nxt C s (svm.sBPF.Isa.callx d) h = svm.sBPF.CorrectI.ff h
+  exec-nxt C s exit h = svm.sBPF.CorrectI.ff h
