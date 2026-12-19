@@ -100,13 +100,14 @@ unfolding rtHost svm.Runtime.sBPFHost.toRes svm.Runtime.Sys.clockSys svm.Runtime
 clk-low S ro rs m st lt = rw lt refl
 
 abbrev pub RtAns : Ctx → Sha → List ℕ → ℕ → (ℕ → ℕ) → Mem → RtH → ℕ → Mem → Type 0
-RtAns X S ro n rs m h r m' = ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtI X h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
+RtAns X S ro n rs m h r m' = ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtI X h' × (h'.cpi ≡ h.cpi) × (h'.acc ≡ h.acc))
+  ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
 
 pub hq-log : (S : Sha) (X : Ctx) (ro : List ℕ) (h : RtH) → RtI X h → (rs : ℕ → ℕ) (m : Mem) → RtAns X S ro svm.sBPF.Host.H_LOG64 rs m h 0 m
 unfolding rtHostC
 hq-log S X ro h i rs m = svm.sBPF.Tail.by-cases (ltb h.hs.cu 100)
   (λ lt. inr (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, log-low S ro rs m h lt))
-  (λ lt. inl (_, rtHost-log64 S ro rs m h ((ltb-eq-false_iff _ _).0 lt), i))
+  (λ lt. inl (_, rtHost-log64 S ro rs m h ((ltb-eq-false_iff _ _).0 lt), i, refl, refl))
 
 pub hq-clk : (S : Sha) (X : Ctx) (ro : List ℕ) (h : RtH) → RtI X h → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → (rs : ℕ → ℕ) (m : Mem)
   → rs 1 ≡ CLK_ADDR → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE
@@ -114,7 +115,12 @@ pub hq-clk : (S : Sha) (X : Ctx) (ro : List ℕ) (h : RtH) → RtI X h → X.ix.
 unfolding rtHostC
 hq-clk S X ro h i hs ht rs m r1 ls = svm.sBPF.Tail.by-cases (ltb h.hs.cu 140)
   (λ lt. inr (svm.Runtime.Err.COMPUTATIONAL_BUDGET_EXCEEDED, clk-low S ro rs m h lt))
-  (λ lt. inl (_, rtHost-clock S ro rs m h X.ix.slot X.ts i.1 ((ltb-eq-false_iff _ _).0 lt) hs ht r1 ls, i))
+  (λ lt. inl (_, rtHost-clock S ro rs m h X.ix.slot X.ts i.1 ((ltb-eq-false_iff _ _).0 lt) hs ht r1 ls, i, refl, refl))
+
+pub drop2 : (X : Ctx) {S : Sha} {ro : List ℕ} {n : ℕ} {rs : ℕ → ℕ} {m : Mem} {h : RtH} {r : ℕ} {m' : Mem} → RtAns X S ro n rs m h r m'
+  → ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtI X h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
+drop2 X (inl z) = inl (z.0, z.1, z.2)
+drop2 X (inr z) = inr z
 
 unfoldable pub okR : SysRes One → ℕ
 okR (sysOk r m u) = r
@@ -144,18 +150,47 @@ pub ref-err : (X : Ctx) (n : ℕ) (rs : ℕ → ℕ) (m : Mem) → eqb n svm.sBP
 unfolding refHost isOk
 ref-err X n rs m q q2 = rw (q, q2) refl
 
+-- the runtime host invariant along an invoke-free stretch: RtI, and the CPI and the host accounts as at
+-- its start (log and Clock keep them)
+abbrev pub RtIA : Ctx → ((ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) → Db → RtH → Type 0
+RtIA X cp A h = RtI X h × (h.cpi ≡ cp) × (h.acc ≡ A)
+
 -- THE HOST CLAUSE: what the reference host answers, the runtime host answers alike or refuses
 pub rt-hq : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
   → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtI X)
 unfolding okR okM isOk
 rt-hq S X code ro hs ht h i n rs m r m' e = svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_LOG64)
   (λ q. let e2 = sym (ref-log X n rs m q) ∙ e in
-    rw ((eqb-eq-true_iff n svm.sBPF.Host.H_LOG64).0 q, sym (ap okR e2), sym (ap (okM m) e2)) (hq-log S X ro h i rs m))
+    rw ((eqb-eq-true_iff n svm.sBPF.Host.H_LOG64).0 q, sym (ap okR e2), sym (ap (okM m) e2)) (drop2 X (hq-log S X ro h i rs m)))
   (λ q. svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_CLOCK && eqb (rs 1) CLK_ADDR && eqb (length m.stack) svm.sBPF.Isa.STACK_SIZE)
     (λ q2. let e2 = sym (ref-clk X n rs m q q2) ∙ e in
       rw ((eqb-eq-true_iff n svm.sBPF.Host.H_CLOCK).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-l q2)), sym (ap okR e2), sym (ap (okM m) e2))
-        (hq-clk S X ro h i hs ht rs m ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r (svm.sBPF.Correct.and-l q2)))
-          ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r q2))))
+        (drop2 X (hq-clk S X ro h i hs ht rs m ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r (svm.sBPF.Correct.and-l q2)))
+          ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r q2)))))
+    (λ q2. let z : true ≡ false = ap isOk (sym e) ∙ ref-err X n rs m q q2 in absurd (std.Path.subst (λ b. cond b One ⊥) z u0)))
+
+pub toA : (X : Ctx) (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
+  {S : Sha} {ro : List ℕ} {n : ℕ} {rs : ℕ → ℕ} {m : Mem} (h : RtH) {r : ℕ} {m' : Mem} → RtIA X cp A h → RtAns X S ro n rs m h r m'
+  → ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtIA X cp A h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
+toA X cp A h i (inl z) = inl (z.0, z.1, (z.2, z.3 ∙ i.1, z.4 ∙ i.2))
+toA X cp A h i (inr z) = inr z
+
+pub rt-iqA : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
+  → svm.sBPF.Lift.IQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A)
+rt-iqA S X code ro cp A h i o w st = i.0.0 o w st
+
+pub rt-hqA : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ)
+  (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A)
+unfolding okR okM isOk
+rt-hqA S X code ro cp A hs ht h i n rs m r m' e = svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_LOG64)
+  (λ q. let e2 = sym (ref-log X n rs m q) ∙ e in
+    rw ((eqb-eq-true_iff n svm.sBPF.Host.H_LOG64).0 q, sym (ap okR e2), sym (ap (okM m) e2)) (toA X cp A h i (hq-log S X ro h i.0 rs m)))
+  (λ q. svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_CLOCK && eqb (rs 1) CLK_ADDR && eqb (length m.stack) svm.sBPF.Isa.STACK_SIZE)
+    (λ q2. let e2 = sym (ref-clk X n rs m q q2) ∙ e in
+      rw ((eqb-eq-true_iff n svm.sBPF.Host.H_CLOCK).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-l q2)), sym (ap okR e2), sym (ap (okM m) e2))
+        (toA X cp A h i (hq-clk S X ro h i.0 hs ht rs m ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r (svm.sBPF.Correct.and-l q2)))
+          ((eqb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-r q2)))))
     (λ q2. let z : true ≡ false = ap isOk (sym e) ∙ ref-err X n rs m q q2 in absurd (std.Path.subst (λ b. cond b One ⊥) z u0)))
 
 -- ---- THE THEOREM: compile-ok on the runtime's host. From any host state h0 whose region table is
