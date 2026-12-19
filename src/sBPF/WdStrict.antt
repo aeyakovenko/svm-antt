@@ -9,6 +9,7 @@ from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Db, Ix, key, nAccs, put, Res, ok, err, bind
+from svm.Bytes use le
 from svm.sBPF.Prog use Prog, Val, Env, Loc, PS, exec, lit, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
 
 -- account 0's bytes [o, o + w) are kept
@@ -242,3 +243,33 @@ wd-l168 e d L r h =
   let ev : svm.sBPF.Prog.ev e s16.0 s16.1 (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (lit 168) (svm.sBPF.Prog.dlen 0)) ≡ ok (svm.sBPF.Prog.b2n (leb 168 (length (s16.0 (key e.ix 0)).bytes))) =
     svm.sBPF.InsBridge.ev-bin e s16.0 s16.1 svm.sBPF.Prog.cle (lit 168) (svm.sBPF.Prog.dlen 0) _ _ (unfold svm.sBPF.Prog.ev in refl) (svm.sBPF.InsBridge.ev-dlen e s16.0 s16.1 0 (omega n10)) in
   rw (sym d16) ((leb-eq-true_iff _ _).0 (b2n-ne0 _ (std.Path.subst (λ y. eqb y 0 ≡ false) (svm.sBPF.CpiDec.ok-inj _ _ (sym p.1 ∙ ev)) p.2)))
+
+-- ---- the pool's seed fields as the instruction found them
+abbrev pub KeepS : svm.sBPF.Sim.Ctx → Db → Type 0
+KeepS X d = Keep (key X.ix 0) 4 1 X.db0 d × Keep (key X.ix 0) 8 8 X.db0 d × Keep (key X.ix 0) 152 8 X.db0 d
+
+pub keepS-exec : (X : svm.sBPF.Sim.Ctx) (p : Prog) (d : Db) (L : Loc) (r : PS)
+  → wOk 4 1 p ≡ true → wOk 8 8 p ≡ true → wOk 152 8 p ≡ true → exec (svm.sBPF.Sim.envOf X) p (d, L) ≡ ok r
+  → (key X.ix 1 ≡ key X.ix 0 → ⊥) → KeepS X d → KeepS X r.0
+keepS-exec X p d L r h1 h2 h3 x n k =
+  let e = svm.sBPF.Sim.envOf X in
+  (keep-tr (key X.ix 0) 4 1 X.db0 d r.0 k.0 (keep-exec e 4 1 p d L r h1 x n),
+   keep-tr (key X.ix 0) 8 8 X.db0 d r.0 k.1 (keep-exec e 8 8 p d L r h2 x n),
+   keep-tr (key X.ix 0) 152 8 X.db0 d r.0 k.2 (keep-exec e 152 8 p d L r h3 x n))
+
+-- Withdraw's signer seeds (svm.sBPF.InsFull.wInvoke): tag, market key, cooldown (, delay), bump
+abbrev pub wdSd : ℕ → Bool → List svm.sBPF.Prog.Seed
+wdSd tag dl = cond dl [ svm.sBPF.Prog.sVal (lit tag), svm.sBPF.Prog.sKey 4, svm.sBPF.Prog.sFld 0 8 8, svm.sBPF.Prog.sFld 0 152 8, svm.sBPF.Prog.sFld 0 4 1 ]
+  [ svm.sBPF.Prog.sVal (lit tag), svm.sBPF.Prog.sKey 4, svm.sBPF.Prog.sFld 0 8 8, svm.sBPF.Prog.sFld 0 4 1 ]
+
+-- their model bytes, from the pool as the instruction found it
+abbrev pub wdSeedM : Ix → Db → ℕ → Bool → List (List ℕ)
+wdSeedM ix db0 tag dl = let B = (db0 (key ix 0)).bytes in
+  cond dl [ le 8 tag, le 32 (key ix 4), take 8 (drop 8 B), take 8 (drop 152 B), take 1 (drop 4 B) ]
+    [ le 8 tag, le 32 (key ix 4), take 8 (drop 8 B), take 1 (drop 4 B) ]
+
+pub seedB-wd : (X : svm.sBPF.Sim.Ctx) (d : Db) (L : Loc) (tag : ℕ) (dl : Bool) → KeepS X d
+  → svm.sBPF.CpiSeeds.seedB X d L (wdSd tag dl) ≡ wdSeedM X.ix X.db0 tag dl
+unfolding svm.sBPF.CpiSeeds.seedB svm.sBPF.CpiEnc.svv
+seedB-wd X d L tag true k = rw (k.0, k.1, k.2) refl
+seedB-wd X d L tag false k = rw (k.0, k.1) refl
