@@ -850,13 +850,8 @@ fn main() {
     }
 
     // known divergences, each documented in docs/RUNTIME.md: they are reported, not failures
-    let expected: &[(&str, &str)] = &[
-        ("tok-transfer-frozen", "svm.Spl: frozen account reported as uninitialized (9) instead of AccountFrozen (17)"),
-        ("tok-transfer-uninit-dest", "svm.Spl: Custom(9) instead of ProgramError::UninitializedAccount"),
-        ("tok-transfer-readonly-src", "svm.Spl: InvalidAccountData guard instead of the runtime's ReadonlyDataModified"),
-        ("tok-transfer-short-data", "svm.Spl: InvalidInstructionData instead of TokenError::InvalidInstruction (12)"),
-        ("tok-transfer-two-accounts", "svm.Spl: InvalidInstructionData instead of NotEnoughAccountKeys"),
-    ];
+    // known divergences, each documented in docs/RUNTIME.md (none at present: D10 fixed in 055cf48)
+    let expected: &[(&str, &str)] = &[];
     let (mut pass, mut fail, mut known) = (0, 0, 0);
     let mut lite_cu = vec![];
     for (i, v) in vs.iter().enumerate() {

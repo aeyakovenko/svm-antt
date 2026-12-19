@@ -86,7 +86,7 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 
 | # | where | model | mainnet (source / gate) | kind | proposal |
 |---|---|---|---|---|---|
-| D1 | `Account.rentExempt` | `(128+len)*6960` | `(128+len)*2575` (live Rent sysvar, threshold 1.0) | wrong constant (currently unused) | make the Rent sysvar a parameter or state; sent to antt-port |
+| D1 | `Account.rentExempt` | `(128+len)*6960` | `(128+len)*2575` (live Rent sysvar, threshold 1.0) | wrong constant (currently unused) | **fixed** in 055cf48 (live 2575) |
 | D2 | `Serial.slotTail` | rent_epoch = 0 | `u64::MAX` (serialization.rs:571) | byte-level input differs | write `le 8 (2^64-1)`; sent to antt-port |
 | D3 | `Serial.image` | ends with the program id | plus zero padding to 8-byte alignment and one u64 VM address per instruction account (SIMD-0449, `ptr9umik…`, serialization.rs:538-600) | input length and layout differ after the program id | extend `image`; sent to antt-port |
 | D4 | `Account.loads` | every load past data_len is `AccountDataTooSmall` | `InvalidRealloc` when the program can change the account (vm.rs:428-441; tested: `pup-load-past-writable`) | error code only | use `Runtime.Mem.load`; sent to antt-port |
@@ -95,7 +95,7 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 | D7 | `Cpi.okChange` | a callee may change any writable account it does not own on the caller's side | the callee's own rules (`Runtime.Ixn` with the callee's id): no data/owner change to accounts it does not own | over-approximation | none needed; `Runtime.Ixn` gives the exact rule when wanted |
 | D8 | `Cpi.invoke` | the caller's effects are applied before the CPI, with no check | pending header changes are synced with the CALLER's privileges (`ExternalAccountLamportSpend`, `ReadonlyLamportChange`, `ModifiedProgramId`…), then the lamport delta must be 0 (`UnbalancedInstruction` at push); tested: `cpi-pending-*` | over-approximation (fails on mainnet) | liveness only: handler models must balance lamports before a CPI |
 | D9 | `Cpi.invoke` | no depth limit; one error code `CPI_VIOLATION` | 4 nested CPIs (`CallDepth`), distinct errors; tested: `cpi-depth-4/5`, `cpi-reentrancy` | over-approximation and error codes | none for safety |
-| D10 | `Spl` | 5 error codes (frozen 9 vs 17; uninitialized dest Custom(9) vs `UninitializedAccount`; read-only source `InvalidAccountData` vs runtime `ReadonlyDataModified`; short data `InvalidInstructionData` vs Custom(12); two accounts vs `NotEnoughAccountKeys`) | p-token as deployed | error code only (every success/failure verdict agrees on 16 vectors) | sent to antt-port |
+| D10 | `Spl` | 5 error codes (frozen 9 vs 17; uninitialized dest Custom(9) vs `UninitializedAccount`; read-only source `InvalidAccountData` vs runtime `ReadonlyDataModified`; short data `InvalidInstructionData` vs Custom(12); two accounts vs `NotEnoughAccountKeys`) | p-token as deployed | error code only | **fixed** in 055cf48; all 16 token vectors agree |
 | D11 | `Spl` | classic SPL Token | p-token (`ptokFjwy…` active) | tested equal on Transfer and TransferChecked | — |
 | D12 | `sBPF.Load.changeable` | requires `not executable` | `can_data_be_changed` in 4.3.2 checks writable and owner only (instruction_accounts.rs:332-341) | harmless (executable accounts are never writable at message level) | cite or drop; sent to antt-sbf |
 | D13 | `sBPF.Load` | a store past data_len faults | grows a changeable account to data_len + 10240 (transaction.rs:518-610); afterwards loads past data_len succeed (tested: `pup-grow-store-then-load`) | under-approximation, intentional: compiled code never stores past data_len | state "stricter than Agave"; sent to antt-sbf |
@@ -135,7 +135,7 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **169 vectors. 164 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.
+Latest run: **169 vectors. All 169 agree** (the 5 `svm.Spl` error codes of D10 were fixed by antt-port in 055cf48);
 7 CU pairs agree.** A CU pair is two vectors that run the same sBPF instructions and differ
 only in a size. LiteSVM's `compute_units_consumed` difference equals the model's syscall-charge
 difference for memcpy (n/250), memset, memcmp, sha256 (len/2 per slice), set_return_data,

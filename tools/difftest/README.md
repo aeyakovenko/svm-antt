@@ -23,7 +23,7 @@ Error codes are compared in the model's encoding (`svm.Runtime.Err`): `Custom(n)
 builtin `ProgramError` variant is `k << 32`, a runtime-only `InstructionError` with
 discriminant `d` is `(64 + d) << 32`. Evaluation cost: about 0.1 s per vector (`antt nf`).
 
-Scope: 100 vectors — System (26), deserialization and SIMD-0460 accesses (38), CPI (20),
-SPL Token (16); see docs/RUNTIME.md for the list. Known divergences (the 5 `svm.Spl` error
-codes) are listed in `src/main.rs` and reported as `known`; the exit status is 0 iff no other
-difference appears.
+Scope: 169 vectors and 7 CU pairs (System, deserialization and SIMD-0460, CPI, syscalls
+on stack and account data, SPL Token); see docs/RUNTIME.md. Known divergences, if any, are
+listed in `src/main.rs` and reported as `known`; the exit status is 0 iff no other difference
+appears.
