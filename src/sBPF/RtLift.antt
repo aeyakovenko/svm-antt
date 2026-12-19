@@ -179,6 +179,22 @@ pub rt-iqA : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) (cp : (ℕ �
   → svm.sBPF.Lift.IQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A)
 rt-iqA S X code ro cp A h i o w st = i.0.0 o w st
 
+-- ---- the reference machine whose host refuses every syscall: syscall-free code lifts onto the
+-- runtime's host exactly (no refusal possible, any invariant kept)
+abbrev pub refCfgZ : Ctx → List Insn → List ℕ → Cfg
+refCfgZ X code ro = record (refCfg X code ro) { host = λ n rs m u. sysErr svm.Runtime.Err.PROGRAM_FAILED_TO_COMPLETE }
+
+pub refCfgZ-ok : (X : Ctx) (code : List Insn) (ro : List ℕ) → svm.sBPF.Correct.CfgOk X (refCfgZ X code ro)
+refCfgZ-ok X code ro o w st = refl
+
+pub iqZ : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) (I : RtH → Type 0) → ((h : RtH) → I h → RtI X h)
+  → svm.sBPF.Lift.IQ (refCfgZ X code ro) (rtCfg S code ro) I
+iqZ S X code ro I f h i o w st = (f h i).0 o w st
+
+pub hqZ : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) (I : RtH → Type 0) (R : Type 0) → svm.sBPF.Lift.HQ (refCfgZ X code ro) (rtCfg S code ro) I R
+unfolding isOk
+hqZ S X code ro I R h i n rs m r m' e = absurd (std.Path.subst (λ b. cond b ⊥ One) (ap isOk e) u0)
+
 pub rt-hqA : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ)
   (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
   → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A) One
