@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""emit SRC NAME OUT.so: evaluate the AnTT definition NAME (a `List ℕ` of bytes, e.g.
+`elf (compile p)`) with `antt nf` and write the bytes to OUT.so. The checker is $ANTT or `antt`."""
+import os, re, subprocess, sys
+
+src, name, out = sys.argv[1:4]
+antt = os.environ.get("ANTT", "antt")
+r = subprocess.run([antt, "nf", src, name], capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit(f"antt nf failed ({r.returncode}):\n{r.stderr}{r.stdout}")
+toks = r.stdout.replace("\n", " ").split("∷")
+if toks[-1].strip() != "[]":
+    sys.exit(f"{name} is not a closed list of numbers: ...{r.stdout[-200:]}")
+data = bytes(int(t) for t in toks[:-1])
+with open(out, "wb") as f:
+    f.write(data)
+print(f"{out}: {len(data)} bytes")

@@ -1,3 +1,9 @@
 pub mod Isa
 pub mod IsaTest
 pub mod Load
+pub mod Prog
+pub mod Host
+pub mod Compile
+pub mod Elf
+pub mod Examples
+pub mod Diff

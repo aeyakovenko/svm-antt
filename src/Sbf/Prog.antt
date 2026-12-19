@@ -1,0 +1,168 @@
+-- M2: `Prog`, a first-order handler language, and its semantics over svm-antt's account model
+-- (`svm.Account.{Ix, Db}`, the serialized layout of `svm.Serial`). Values are u64 (native numbers
+-- below 2^64, arithmetic wraps); locals are numbered; loops are bounded by a literal; accounts
+-- are named by their literal index in the instruction. Every failure is an explicit error code:
+-- the semantics fails exactly where the compiled code returns a code, and the compiled code never
+-- faults (M4), so app proofs over `exec` see the binary's behaviour.
+--   * an account index at or past the number of accounts      → NOT_ENOUGH_ACCOUNT_KEYS
+--   * a data read or write past data_len                       → ACCOUNT_DATA_TOO_SMALL
+--   * an instruction-data read past its length                 → INVALID_INSTRUCTION_DATA
+--   * a data write to an account the program cannot change
+--     (not writable, not owned by the program, or executable)  → IMMUTABLE
+-- Division by 0 gives 0 and remainder by 0 the dividend (as in Lean's UInt64).
+-- Evaluation order (= the order of the checks in the compiled code): operands left to right, then
+-- the account index, then permissions, then bounds.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind
+from svm.Sbf.Isa use U64, wadd, wsub, wmul
+
+-- ProgramError codes (`solana-program-error`, builtin n = n << 32)
+abbrev pub E_IXDATA : ℕ
+E_IXDATA = 12884901888
+abbrev pub E_SMALL : ℕ
+E_SMALL = 21474836480
+abbrev pub E_KEYS : ℕ
+E_KEYS = 47244640256
+abbrev pub E_IMMUTABLE : ℕ
+E_IMMUTABLE = 107374182400
+
+pub data Op : Type 0 where
+  oadd osub omul odiv omod oand oor oxor oshl oshr : Op
+  ceq cne clt cle : Op
+
+-- a 32-byte value (a public key) as a number below 2^256
+pub data KRef : Type 0 where
+  kKey : ℕ → KRef             -- the key of account i
+  kOwner : ℕ → KRef           -- the owner of account i
+  kProg : KRef                -- the program's own id
+  kFld : ℕ → ℕ → KRef         -- 32 data bytes of account i at offset o
+  kIxd : ℕ → KRef             -- 32 instruction-data bytes at offset o
+
+pub data Val : Type 0 where
+  lit : ℕ → Val
+  loc : ℕ → Val
+  nacc : Val                  -- number of instruction accounts
+  ixlen : Val                 -- instruction-data length
+  ixd : ℕ → Val → Val         -- width (1, 2, 4, 8), offset: instruction data
+  dat : ℕ → ℕ → Val → Val     -- account, width, offset: account data
+  dlen : ℕ → Val              -- data length of account i
+  lam : ℕ → Val               -- lamports of account i
+  signer : ℕ → Val            -- 1 if account i signed, else 0
+  writable : ℕ → Val          -- 1 if account i is writable, else 0
+  keq : KRef → KRef → Val     -- 1 if the two 32-byte values are equal, else 0
+  bin : Op → Val → Val → Val
+
+pub data Prog : Type 0 where
+  skip : Prog
+  seq : Prog → Prog → Prog
+  set : ℕ → Val → Prog                -- local n := v
+  ite : Val → Prog → Prog → Prog      -- v ≠ 0 ? p : q
+  fail : ℕ → Prog                     -- stop with error code c
+  wfld : ℕ → ℕ → Val → Val → Prog     -- account, width, offset, value: write account data
+  wkey : ℕ → ℕ → KRef → Prog          -- account, offset: write a 32-byte value into account data
+  wlam : ℕ → Val → Prog               -- set the lamports of account i
+  loop : ℕ → ℕ → Prog → Prog          -- loop n k body: k := 0; while k < n { body; k := k + 1 }
+  clock : ℕ → ℕ → Prog                -- locals a, b := Clock.slot, Clock.unix_timestamp
+
+-- what a run sees besides the accounts: the instruction and the Clock's unix timestamp
+pub record Env : Type 0 where
+  pub ix : Ix
+  pub ts : ℕ
+
+abbrev pub Loc : Type 0
+Loc = ℕ → ℕ
+
+unfoldable pub setL : Loc → ℕ → ℕ → Loc
+setL l n v j = cond (eqb j n) v (l j)
+
+unfoldable pub b2n : Bool → ℕ
+b2n b = cond b 1 0
+
+unfoldable pub binop : Op → ℕ → ℕ → ℕ
+binop oadd a b = wadd a b
+binop osub a b = wsub a b
+binop omul a b = wmul a b
+binop odiv a b = cond (eqb b 0) 0 (a / b)
+binop omod a b = cond (eqb b 0) a (a % b)
+binop oand a b = bit_and a b
+binop oor a b = bit_or a b
+binop oxor a b = bit_xor a b
+binop oshl a b = wmul a (2 ^ (b % 64))
+binop oshr a b = a / 2 ^ (b % 64)
+binop ceq a b = b2n (eqb a b)
+binop cne a b = b2n (not (eqb a b))
+binop clt a b = b2n (ltb a b)
+binop cle a b = b2n (leb a b)
+
+-- the account behind index i, if the instruction has it
+unfoldable pub accChk : Ix → ℕ → Res ℕ
+accChk ix i = cond (ltb i (nAccs ix)) (ok (key ix i)) (err E_KEYS)
+
+-- [off, off + w) inside a length-L buffer
+unfoldable pub fits : ℕ → ℕ → ℕ → Bool
+fits off w L = leb (off + w) L
+
+unfoldable pub kref : Env → Db → KRef → Res ℕ
+kref e db (kKey i) = bind (accChk e.ix i) (λ k. ok k)
+kref e db (kOwner i) = bind (accChk e.ix i) (λ k. ok (db k).owner)
+kref e db kProg = ok e.ix.prog
+kref e db (kFld i o) = bind (accChk e.ix i) (λ k. cond (fits o 32 (length (db k).bytes)) (ok (fld 32 db k o)) (err E_SMALL))
+kref e db (kIxd o) = cond (fits o 32 (ixLen e.ix)) (ok (rd 32 e.ix.ixd o)) (err E_IXDATA)
+
+unfoldable pub ev : Env → Db → Loc → Val → Res ℕ
+ev e db l (lit n) = ok n
+ev e db l (loc n) = ok (l n)
+ev e db l nacc = ok (nAccs e.ix)
+ev e db l ixlen = ok (ixLen e.ix)
+ev e db l (ixd w o) = bind (ev e db l o) (λ off. cond (fits off w (ixLen e.ix)) (ok (rd w e.ix.ixd off)) (err E_IXDATA))
+ev e db l (dat i w o) = bind (ev e db l o) (λ off. bind (accChk e.ix i) (λ k.
+  cond (fits off w (length (db k).bytes)) (ok (fld w db k off)) (err E_SMALL)))
+ev e db l (dlen i) = bind (accChk e.ix i) (λ k. ok (length (db k).bytes))
+ev e db l (lam i) = bind (accChk e.ix i) (λ k. ok (db k).lamports)
+ev e db l (signer i) = bind (accChk e.ix i) (λ k. ok (b2n (isSigner e.ix i)))
+ev e db l (writable i) = bind (accChk e.ix i) (λ k. ok (b2n (isWritable e.ix i)))
+ev e db l (keq a b) = bind (kref e db a) (λ x. bind (kref e db b) (λ y. ok (b2n (eqb x y))))
+ev e db l (bin op a b) = bind (ev e db l a) (λ x. bind (ev e db l b) (λ y. ok (binop op x y)))
+
+-- may the program change account k's data (`can_data_be_changed`)
+unfoldable pub canChange : Env → Db → ℕ → ℕ → Bool
+canChange e db i k = isWritable e.ix i && eqb (db k).owner e.ix.prog && not (db k).executable
+
+-- a data write: account check, permission, bounds
+unfoldable pub wdata : Env → Db → ℕ → ℕ → ℕ → ℕ → Res Db
+wdata e db i w off v = bind (accChk e.ix i) (λ k. cond (canChange e db i k)
+  (cond (fits off w (length (db k).bytes)) (ok (put w db k off v)) (err E_SMALL)) (err E_IMMUTABLE))
+
+abbrev pub PS : Type 0
+PS = Db × Loc
+
+unfoldable pub withDb : Loc → Res Db → Res PS
+withDb l (ok d) = ok (d, l)
+withDb l (err c) = err c
+
+-- a loop round: while the counter (local k) is below n, run the body and count; `fuel` rounds at most
+unfoldable pub iterL : (PS → Res PS) → ℕ → ℕ → ℕ → PS → Res PS
+iterL body n k zero t = ok t
+iterL body n k (suc f) t = cond (ltb (t.1 k) n) (bind (body t) (λ u. iterL body n k f (u.0, setL u.1 k (wadd (u.1 k) 1)))) (ok t)
+
+unfoldable pub exec : Env → Prog → PS → Res PS
+exec e skip s = ok s
+exec e (seq p q) s = bind (exec e p s) (λ t. exec e q t)
+exec e (set n v) s = bind (ev e s.0 s.1 v) (λ x. ok (s.0, setL s.1 n x))
+exec e (ite v p q) s = bind (ev e s.0 s.1 v) (λ x. cond (eqb x 0) (exec e q s) (exec e p s))
+exec e (fail c) s = err c
+exec e (wfld i w o v) s = bind (ev e s.0 s.1 o) (λ off. bind (ev e s.0 s.1 v) (λ x. withDb s.1 (wdata e s.0 i w off x)))
+exec e (wkey i o r) s = bind (kref e s.0 r) (λ x. withDb s.1 (wdata e s.0 i 32 o x))
+exec e (wlam i v) s = bind (ev e s.0 s.1 v) (λ x. bind (accChk e.ix i) (λ k. ok (upd s.0 k (record (s.0 k) { lamports = x }), s.1)))
+exec e (loop n k body) s = iterL (λ t. exec e body t) n k n (s.0, setL s.1 k 0)
+exec e (clock a b) s = ok (s.0, setL (setL s.1 a e.ix.slot) b e.ts)
+
+-- the program's result on (ix, db): locals start at 0
+unfoldable pub runP : Env → Prog → Db → Res Db
+runP e p db = bind (exec e p (db, λ j. 0)) (λ s. ok s.0)

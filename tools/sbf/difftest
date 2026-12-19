@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""difftest CASES.json [CASE ...]: run each case three ways and compare.
+  1. LiteSVM (tools/sbf/harness) on the ELF that the AnTT compiler emits;
+  2. the Prog semantics `runP` (svm.Sbf.Prog), evaluated by `antt nf`;
+  3. the sBPF model `Isa.run` on the compiled code from the serialized input (svm.Sbf.Diff.runM).
+A case file: {"module": AnTT module, "program": Prog name, "elf": ELF name, "features": ...,
+"fuel": n, "cases": [{"name", "accounts", "metas"?, "data", "clock"?}]} (accounts as the harness
+takes them). Env: ANTT (checker), HARNESS (built harness binary), SVM_ANTT (repo root), OUT (work dir)."""
+import json, os, subprocess, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.environ.get("SVM_ANTT", os.path.dirname(os.path.dirname(HERE)))
+ANTT = os.environ.get("ANTT", "antt")
+HARNESS = os.environ.get("HARNESS", "sbf-harness")
+OUT = os.environ.get("OUT", os.path.join(ROOT, "target", "sbf"))
+STD = os.environ.get("ANTT_LIB")  # the folder holding antt's lib/ (std) and lib/native
+
+BUILTIN = {"InvalidArgument": 2, "InvalidInstructionData": 3, "InvalidAccountData": 4, "AccountDataTooSmall": 5,
+           "InsufficientFunds": 6, "IncorrectProgramId": 7, "MissingRequiredSignature": 8,
+           "AccountAlreadyInitialized": 9, "UninitializedAccount": 10, "NotEnoughAccountKeys": 11,
+           "AccountBorrowFailed": 12, "MaxSeedLengthExceeded": 13, "InvalidSeeds": 14, "BorshIoError": 15,
+           "AccountNotRentExempt": 16, "UnsupportedSysvar": 17, "IllegalOwner": 18, "ArithmeticOverflow": 24,
+           "Immutable": 25, "IncorrectAuthority": 26}
+
+def nf_list(src, name, cwd):
+    r = subprocess.run([ANTT, "nf", src, name], capture_output=True, text=True, cwd=cwd)
+    toks = r.stdout.replace("\n", " ").split("∷")
+    if r.returncode != 0 or toks[-1].strip() != "[]":
+        sys.exit(f"antt nf {name} failed:\n{r.stderr[-2000:]}{r.stdout[-500:]}")
+    return [int(t) for t in toks[:-1]]
+
+def le_num(hexs):
+    return int.from_bytes(bytes.fromhex(hexs), "little")
+
+def litsvm_summary(out, metas):
+    if out["status"] == "ok":
+        s = [1]
+        for n in metas:
+            a = out["accounts"][n]
+            d = bytes.fromhex(a["data"])
+            s += [a["lamports"], len(d)] + list(d)
+        return s
+    e = out["err"]
+    inner = e.split(", ", 1)[1].rstrip(")") if e.startswith("InstructionError(") else e
+    if inner.startswith("Custom("):
+        c = int(inner[7:].rstrip(")"))
+        return [0, c if c else 1 << 32]
+    if inner in BUILTIN:
+        return [0, BUILTIN[inner] << 32]
+    return ["runtime", inner]
+
+def main():
+    spec = json.load(open(sys.argv[1]))
+    only = set(sys.argv[2:])
+    os.makedirs(OUT, exist_ok=True)
+    so = os.path.join(OUT, spec["elf"] + ".so")
+    subprocess.run([os.path.join(HERE, "emit"), os.path.join(ROOT, "src", spec["module"].split(".", 1)[1].replace(".", "/") + ".antt"), spec["elf"], so],
+                   check=True, cwd=ROOT, env=dict(os.environ, ANTT=ANTT))
+    proj = os.path.join(OUT, "dt")
+    os.makedirs(os.path.join(proj, "src"), exist_ok=True)
+    json.dump({"name": "dt", "mounts": {"std": os.path.join(STD, "lib"), "native": os.path.join(STD, "lib", "native"), "svm": ROOT},
+               "native-extensions": ["nat"]}, open(os.path.join(proj, "antt-project.json"), "w"))
+    fails = 0
+    posts = {}
+    for case in spec["cases"]:
+        if only and case["name"] not in only and not any(c.get("state_from") == case["name"] for c in spec["cases"] if c["name"] in only):
+            continue
+        case = json.loads(json.dumps(case))
+        for a in case["accounts"]:
+            if "zeros" in a:
+                a["data"] = "00" * a.pop("zeros")
+            src_case = case.get("state_from")
+            if src_case and a["name"] in posts.get(src_case, {}):
+                a["data"] = posts[src_case][a["name"]]["data"]
+                a["lamports"] = posts[src_case][a["name"]]["lamports"]
+        fx = dict(case, program=so, features=spec.get("features", "mainnet"))
+        fxp = os.path.join(OUT, f"{spec['elf']}-{case['name']}.json")
+        json.dump(fx, open(fxp, "w"))
+        r = subprocess.run([HARNESS, fxp], capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f"harness failed on {case['name']}:\n{r.stderr[-2000:]}")
+        out = json.loads(r.stdout)
+        posts[case["name"]] = out["accounts"]
+        metas = case.get("metas") or [a["name"] for a in case["accounts"]]
+        byname = {a["name"]: a for a in case["accounts"]}
+        keys = {n: le_num(h) for n, h in out["keys"].items()}
+        prog = le_num(out["program_id"])
+        accs = [keys[n] for n in metas]
+        signers = sorted({keys[n] for n in metas if byname[n].get("signer")})
+        writable = sorted({keys[n] for n in metas if byname[n].get("writable")})
+        ixd = list(bytes.fromhex(case.get("data", "")))
+        slot, ts = out["clock"]["slot"], out["clock"]["unix_timestamp"]
+        def acct(a):
+            owner = prog if a.get("owner") == "$prog" else keys.get(a.get("owner"), 0) if a.get("owner") not in (None, "system") else 0
+            d = ", ".join(str(b) for b in bytes.fromhex(a.get("data", "")))
+            dl = f"[ {d} ]" if d else "[]"
+            return (f"record {{ lamports = {a.get('lamports', 1000000000)}; owner = {owner}; "
+                    f"executable = {'true' if a.get('executable') else 'false'}; bytes = {dl} }}")
+        dbexpr = "empty"
+        for a in reversed(case["accounts"]):
+            if "lamports" in a or "data" in a:
+                dbexpr = f"cond (eqb k {keys[a['name']]}) ({acct(a)}) ({dbexpr})"
+        lst = lambda xs: "[ " + ", ".join(map(str, xs)) + " ]" if xs else "[]"
+        src = f"""from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use cond, true, false
+from std.List use List, [], ◌∷◌
+from svm.Account use Ix, Db, empty
+from svm.Sbf.Diff use sumP, sumM, runM, stepsM
+from svm.Sbf.Prog use runP
+from {spec['module']} use {spec['program']}
+
+abbrev ix0 : Ix
+ix0 = record {{ prog = {prog}; accs = {lst(accs)}; signers = {lst(signers)}; writable = {lst(writable)}; ixd = {lst(ixd)}; slot = {slot}; slot_ok = omega }}
+
+abbrev db0 : Db
+db0 k = {dbexpr}
+
+pub p0 : List ℕ
+p0 = sumP (runP (record {{ ix = ix0; ts = {ts} }}) {spec['program']} db0) {lst(accs)}
+
+pub m0 : List ℕ
+m0 = sumM ix0 db0 (runM {spec['program']} ix0 db0 {ts} {spec.get('fuel', 100000)}) {lst(accs)}
+
+pub n0 : List ℕ
+n0 = stepsM {spec['program']} ix0 db0 {ts} {spec.get('fuel', 100000)} ∷ []
+"""
+        open(os.path.join(proj, "src", "Lib.antt"), "w").write(src)
+        P = nf_list("src/Lib.antt", "p0", proj)
+        M = nf_list("src/Lib.antt", "m0", proj)
+        steps = nf_list("src/Lib.antt", "n0", proj)[0]
+        L = litsvm_summary(out, metas)
+        ok = (P == M == L)
+        fails += not ok
+        print(f"{case['name']:24} {'OK  ' if ok else 'DIFF'} litesvm={str(L[:2])[:40]:40} cu={out['cu']:6} model-steps={steps}")
+        if not ok:
+            print("   litesvm:", L[:60]); print("   prog   :", P[:60]); print("   machine:", M[:60])
+            print("   logs:", out["logs"][-3:])
+    sys.exit(1 if fails else 0)
+
+main()

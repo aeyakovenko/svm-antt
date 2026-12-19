@@ -1,0 +1,543 @@
+{
+ "module": "svm.Sbf.Examples",
+ "program": "sinkProg",
+ "elf": "sinkElf",
+ "fuel": 200000,
+ "accounts_note": "state: owned by the program; auth: signer; other: a second data account",
+ "cases": [
+  {
+   "name": "init",
+   "data": "0001000000000000001111111111111111111111111111111111111111111111111111111111111111",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d",
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "add",
+   "state_from": "init",
+   "data": "011500000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d",
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "add-wrong-auth",
+   "state_from": "init",
+   "data": "011500000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "writable": true
+    },
+    {
+     "name": "mallory",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d",
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "clock",
+   "data": "020000000000000000",
+   "clock": {
+    "slot": 12345,
+    "unix_timestamp": 1700000000
+   },
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "write-readonly",
+   "data": "030000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "owner": "$prog",
+     "lamports": 2000000,
+     "zeros": 8
+    }
+   ]
+  },
+  {
+   "name": "write-foreign",
+   "data": "030000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "zeros": 8,
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "write-ok-other",
+   "data": "030000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "owner": "$prog",
+     "lamports": 2000000,
+     "zeros": 8,
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "dyn-offset-in",
+   "data": "040000000000000000c000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "dyn-offset-out",
+   "data": "040000000000000000c100000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "dyn-offset-huge",
+   "data": "040000000000000000ffffffffffffffff",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "arith",
+   "data": "05ffffffffffffff7f0300000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d",
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "arith-div0",
+   "data": "05ffffffffffffff7f0000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d",
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "arith-shift",
+   "data": "05f0debc9a785634124100000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b"
+    }
+   ]
+  },
+  {
+   "name": "arith-dup",
+   "data": "0507000000000000000200000000000000",
+   "metas": [
+    "state",
+    "auth",
+    "state"
+   ],
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    }
+   ]
+  },
+  {
+   "name": "arith-short-other",
+   "data": "05ffffffffffffff7f0300000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a"
+    }
+   ]
+  },
+  {
+   "name": "lamports",
+   "data": "066400000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d",
+     "writable": true
+    }
+   ]
+  },
+  {
+   "name": "missing-account",
+   "data": "070000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "few-accounts",
+   "data": "00",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    }
+   ]
+  },
+  {
+   "name": "not-signer",
+   "data": "00",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "bad-owner",
+   "data": "00",
+   "accounts": [
+    {
+     "name": "state",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "short-ixdata",
+   "data": "01",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "bad-op",
+   "data": "090000000000000000",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 200,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  },
+  {
+   "name": "small-state",
+   "data": "0001000000000000001111111111111111111111111111111111111111111111111111111111111111",
+   "accounts": [
+    {
+     "name": "state",
+     "owner": "$prog",
+     "lamports": 50000000,
+     "zeros": 90,
+     "writable": true
+    },
+    {
+     "name": "auth",
+     "signer": true,
+     "lamports": 1000000
+    },
+    {
+     "name": "other",
+     "lamports": 2000000,
+     "data": "0a0b0c0d"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,109 @@
+-- The byte encoding of instructions (sBPF opcode tables, `ebpf.rs`) and the ELF file (SIMD-0189
+-- strict sBPF v3 shared object, as Agave 4.x `elf.rs` loads it): ELF64 LE, ET_DYN, EM_BPF (247),
+-- e_flags = 3 (v3), e_entry = 2^32; one PT_LOAD program header (PF_X) for `.text` at 2^32,
+-- immediately after the headers; no dynamic table, no relocations, no symbols (static syscalls);
+-- section headers (null, .text, .shstrtab) for tools only. Programs here have no rodata.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.List use length, replicate
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Bytes use le
+from svm.Sbf.Isa use Insn, Alu, Cnd, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, exit, aadd, asub, amul, adiv, aor, aand, alsh, ashr, aneg, amod, axor, amov, asar, jeq, jgt, jge, jset, jne, jsgt, jsge, jlt, jle, jslt, jsle
+
+unfoldable pub aluBase : Alu → ℕ
+aluBase aadd = 0
+aluBase asub = 16
+aluBase amul = 32
+aluBase adiv = 48
+aluBase aor = 64
+aluBase aand = 80
+aluBase alsh = 96
+aluBase ashr = 112
+aluBase aneg = 128
+aluBase amod = 144
+aluBase axor = 160
+aluBase amov = 176
+aluBase asar = 192
+
+unfoldable pub jmpBase : Cnd → ℕ
+jmpBase jeq = 16
+jmpBase jgt = 32
+jmpBase jge = 48
+jmpBase jset = 64
+jmpBase jne = 80
+jmpBase jsgt = 96
+jmpBase jsge = 112
+jmpBase jlt = 160
+jmpBase jle = 176
+jmpBase jslt = 192
+jmpBase jsle = 208
+
+-- the width code of loads and stores (BPF_B, BPF_H, BPF_W, BPF_DW)
+unfoldable pub szBits : ℕ → ℕ
+szBits (suc zero) = 16
+szBits (suc (suc zero)) = 8
+szBits (suc (suc (suc (suc zero)))) = 0
+szBits w = 24
+
+-- one raw slot: opcode, dst, src, 16-bit offset pattern, 32-bit immediate pattern
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+raw opc dst src off i = opc ∷ (src * 16 + dst) ∷ (le 2 off ++ le 4 i)
+
+unfoldable pub srcReg : Src → ℕ
+srcReg (reg r) = r
+srcReg (imm i) = 0
+
+unfoldable pub srcImm : Src → ℕ
+srcImm (reg r) = 0
+srcImm (imm i) = i
+
+unfoldable pub isReg : Src → ℕ
+isReg (reg r) = 8
+isReg (imm i) = 0
+
+unfoldable pub enc : Insn → List ℕ
+enc (alu64 aneg d s) = raw 135 d 0 0 0
+enc (alu64 op d s) = raw (aluBase op + 7 + isReg s) d (srcReg s) 0 (srcImm s)
+enc (alu32 aneg d s) = raw 132 d 0 0 0
+enc (alu32 op d s) = raw (aluBase op + 4 + isReg s) d (srcReg s) 0 (srcImm s)
+enc (lddw d v) = raw 24 d 0 0 (v % 4294967296)
+enc (lddw2 hi) = raw 0 0 0 0 (hi % 4294967296)
+enc (ldx w d s off) = raw (97 + szBits w) d s off 0
+enc (stx w d s off) = raw (99 + szBits w) d s off 0
+enc (st w d off i) = raw (98 + szBits w) d 0 off i
+enc (ja off) = raw 5 0 0 off 0
+enc (jmp c d s off) = raw (jmpBase c + 5 + isReg s) d (srcReg s) off (srcImm s)
+enc (jmp32 c d s off) = raw (jmpBase c + 6 + isReg s) d (srcReg s) off (srcImm s)
+enc (call i) = raw 133 0 1 0 i
+enc (syscall h) = raw 133 0 0 0 h
+enc exit = raw 149 0 0 0 0
+
+unfoldable pub text : List Insn → List ℕ
+text [] = []
+text (i ∷ is) = enc i ++ text is
+
+abbrev pub pad8 : ℕ → ℕ
+pad8 n = (n + 7) / 8 * 8
+
+-- "\0.text\0.shstrtab\0"
+abbrev pub shstrtab : List ℕ
+shstrtab = [ 0, 46, 116, 101, 120, 116, 0, 46, 115, 104, 115, 116, 114, 116, 97, 98, 0 ]
+
+abbrev pub ehdr : ℕ → List ℕ
+ehdr shoff = [ 127, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 ] ++ (le 2 3 ++ (le 2 247 ++ (le 4 1 ++ (le 8 4294967296 ++ (le 8 64
+  ++ (le 8 shoff ++ (le 4 3 ++ (le 2 64 ++ (le 2 56 ++ (le 2 1 ++ (le 2 64 ++ (le 2 3 ++ le 2 2))))))))))))
+
+abbrev pub phdr : ℕ → List ℕ
+phdr tlen = le 4 1 ++ (le 4 1 ++ (le 8 120 ++ (le 8 4294967296 ++ (le 8 4294967296 ++ (le 8 tlen ++ (le 8 tlen ++ le 8 8))))))
+
+abbrev pub shdr : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+shdr name ty flags addr off size align = le 4 name ++ (le 4 ty ++ (le 8 flags ++ (le 8 addr ++ (le 8 off ++ (le 8 size ++ (le 4 0 ++ (le 4 0 ++ (le 8 align ++ le 8 0))))))))
+
+-- THE file
+unfoldable pub elf : List Insn → List ℕ
+elf code =
+  let t = text code in
+  let tlen = length t in
+  let stoff = pad8 (120 + tlen) in
+  let shoff = pad8 (stoff + 17) in
+  ehdr shoff ++ (phdr tlen ++ (t ++ (replicate (stoff - (120 + tlen)) 0 ++ (shstrtab ++ (replicate (shoff - (stoff + 17)) 0
+    ++ (replicate 64 0 ++ (shdr 1 1 6 4294967296 120 tlen 8 ++ shdr 7 3 0 0 stoff 17 1)))))))

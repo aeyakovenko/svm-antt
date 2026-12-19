@@ -98,11 +98,19 @@ fn main() {
     let elf = std::fs::read(&so_path).unwrap_or_else(|e| panic!("{}: {e}", so_path.display()));
 
     let mut svm = LiteSVM::new();
-    if fx["features"].as_str() == Some("simd0460") {
-        let mut fs = LiteSVM::mainnet_feature_set();
-        fs.activate(&agave_feature_set::virtual_address_space_adjustments::id(), 0);
-        fs.activate(&agave_feature_set::account_data_direct_mapping::id(), 0);
-        svm = svm.with_feature_set(fs);
+    // "mainnet": LiteSVM's mainnet set; "vasa": + virtual_address_space_adjustments (SIMD-0460);
+    // "simd0460": + account_data_direct_mapping too; "all": every feature
+    match fx["features"].as_str() {
+        Some("vasa") | Some("simd0460") => {
+            let mut fs = LiteSVM::mainnet_feature_set();
+            fs.activate(&agave_feature_set::virtual_address_space_adjustments::id(), 0);
+            if fx["features"].as_str() == Some("simd0460") {
+                fs.activate(&agave_feature_set::account_data_direct_mapping::id(), 0);
+            }
+            svm = svm.with_feature_set(fs);
+        }
+        Some("all") => svm = svm.with_feature_set(agave_feature_set::FeatureSet::all_enabled()),
+        _ => {}
     }
     if let Some(limit) = fx["cu_limit"].as_u64() {
         let mut cb = solana_compute_budget::compute_budget::ComputeBudget::new_with_defaults(false);
@@ -202,6 +210,8 @@ fn main() {
         "return": to_hex(&meta.return_data.data),
         "accounts": post,
         "program_id": to_hex(prog.as_ref()),
+        "keys": ctx.keys.iter().map(|(n, k)| (n.clone(), json!(to_hex(k.as_ref())))).collect::<serde_json::Map<_, _>>(),
+        "clock": {"slot": svm.get_sysvar::<Clock>().slot, "unix_timestamp": svm.get_sysvar::<Clock>().unix_timestamp},
     });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
 }

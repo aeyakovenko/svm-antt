@@ -1,0 +1,61 @@
+-- Example programs for the LiteSVM harness (tools/sbf): `tools/sbf/emit src/Sbf/Examples.antt NAMEElf OUT.so`
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from svm.Sbf.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.Sbf.Compile use compile
+from svm.Sbf.Elf use elf
+
+unfoldable pub seqs : List Prog → Prog
+seqs [] = skip
+seqs (p ∷ ps) = seq p (seqs ps)
+
+-- require v ≠ 0, else fail c
+abbrev pub req : Val → ℕ → Prog
+req v c = ite v skip (fail c)
+
+-- return error 7 if there are fewer than 2 accounts, else succeed
+unfoldable pub retProg : Prog
+retProg = ite (bin clt nacc (lit 2)) (fail 7) skip
+
+pub retElf : List ℕ
+unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv elf svm.Sbf.Elf.text svm.Sbf.Elf.enc retProg
+retElf = elf (compile retProg)
+
+-- every construct. Accounts: 0 state (owned by the program, writable), 1 authority (signer),
+-- 2 any. Instruction data: op u8 at 0, then arguments.
+unfoldable pub sinkProg : Prog
+sinkProg = seqs
+  [ ite (bin clt nacc (lit 3)) (fail 1) skip
+  , req (signer 1) 2
+  , req (keq (kOwner 0) kProg) 3
+  , set 0 (ixd 1 (lit 0))
+  , set 1 (ixd 8 (lit 1))
+  , ite (bin ceq (loc 0) (lit 0))
+      (seqs [ wkey 0 8 (kKey 1), wfld 0 4 (lit 0) (lit 1094861636), wkey 0 72 (kIxd 9) ])
+  ( ite (bin ceq (loc 0) (lit 1))
+      (seqs [ req (keq (kFld 0 8) (kKey 1)) 4
+            , set 2 (dat 0 8 (lit 40))
+            , loop 16 3 (ite (bin clt (loc 3) (bin omod (loc 1) (lit 16))) (set 2 (bin oadd (loc 2) (loc 3))) skip)
+            , wfld 0 8 (lit 40) (loc 2) ])
+  ( ite (bin ceq (loc 0) (lit 2))
+      (seqs [ clock 4 5, wfld 0 8 (lit 48) (loc 4), wfld 0 8 (lit 56) (loc 5) ])
+  ( ite (bin ceq (loc 0) (lit 3)) (wfld 2 8 (lit 0) (lit 1))
+  ( ite (bin ceq (loc 0) (lit 4)) (wfld 0 8 (ixd 8 (lit 9)) (lit 5))
+  ( ite (bin ceq (loc 0) (lit 5))
+      (seqs [ set 6 (ixd 8 (lit 9))
+            , wfld 0 8 (lit 104) (bin odiv (loc 1) (loc 6)), wfld 0 8 (lit 112) (bin omod (loc 1) (loc 6))
+            , wfld 0 8 (lit 120) (bin osub (loc 1) (loc 6)), wfld 0 8 (lit 128) (bin omul (loc 1) (loc 6))
+            , wfld 0 8 (lit 136) (bin oshl (loc 1) (loc 6)), wfld 0 8 (lit 144) (bin oshr (loc 1) (loc 6))
+            , wfld 0 8 (lit 152) (bin oxor (bin oand (loc 1) (loc 6)) (bin oor (loc 1) (lit 18446744073709551615)))
+            , wfld 0 1 (lit 160) (bin cle (loc 1) (loc 6)), wfld 0 1 (lit 161) (bin cne (loc 1) (loc 6))
+            , wfld 0 2 (lit 162) (dat 2 2 (lit 0)), wfld 0 8 (lit 164) (dlen 2), wfld 0 8 (lit 172) (lam 2)
+            , wfld 0 1 (lit 180) (writable 2), wfld 0 1 (lit 181) (signer 2), wfld 0 4 (lit 182) ixlen ])
+  ( ite (bin ceq (loc 0) (lit 6))
+      (seqs [ wlam 0 (bin osub (lam 0) (loc 1)), wlam 2 (bin oadd (lam 2) (loc 1)) ])
+  ( ite (bin ceq (loc 0) (lit 7)) (set 9 (dat 3 1 (lit 0)))
+      (fail 99))))))))
+  ]
+
+pub sinkElf : List ℕ
+unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv elf svm.Sbf.Elf.text svm.Sbf.Elf.enc sinkProg seqs
+sinkElf = elf (compile sinkProg)

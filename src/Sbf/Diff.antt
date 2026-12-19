@@ -1,0 +1,52 @@
+-- Summaries for differential testing (tools/sbf/difftest): the Prog semantics, and the machine
+-- running the compiled program from the serialized input, each as a list of numbers.
+from Prim.Native.Nat use ℕ, suc, zero
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Account use Account, Db, Ix, Res, ok, err
+from svm.Serial use image, readAcc, slotAddr, firstIdx
+from svm.Sbf.Isa use St, Stat, running, halted, faulted, run, start
+from svm.Sbf.Load use inOk
+from svm.Sbf.Host use stdHost
+from svm.Sbf.Prog use Prog, Env, runP
+from svm.Sbf.Compile use compile
+
+unfoldable pub flatAcc : Account → List ℕ
+flatAcc a = a.lamports ∷ (length a.bytes ∷ a.bytes)
+
+unfoldable pub flatAll : (ℕ → Account) → List ℕ → List ℕ
+flatAll f [] = []
+flatAll f (k ∷ ks) = flatAcc (f k) ++ flatAll f ks
+
+-- [1, accounts…] on success, [0, code] on an error
+unfoldable pub sumP : Res Db → List ℕ → List ℕ
+sumP (ok db) ks = 1 ∷ flatAll db ks
+sumP (err c) ks = 0 ∷ (c ∷ [])
+
+-- the machine: halted with r0 = 0: every account read back from the final input; r0 ≠ 0: [0, r0];
+-- a fault: [2]; still running (out of fuel): [3]
+unfoldable pub sumM : Ix → Db → St → List ℕ → List ℕ
+sumM ix db s ks = go s.stat
+  where
+    go : Stat → List ℕ
+    go halted = cond (eqb (s.regs 0) 0) (1 ∷ flatAll (λ k. readAcc s.mem.input (slotAddr ix db (firstIdx k ix.accs))) ks) (0 ∷ (s.regs 0 ∷ []))
+    go faulted = 2 ∷ []
+    go running = 3 ∷ []
+
+unfoldable pub runM : Prog → Ix → Db → ℕ → ℕ → St
+runM p ix db ts n = run (record { code = compile p; ro = []; inOk = inOk ix db ix.prog; host = stdHost ix.slot ts }) n (start (image ix db))
+
+unfoldable pub isRun : Stat → Bool
+isRun running = std.Bool.true
+isRun halted = std.Bool.false
+isRun faulted = std.Bool.false
+
+-- the step count of a run (compute units without syscall charges)
+unfoldable pub stepsM : Prog → Ix → Db → ℕ → ℕ → ℕ
+stepsM p ix db ts n = go n (start (image ix db))
+  where
+    go : ℕ → St → ℕ
+    go zero s = 0
+    go (suc k) s = cond (isRun s.stat) (suc (go k (svm.Sbf.Isa.step (record { code = compile p; ro = []; inOk = inOk ix db ix.prog; host = stdHost ix.slot ts }) s))) 0

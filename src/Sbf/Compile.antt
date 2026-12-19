@@ -1,0 +1,156 @@
+-- M3: Prog → sBPF v3 instructions. Correct-first and compositional: no register allocation, no
+-- labels; every construct compiles to a block whose jumps stay inside it (offsets computed from
+-- block lengths) and whose failures are inline `r0 := code; exit` stubs.
+-- Registers: r1 accumulator, r2 second operand / account slot address, r0 r3 r4 r5 scratch.
+-- Frame 0 (frame base FB = r10 - 4096), byte offsets:
+--   [0, 1536)     locals 0..191 (8 bytes each)
+--   [1536, 1792)  expression temporaries 0..31
+--   [1792, 2304)  account table: the VM address of the slot of account i (its first occurrence), i < 64
+--   2304 number of accounts, 2312 instruction-data length, 2320 its address, 2328 program-id address
+--   [2336, 4096)  scratch (syscall buffers)
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Sbf.Isa use Insn, Src, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
+from svm.Sbf.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
+
+from svm.Sbf.Host use H_CLOCK
+
+-- frame layout
+abbrev pub TMPB : ℕ
+TMPB = 1536
+abbrev pub TBLB : ℕ
+TBLB = 1792
+abbrev pub NACCB : ℕ
+NACCB = 2304
+abbrev pub IXLENB : ℕ
+IXLENB = 2312
+abbrev pub IXDB : ℕ
+IXDB = 2320
+abbrev pub PIDB : ℕ
+PIDB = 2328
+abbrev pub SCRB : ℕ
+SCRB = 2336
+
+-- the r10-relative 16-bit offset of frame byte b (r10 - 4096 + b)
+abbrev pub fo : ℕ → ℕ
+fo b = 61440 + b
+
+abbrev pub offL : ℕ → ℕ
+offL n = fo (8 * n)
+
+abbrev pub offT : ℕ → ℕ
+offT d = fo (TMPB + 8 * d)
+
+abbrev pub offTbl : ℕ → ℕ
+offTbl i = fo (TBLB + 8 * i)
+
+-- r := v (any u64), and `return c`
+abbrev pub ldi : ℕ → ℕ → List Insn
+ldi r v = [ lddw r v, lddw2 (v / 4294967296) ]
+
+abbrev pub failS : ℕ → List Insn
+failS c = ldi 0 c ++ [ exit ]
+
+-- r2 := the slot address of account i, or fail NOT_ENOUGH_ACCOUNT_KEYS
+abbrev pub accAddr : ℕ → List Insn
+accAddr i = [ ldx 8 2 10 (fo NACCB), jmp jgt 2 (imm i) 3 ] ++ failS E_KEYS ++ [ ldx 8 2 10 (offTbl i) ]
+
+-- r2 := the VM address of a 32-byte value (checks as `kref`); uses r3
+unfoldable pub kaddr : KRef → List Insn
+kaddr (kKey i) = accAddr i ++ [ alu64 aadd 2 (imm 8) ]
+kaddr (kOwner i) = accAddr i ++ [ alu64 aadd 2 (imm 40) ]
+kaddr kProg = [ ldx 8 2 10 (fo PIDB) ]
+kaddr (kFld i o) = accAddr i ++ [ ldx 8 3 2 80, jmp jlt 3 (imm (o + 32)) 2, alu64 aadd 2 (imm (88 + o)), ja 3 ] ++ failS E_SMALL
+kaddr (kIxd o) = [ ldx 8 3 10 (fo IXLENB), jmp jlt 3 (imm (o + 32)) 3, ldx 8 2 10 (fo IXDB), alu64 aadd 2 (imm o), ja 3 ] ++ failS E_IXDATA
+
+-- r1 := op r1 r2
+unfoldable pub opc : Op → List Insn
+opc oadd = [ alu64 aadd 1 (reg 2) ]
+opc osub = [ alu64 asub 1 (reg 2) ]
+opc omul = [ alu64 amul 1 (reg 2) ]
+opc odiv = [ jmp jeq 2 (imm 0) 2, alu64 adiv 1 (reg 2), ja 1, alu64 amov 1 (imm 0) ]
+opc omod = [ jmp jeq 2 (imm 0) 1, alu64 amod 1 (reg 2) ]
+opc oand = [ alu64 aand 1 (reg 2) ]
+opc oor = [ alu64 aor 1 (reg 2) ]
+opc oxor = [ alu64 axor 1 (reg 2) ]
+opc oshl = [ alu64 alsh 1 (reg 2) ]
+opc oshr = [ alu64 ashr 1 (reg 2) ]
+opc ceq = [ alu64 amov 3 (imm 1), jmp jeq 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
+opc cne = [ alu64 amov 3 (imm 1), jmp jne 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
+opc clt = [ alu64 amov 3 (imm 1), jmp jlt 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
+opc cle = [ alu64 amov 3 (imm 1), jmp jle 1 (reg 2) 1, alu64 amov 3 (imm 0), alu64 amov 1 (reg 3) ]
+
+-- r1 := value of v; temporaries d.. are scratch
+unfoldable pub cv : Val → ℕ → List Insn
+cv (lit n) d = ldi 1 n
+cv (loc n) d = [ ldx 8 1 10 (offL n) ]
+cv nacc d = [ ldx 8 1 10 (fo NACCB) ]
+cv ixlen d = [ ldx 8 1 10 (fo IXLENB) ]
+cv (ixd w o) d = cv o d ++ ([ ldx 8 2 10 (fo IXLENB), jmp jlt 2 (imm w) 6, alu64 asub 2 (imm w), jmp jgt 1 (reg 2) 4
+  , ldx 8 2 10 (fo IXDB), alu64 aadd 1 (reg 2), ldx w 1 1 0, ja 3 ] ++ failS E_IXDATA)
+cv (dat i w o) d = cv o d ++ (accAddr i ++ ([ ldx 8 3 2 80, jmp jlt 3 (imm w) 5, alu64 asub 3 (imm w), jmp jgt 1 (reg 3) 3
+  , alu64 aadd 1 (reg 2), ldx w 1 1 88, ja 3 ] ++ failS E_SMALL))
+cv (dlen i) d = accAddr i ++ [ ldx 8 1 2 80 ]
+cv (lam i) d = accAddr i ++ [ ldx 8 1 2 72 ]
+cv (signer i) d = accAddr i ++ [ ldx 1 1 2 1 ]
+cv (writable i) d = accAddr i ++ [ ldx 1 1 2 2 ]
+cv (keq a b) d = kaddr a ++ ([ stx 8 10 2 (offT d) ] ++ (kaddr b ++
+  [ ldx 8 3 10 (offT d), alu64 amov 1 (imm 0)
+  , ldx 8 4 3 0, ldx 8 5 2 0, jmp jne 4 (reg 5) 10
+  , ldx 8 4 3 8, ldx 8 5 2 8, jmp jne 4 (reg 5) 7
+  , ldx 8 4 3 16, ldx 8 5 2 16, jmp jne 4 (reg 5) 4
+  , ldx 8 4 3 24, ldx 8 5 2 24, jmp jne 4 (reg 5) 1
+  , alu64 amov 1 (imm 1) ]))
+cv (bin op a b) d = cv a d ++ ([ stx 8 10 1 (offT d) ] ++ (cv b (suc d) ++ ([ alu64 amov 2 (reg 1), ldx 8 1 10 (offT d) ] ++ opc op)))
+
+-- the changeability check of the slot at r2 (writable flag, not executable, owner = program id);
+-- jumps to block index t (the IMMUTABLE stub) on failure; uses r0 r3 r4
+abbrev pub chg : ℕ → List Insn
+chg t = [ ldx 1 3 2 2, jmp jne 3 (imm 1) (t - 2), ldx 1 3 2 3, jmp jne 3 (imm 0) (t - 4)
+  , ldx 8 4 10 (fo PIDB)
+  , ldx 8 3 2 40, ldx 8 0 4 0, jmp jne 3 (reg 0) (t - 8)
+  , ldx 8 3 2 48, ldx 8 0 4 8, jmp jne 3 (reg 0) (t - 11)
+  , ldx 8 3 2 56, ldx 8 0 4 16, jmp jne 3 (reg 0) (t - 14)
+  , ldx 8 3 2 64, ldx 8 0 4 24, jmp jne 3 (reg 0) (t - 17) ]
+
+unfoldable pub cp : Prog → List Insn
+cp skip = []
+cp (seq p q) = cp p ++ cp q
+cp (set n v) = cv v 0 ++ [ stx 8 10 1 (offL n) ]
+cp (ite v p q) = cv v 0 ++ ([ jmp jeq 1 (imm 0) (suc (length (cp p))) ] ++ (cp p ++ ([ ja (length (cp q)) ] ++ cp q)))
+cp (fail c) = failS c
+cp (wfld i w o v) = cv o 0 ++ ([ stx 8 10 1 (offT 0) ] ++ (cv v 1 ++ ([ alu64 amov 5 (reg 1), ldx 8 1 10 (offT 0) ] ++ (accAddr i ++
+  (chg 24 ++ ([ ldx 8 3 2 80, jmp jlt 3 (imm w) 8, alu64 asub 3 (imm w), jmp jgt 1 (reg 3) 6, alu64 aadd 1 (reg 2), stx w 1 5 88, ja 6 ]
+    ++ (failS E_IMMUTABLE ++ failS E_SMALL)))))))
+cp (wkey i o r) = kaddr r ++ ([ alu64 amov 5 (reg 2) ] ++ (accAddr i ++ (chg 28 ++
+  ([ ldx 8 3 2 80, jmp jlt 3 (imm (o + 32)) 12, ldx 8 1 5 0, ldx 8 3 5 8, ldx 8 4 5 16, ldx 8 0 5 24
+   , stx 8 2 1 (88 + o), stx 8 2 3 (96 + o), stx 8 2 4 (104 + o), stx 8 2 0 (112 + o), ja 6 ]
+    ++ (failS E_IMMUTABLE ++ failS E_SMALL)))))
+cp (wlam i v) = cv v 0 ++ (accAddr i ++ [ stx 8 2 1 72 ])
+cp (loop n k body) = [ st 8 10 (offL k) 0, ldx 8 1 10 (offL k), jmp jge 1 (imm n) (length (cp body) + 4) ]
+  ++ (cp body ++ [ ldx 8 1 10 (offL k), alu64 aadd 1 (imm 1), stx 8 10 1 (offL k), ja (65536 - (length (cp body) + 6)) ])
+cp (clock a b) = [ alu64 amov 1 (reg 10), alu64 asub 1 (imm (4096 - SCRB)), syscall H_CLOCK
+  , ldx 8 1 10 (fo SCRB), stx 8 10 1 (offL a), ldx 8 1 10 (fo (SCRB + 32)), stx 8 10 1 (offL b) ]
+
+-- the entry: walk the serialized accounts, fill the account table, find the instruction data
+abbrev pub prologue : List Insn
+prologue =
+  [ ldx 8 2 1 0, stx 8 10 2 (fo NACCB), alu64 amov 3 (reg 1), alu64 aadd 3 (imm 8), alu64 amov 4 (imm 0)
+  -- 5: loop head
+  , jmp jge 4 (reg 2) 26, ldx 1 5 3 0, jmp jne 5 (imm 255) 12
+  -- 8: a full slot
+  , jmp jge 4 (imm 64) 4, alu64 amov 0 (reg 4), alu64 alsh 0 (imm 3), alu64 aadd 0 (reg 10), stx 8 0 3 (fo TBLB)
+  , ldx 8 0 3 80, alu64 aadd 0 (imm 7), alu64 adiv 0 (imm 8), alu64 amul 0 (imm 8), alu64 aadd 3 (reg 0), alu64 aadd 3 (imm 10336), ja 10
+  -- 20: a duplicate stub: copy the table entry of the first occurrence
+  , jmp jge 4 (imm 64) 8, alu64 amov 0 (reg 5), alu64 alsh 0 (imm 3), alu64 aadd 0 (reg 10), ldx 8 0 0 (fo TBLB)
+  , alu64 amov 5 (reg 4), alu64 alsh 5 (imm 3), alu64 aadd 5 (reg 10), stx 8 5 0 (fo TBLB)
+  , alu64 aadd 3 (imm 8)
+  -- 30: next account
+  , alu64 aadd 4 (imm 1), ja 65509
+  -- 32: the trailer
+  , ldx 8 2 3 0, stx 8 10 2 (fo IXLENB), alu64 aadd 3 (imm 8), stx 8 10 3 (fo IXDB), alu64 aadd 3 (reg 2), stx 8 10 3 (fo PIDB) ]
+
+-- THE compiler
+unfoldable pub compile : Prog → List Insn
+compile p = prologue ++ (cp p ++ [ alu64 amov 0 (imm 0), exit ])
