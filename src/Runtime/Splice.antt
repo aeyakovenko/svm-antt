@@ -1,0 +1,47 @@
+-- Writing a byte list into a list by splicing (linear) equals writing it byte by byte, and
+-- writing the n little-endian bytes of v by splicing equals `Bytes.wr n d o v` (the machine's
+-- store), so hosts may splice long writes while proofs keep `wr`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.List use length, take, drop, set, replicate, length-set, take-append, drop-append, length-take, take-length, drop-drop, set-eq-take-append-cons-drop, take_left, drop_left, length-append
+from native.Nat use add-suc, suc-add
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use wr, le, wr-app-r
+
+pub putL : List ℕ → ℕ → List ℕ → List ℕ
+putL d o bs = take o d ++ (bs ++ drop (o + length bs) d)
+
+unfoldable pub setAll : List ℕ → ℕ → List ℕ → List ℕ
+setAll d o [] = d
+setAll d o (b ∷ bs) = setAll (set d o b) (suc o) bs
+
+pub le-suc : (n v : ℕ) → le (suc n) v ≡ (v % 256) ∷ le n (v / 256)
+le-suc n v = unfold le in unfold wr in unfold replicate in wr-app-r n ((v % 256) ∷ []) (replicate n 0) 0 (v / 256)
+
+pub wr-setAll : (n : ℕ) (d : List ℕ) (o v : ℕ) → wr n d o v ≡ setAll d o (le n v)
+unfolding wr setAll
+wr-setAll zero d o v = unfold le in unfold replicate in refl
+wr-setAll (suc n) d o v = rw (le-suc n v) (wr-setAll n (set d o (v % 256)) (suc o) (v / 256))
+
+pub putL-cons : (d : List ℕ) (o b : ℕ) (bs : List ℕ) → o < length d → putL d o (b ∷ bs) ≡ putL (set d o b) (suc o) bs
+unfolding putL
+putL-cons d o b bs h =
+  let T = take o d in let R = drop (suc o) d in let k = length bs in
+  let lT : length T ≡ o = rw (length-take o d) (omega h) in
+  let eS : set d o b ≡ T ++ (b ∷ R) = set-eq-take-append-cons-drop d o b h in
+  let tk : take (suc o) (T ++ (b ∷ R)) ≡ T ++ (b ∷ []) =
+    rw (take-append (suc o) T (b ∷ R), lT, native.List.take_of_length-le T {i = suc o} (rw lT (omega h))) (ap (λ q. T ++ take q (b ∷ R)) (let e1 : suc o - o ≡ 1 = omega in e1)) in
+  let dk : drop (suc o + k) (T ++ (b ∷ R)) ≡ drop k R =
+    rw (drop-append (suc o + k) T (b ∷ R), lT, native.List.drop_of_length-le T {i = suc o + k} (rw lT (omega h))) (ap (λ q. drop q (b ∷ R)) (let e2 : suc o + k - o ≡ suc k = omega in e2)) in
+  let dd : drop (o + suc k) d ≡ drop k R = ap (λ q. drop q d) (let e3 : o + suc k ≡ suc o + k = omega in e3) ∙ sym (drop-drop k (suc o) d) in
+  rw (eS, tk, dk, dd, append_assoc T (b ∷ []) (bs ++ drop k R)) refl
+
+pub putL-setAll : (bs : List ℕ) (d : List ℕ) (o : ℕ) → o + length bs ≤ length d → putL d o bs ≡ setAll d o bs
+unfolding setAll
+putL-setAll [] d o h = unfold putL in rw (native.Nat.add-zero o) (native.List.take-append-drop o d)
+putL-setAll (b ∷ bs) d o h =
+  putL-cons d o b bs (omega h) ∙ putL-setAll bs (set d o b) (suc o) (rw (length-set d o b) (omega h))
+
+-- SPLICING THE LITTLE-ENDIAN BYTES OF v IS THE MACHINE'S STORE
+pub putL-wr : (n : ℕ) (d : List ℕ) (o v : ℕ) → o + n ≤ length d → putL d o (le n v) ≡ wr n d o v
+putL-wr n d o v h = putL-setAll (le n v) d o (rw (svm.Bytes.length-le n v) h) ∙ sym (wr-setAll n d o v)

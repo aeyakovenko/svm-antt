@@ -50,10 +50,11 @@ H_FIND_PA = 1213221432
 abbrev pub putL : List ℕ → ℕ → List ℕ → List ℕ
 putL m a bs = take a m ++ (bs ++ drop (a + length bs) m)
 
--- bytes written as the machine's own stores do (`Isa.store` uses `wr`): the bytes as one
--- little-endian number (quadratic to EVALUATE for long writes; the difftest model splices lists)
+-- bytes written into machine memory: up to 64 bytes as the machine's own stores do (`Isa.store`
+-- uses `wr`, so Clock writes are literally `wr`, `rtHost-clock`), longer writes by splicing the
+-- list (linear to evaluate). The two agree on little-endian byte strings (`Splice.putL-wr`).
 abbrev pub wrL : List ℕ → ℕ → List ℕ → List ℕ
-wrL d o bs = svm.Bytes.wr (length bs) d o (svm.Bytes.rd (length bs) bs 0)
+wrL d o bs = cond (leb (length bs) 64) (svm.Bytes.wr (length bs) d o (svm.Bytes.rd (length bs) bs 0)) (svm.Runtime.Splice.putL d o bs)
 
 abbrev pub fits : List ℕ → ℕ → ℕ → Bool
 fits l o n = leb (o + n) (length l)
@@ -174,3 +175,9 @@ unfolding rtHost toRes svm.Runtime.Sys.clockSys svm.Runtime.Budget.charge rdV wr
 rtHost-clock S ro rs m st slot ts ec cu hs ht r1 ls =
   let lt : ltb st.hs.cu 140 ≡ false = (ltb-eq-false_iff _ _).1 cu in
   rw (r1, lt, ls, ec, length-les5 slot 0 0 0 ts, rd-clock slot ts hs ht) refl
+
+-- sol_log_64_: returns 0, leaves memory unchanged, charges 100 CU and appends r1..r5 to the log
+pub rtHost-log64 : (S : Sha) (ro : List ℕ) (rs : ℕ → ℕ) (m : Mem) (st : RtH) → 100 ≤ st.hs.cu
+  → rtHost S ro H_LOG64 rs m st ≡ sysOk 0 m (record st { hs = record st.hs { cu = st.hs.cu - 100; logs = st.hs.logs ++ (rs 1 ∷ rs 2 ∷ rs 3 ∷ rs 4 ∷ rs 5 ∷ []) } })
+unfolding rtHost toRes svm.Runtime.Sys.log64 svm.Runtime.Budget.charge
+rtHost-log64 S ro rs m st cu = rw ((ltb-eq-false_iff _ _).1 cu) refl
