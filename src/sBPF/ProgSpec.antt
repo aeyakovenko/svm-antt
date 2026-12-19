@@ -9,6 +9,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd
+from std.Option use Option
 from svm.Account use Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind, guard, allOk
 from svm.sBPF.Prog use Prog, Val, KRef, Env, PS, Loc, Op, setL, b2n, binop, fits, ev, kref, accChk, exec, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
@@ -144,13 +145,31 @@ iterLg f n k (suc fu) t = cond (ltb (t.1 k) n)
    (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1)
   ([], t)
 
+-- a branch that fails outright: its code
+unfoldable pub failOf : Prog → Option ℕ
+failOf (svm.sBPF.Prog.fail c) = std.Option.some c
+failOf p = std.Option.none
+
+pub failOf-some : (p : Prog) (c : ℕ) → failOf p ≡ std.Option.some c → p ≡ svm.sBPF.Prog.fail c
+unfolding failOf
+failOf-some (svm.sBPF.Prog.fail d) c h = ap svm.sBPF.Prog.fail (ap (λ o. elim o [ std.Option.some z ↦ z | std.Option.none ↦ d ]) h)
+failOf-some p c h = svm.sBPF.CorrectI.ff (ap (λ o. elim o [ std.Option.some z ↦ true | std.Option.none ↦ false ]) h)
+
+-- a branch: a require when one side fails outright (the state goes on along the other: no duplication),
+-- else a fork
+abbrev pub iteL : Lg ℕ → Lg PS → Lg PS → Option ℕ → Option ℕ → Lg PS
+iteL x P Q fp fq = elim fq
+  [ std.Option.some c ↦ (x.0 ++ ((not (eqb x.1 0), c) ∷ P.0), P.1)
+  | std.Option.none ↦ elim fp
+    [ std.Option.some c ↦ (x.0 ++ ((eqb x.1 0, c) ∷ Q.0), Q.1)
+    | std.Option.none ↦ (x.0 ++ (cond (eqb x.1 0) Q P).0, (cond (eqb x.1 0) Q P).1) ] ]
+
 -- THE LOGGED SEMANTICS
 unfoldable pub ex : Env → Prog → PS → Lg PS
 ex e svm.sBPF.Prog.skip s = ([], s)
 ex e (svm.sBPF.Prog.seq p q) s = ((ex e p s).0 ++ (ex e q (ex e p s).1).0, (ex e q (ex e p s).1).1)
 ex e (svm.sBPF.Prog.set n v) s = ((evL e s.0 s.1 v).0, (s.0, setL s.1 n (evL e s.0 s.1 v).1))
-ex e (svm.sBPF.Prog.ite v p q) s = ((evL e s.0 s.1 v).0 ++ (cond (eqb (evL e s.0 s.1 v).1 0) (ex e q s) (ex e p s)).0,
-  (cond (eqb (evL e s.0 s.1 v).1 0) (ex e q s) (ex e p s)).1)
+ex e (svm.sBPF.Prog.ite v p q) s = iteL (evL e s.0 s.1 v) (ex e p s) (ex e q s) (failOf p) (failOf q)
 ex e (svm.sBPF.Prog.fail c) s = ((false, c) ∷ [], s)
 ex e (svm.sBPF.Prog.wfld i w o v) s = ((evL e s.0 s.1 o).0 ++ ((evL e s.0 s.1 v).0 ++ (wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).0),
   ((wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).1, s.1))
@@ -166,6 +185,18 @@ pub cond-g : (c : Bool) (P Q : Res PS) (X Y : Lg PS) → P ≡ gthen X.0 (ok X.1
 cond-g true P Q X Y hp hq = hp
 cond-g false P Q X Y hp hq = hq
 
+pub ite-g : (x : Lg ℕ) (P Q : Res PS) (X Y : Lg PS) (fp fq : Option ℕ) → P ≡ gthen X.0 (ok X.1) → Q ≡ gthen Y.0 (ok Y.1)
+  → ((c : ℕ) → fp ≡ std.Option.some c → P ≡ err c) → ((c : ℕ) → fq ≡ std.Option.some c → Q ≡ err c)
+  → gthen x.0 (cond (eqb x.1 0) Q P) ≡ gthen (iteL x X Y fp fq).0 (ok (iteL x X Y fp fq).1)
+unfolding gthen
+ite-g x P Q X Y fp (std.Option.some c) hp hq ep eq = ap (gthen x.0) (ap (cond (eqb x.1 0) Q) hp ∙ ap (λ z. cond (eqb x.1 0) z (gthen X.0 (ok X.1))) (eq c refl) ∙ cnd (eqb x.1 0) _) ∙ gg x.0 _ _
+  where
+    cnd : (b : Bool) (r : Res PS) → cond b (err c) r ≡ cond (not b) r (err c)
+    cnd true r = refl
+    cnd false r = refl
+ite-g x P Q X Y (std.Option.some c) std.Option.none hp hq ep eq = ap (gthen x.0) (ap (λ z. cond (eqb x.1 0) Q z) (ep c refl) ∙ ap (λ z. cond (eqb x.1 0) z (err c)) hq) ∙ gg x.0 _ _
+ite-g x P Q X Y std.Option.none std.Option.none hp hq ep eq = ap (gthen x.0) (cond-g (eqb x.1 0) Q P Y X hq hp) ∙ gg x.0 _ _
+
 pub iter-g : (f : PS → Res PS) (g : PS → Lg PS) → ((t : PS) → f t ≡ gthen (g t).0 (ok (g t).1)) → (n k fu : ℕ) (t : PS)
   → svm.sBPF.Prog.iterL f n k fu t ≡ gthen (iterLg g n k fu t).0 (ok (iterLg g n k fu t).1)
 unfolding svm.sBPF.Prog.iterL iterLg gthen
@@ -180,7 +211,8 @@ exec-ex e svm.sBPF.Prog.skip s = refl
 exec-ex e (svm.sBPF.Prog.seq p q) s = gbind (ex e p s).0 (ex e p s).1 _ _ (exec-ex e p s) ∙ ap (gthen (ex e p s).0) (exec-ex e q _) ∙ gg (ex e p s).0 _ _
 exec-ex e (svm.sBPF.Prog.set n v) s = gbind (evL e s.0 s.1 v).0 (evL e s.0 s.1 v).1 _ _ (ev-evL e s.0 s.1 v)
 exec-ex e (svm.sBPF.Prog.ite v p q) s = gbind (evL e s.0 s.1 v).0 (evL e s.0 s.1 v).1 _ _ (ev-evL e s.0 s.1 v)
-  ∙ ap (gthen (evL e s.0 s.1 v).0) (cond-g (eqb (evL e s.0 s.1 v).1 0) _ _ (ex e q s) (ex e p s) (exec-ex e q s) (exec-ex e p s)) ∙ gg (evL e s.0 s.1 v).0 _ _
+  ∙ ite-g (evL e s.0 s.1 v) (exec e p s) (exec e q s) (ex e p s) (ex e q s) (failOf p) (failOf q) (exec-ex e p s) (exec-ex e q s)
+      (λ c h. ap (λ z. exec e z s) (failOf-some p c h)) (λ c h. ap (λ z. exec e z s) (failOf-some q c h))
 exec-ex e (svm.sBPF.Prog.fail c) s = refl
 exec-ex e (svm.sBPF.Prog.wfld i w o v) s =
   let a = evL e s.0 s.1 o in let b = evL e s.0 s.1 v in let d = wdataL e s.0 i w a.1 b.1 in
