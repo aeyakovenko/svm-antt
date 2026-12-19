@@ -250,3 +250,18 @@ Tests against the Lean binary (`tools/sbpf/ins-cases`, 100 cases, SIMD-0460 on, 
   model and this program return NotEnoughAccountKeys. Lean's `peekPoolKind` evaluates `(← dataLen pool)`
   before its `n >= 1` guard. Both outcomes fail with no state change.
 `ins-certified`'s ops 0-2 return invalidInstruction here; they need CPI.
+
+## Mainnet's whole input (D2/D3)
+
+`Serial.image` now has D2 (each slot's rent epoch is u64::MAX). `Serial.imageFull` = `image` ++ `ptrTail`
+is the SIMD-0449 pointer array after the program id: zero padding to 8, then each instruction account's slot
+address (both by antt-rt, confirmed on LiteSVM). `sBPF.Tail.compile-ok-full` is `compile-ok` from
+`start (imageFull …)`, mainnet's actual input. The run is `compile-ok`'s, with the pointer array carried
+along untouched, and the final input is `image db' ++ ptrTail`. It is proved generically at machine level:
+
+* `inOk-bound`: the region table grants nothing past `image`;
+* `run-ext`: a machine whose input carries an extra tail steps in lockstep, given that the host leaves the
+  tail alone (`HT`, proved for the model host by `stdHost-ht`).
+
+The region table is stricter than Agave here: Agave maps the pointer array into the input region, and the
+model does not grant it. Compiled code never reads it.

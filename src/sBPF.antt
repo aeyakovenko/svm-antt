@@ -22,3 +22,4 @@ pub mod InsSpec
 pub mod InsBridge
 pub mod InsCert
 pub mod FaultTest
+pub mod Tail

@@ -1,0 +1,466 @@
+-- Mainnet's input is `Serial.imageFull` = `image` ++ the SIMD-0449 pointer array (`ptrTail`). The
+-- region table `Load.inOk` grants nothing past `image` (stricter than Agave, which maps the pointer
+-- array; compiled code never reads it), so a machine whose input carries an extra tail steps exactly as
+-- one without it, tail untouched (when the host leaves the tail alone too). Hence `compile-ok` holds from
+-- `start (imageFull …)`: `compile-ok-full`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, leb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen
+from svm.Serial use image, slots, slotAt, imageFull, ptrTail
+from svm.sBPF.Load use Seg, segs, segsFrom, inSeg, anySeg, inOk
+
+pub or-true : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+or-true true b h = inl refl
+or-true false b h = inr h
+
+pub and-true-l : (a b : Bool) → (a && b) ≡ true → a ≡ true
+and-true-l true b h = refl
+and-true-l false b h = absurd cc
+
+pub and-true-r : (a b : Bool) → (a && b) ≡ true → b ≡ true
+and-true-r true b h = h
+and-true-r false b h = absurd cc
+
+pub inSeg-bound : (s : Seg) (o w : ℕ) (st : Bool) → inSeg s o w st ≡ true → o + w ≤ s.lo + s.len
+unfolding inSeg
+inSeg-bound s o w st h = (leb-eq-true_iff _ _).0 (and-true-r _ _ (and-true-l _ _ h))
+
+pub length-slotTail : (l : ℕ) → length (svm.Serial.slotTail l) ≡ svm.Serial.maxPermittedDataIncrease + ((l + 7) / 8 * 8 - l) + 8
+unfolding svm.Serial.slotTail
+length-slotTail l =
+  let n = svm.Serial.maxPermittedDataIncrease + ((l + 7) / 8 * 8 - l) in
+  native.List.length-append {A = ℕ} (native.List.replicate n 0) (svm.Bytes.le 8 18446744073709551615)
+  ∙ ap (λ x. x + length (svm.Bytes.le 8 18446744073709551615)) (native.List.length-replicate {A = ℕ} n 0)
+  ∙ ap (λ x. n + x) (svm.Bytes.length-le 8 18446744073709551615)
+
+pub length-fullSlot-eq : (s w : Bool) (k : ℕ) (a : Account) → length (svm.Serial.fullSlot s w k a)
+  ≡ 88 + length a.bytes + (svm.Serial.maxPermittedDataIncrease + ((length a.bytes + 7) / 8 * 8 - length a.bytes) + 8)
+unfolding svm.Serial.fullSlot
+length-fullSlot-eq s w k a =
+  let T = svm.Serial.slotTail (length a.bytes) in
+  native.List.length-append {A = ℕ} (svm.Serial.slotHdr s w k a) (a.bytes ++ T)
+  ∙ ap (λ x. x + length (a.bytes ++ T)) (svm.Serial.length-slotHdr s w k a)
+  ∙ ap (λ x. 88 + x) (native.List.length-append {A = ℕ} a.bytes T ∙ ap (λ y. length a.bytes + y) (length-slotTail (length a.bytes)))
+  ∙ omega
+
+pub by-cases : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+by-cases true t f = t refl
+by-cases false t f = f refl
+
+abbrev pub TR : Ix → ℕ
+TR ix = 8 + ixLen ix + 32
+
+pub segsFrom-bound : (ix : Ix) (db : Db) (prog : ℕ) (n j off o w : ℕ) (st : Bool)
+  → anySeg (segsFrom ix db prog j n off) o w st ≡ true → o + w ≤ off + length (slots ix db j n) + TR ix
+unfolding segsFrom anySeg slots
+segsFrom-bound ix db prog zero j off o w st h = go (or-true _ _ h)
+  where
+    go : (inSeg (record { lo = off; len = 8 + ixLen ix + 32; w = true }) o w st ≡ true) ⊎ (false ≡ true) → o + w ≤ off + 0 + TR ix
+    go (inl q) = omega (inSeg-bound _ o w st q)
+    go (inr q) = absurd cc
+segsFrom-bound ix db prog (suc n) j off o w st h =
+  let SL = length (slotAt ix db j) in
+  let ls : length (slots ix db j (suc n)) ≡ SL + length (slots ix db (suc j) n) = svm.sBPF.Layout.length-slots-suc ix db j n in
+  let IH = λ (q : anySeg (segsFrom ix db prog (suc j) n (off + SL)) o w st ≡ true). segsFrom-bound ix db prog n (suc j) (off + SL) o w st q in
+  by-cases (isDup ix j)
+    (λ d. let h1 = std.Path.subst (λ b. anySeg (cond b
+                (record { lo = off; len = 8; w = true } ∷ segsFrom ix db prog (suc j) n (off + SL))
+                (record { lo = off; len = 88; w = true }
+                  ∷ record { lo = off + 88; len = length (db (key ix j)).bytes; w = svm.sBPF.Load.changeable ix j (db (key ix j)) prog }
+                  ∷ record { lo = off + 88 + length (db (key ix j)).bytes + svm.Serial.maxPermittedDataIncrease
+                           ; len = SL - (88 + length (db (key ix j)).bytes + svm.Serial.maxPermittedDataIncrease); w = true }
+                  ∷ segsFrom ix db prog (suc j) n (off + SL))) o w st ≡ true) d h in
+      let sl8 : SL ≡ 8 = unfold slotAt in ap (λ b. length (cond b (svm.Bytes.le 8 (svm.Serial.firstIdx (key ix j) ix.accs)) (svm.Serial.fullSlot (svm.Account.isSigner ix j) (svm.Account.isWritable ix j) (key ix j) (db (key ix j))))) d ∙ svm.Bytes.length-le 8 _ in
+      goD (or-true _ _ h1) sl8 ls IH)
+    (λ d. let L = length (db (key ix j)).bytes in let M = svm.Serial.maxPermittedDataIncrease in
+      let h1 = std.Path.subst (λ b. anySeg (cond b
+                (record { lo = off; len = 8; w = true } ∷ segsFrom ix db prog (suc j) n (off + SL))
+                (record { lo = off; len = 88; w = true }
+                  ∷ record { lo = off + 88; len = L; w = svm.sBPF.Load.changeable ix j (db (key ix j)) prog }
+                  ∷ record { lo = off + 88 + L + M; len = SL - (88 + L + M); w = true }
+                  ∷ segsFrom ix db prog (suc j) n (off + SL))) o w st ≡ true) d h in
+      let slf : SL ≡ 88 + L + (M + ((L + 7) / 8 * 8 - L) + 8) =
+        unfold slotAt in ap (λ b. length (cond b (svm.Bytes.le 8 (svm.Serial.firstIdx (key ix j) ix.accs)) (svm.Serial.fullSlot (svm.Account.isSigner ix j) (svm.Account.isWritable ix j) (key ix j) (db (key ix j))))) d
+        ∙ length-fullSlot-eq _ _ _ (db (key ix j)) in
+      let fin : o + w ≤ off + SL → o + w ≤ off + length (slots ix db j (suc n)) + TR ix = λ b. omega (b, ls) in
+      by-cases (inSeg (record { lo = off; len = 88; w = true }) o w st)
+        (λ q. fin (omega (inSeg-bound _ o w st q, slf)))
+        (λ q1. let h2 = std.Path.subst (λ b. (b || anySeg (record { lo = off + 88; len = L; w = svm.sBPF.Load.changeable ix j (db (key ix j)) prog }
+                  ∷ record { lo = off + 88 + L + M; len = SL - (88 + L + M); w = true }
+                  ∷ segsFrom ix db prog (suc j) n (off + SL)) o w st) ≡ true) q1 h1 in
+          by-cases (inSeg (record { lo = off + 88; len = L; w = svm.sBPF.Load.changeable ix j (db (key ix j)) prog }) o w st)
+            (λ q. fin (omega (inSeg-bound _ o w st q, slf)))
+            (λ q2. let h3 = std.Path.subst (λ b. (b || anySeg (record { lo = off + 88 + L + M; len = SL - (88 + L + M); w = true }
+                      ∷ segsFrom ix db prog (suc j) n (off + SL)) o w st) ≡ true) q2 h2 in
+              by-cases (inSeg (record { lo = off + 88 + L + M; len = SL - (88 + L + M); w = true }) o w st)
+                (λ q. fin (omega (inSeg-bound _ o w st q, slf)))
+                (λ q3. let h4 = std.Path.subst (λ b. (b || anySeg (segsFrom ix db prog (suc j) n (off + SL)) o w st) ≡ true) q3 h3 in
+                  omega (IH h4, ls)))))
+  where
+    goD : (inSeg (record { lo = off; len = 8; w = true }) o w st ≡ true) ⊎ (anySeg (segsFrom ix db prog (suc j) n (off + length (slotAt ix db j))) o w st ≡ true)
+      → length (slotAt ix db j) ≡ 8 → length (slots ix db j (suc n)) ≡ length (slotAt ix db j) + length (slots ix db (suc j) n)
+      → (anySeg (segsFrom ix db prog (suc j) n (off + length (slotAt ix db j))) o w st ≡ true → o + w ≤ off + length (slotAt ix db j) + length (slots ix db (suc j) n) + TR ix)
+      → o + w ≤ off + length (slots ix db j (suc n)) + TR ix
+    goD (inl q) e ls ih = omega (inSeg-bound _ o w st q, e, ls)
+    goD (inr q) e ls ih = omega (ih q, ls)
+
+-- the region table grants nothing past `image`
+pub inOk-bound : (ix : Ix) (db : Db) (prog o w : ℕ) (st : Bool) → inOk ix db prog o w st ≡ true → o + w ≤ length (image ix db)
+unfolding inOk segs anySeg
+inOk-bound ix db prog o w st h = go (or-true _ _ h)
+  where
+    go : (inSeg (record { lo = 0; len = 8; w = true }) o w st ≡ true) ⊎ (anySeg (segsFrom ix db prog 0 (nAccs ix) 8) o w st ≡ true) → o + w ≤ length (image ix db)
+    go (inl q) = omega (inSeg-bound _ o w st q, svm.sBPF.Layout.length-image ix db)
+    go (inr q) = omega (segsFrom-bound ix db prog (nAccs ix) 0 8 o w st q, svm.sBPF.Layout.length-image ix db)
+
+-- ---- the machine with a tail on its input
+abbrev pub mx : List ℕ → svm.sBPF.Isa.Mem → svm.sBPF.Isa.Mem
+mx T m = record m { input = m.input ++ T }
+
+abbrev pub sx : List ℕ → svm.sBPF.Isa.St → svm.sBPF.Isa.St
+sx T s = record s { mem = mx T s.mem }
+
+-- what the configuration grants lies in the first N bytes
+abbrev pub IB : svm.sBPF.Isa.Cfg → ℕ → Type 0
+IB C N = (o w : ℕ) (st : Bool) → C.inOk svm.sBPF.Isa.u0 o w st ≡ true → o + w ≤ N
+
+pub and-false : (x : Bool) → (x && false) ≡ false
+and-false true = refl
+and-false false = refl
+
+pub inside-t : (l : List ℕ) (o w : ℕ) → o + w ≤ length l → svm.sBPF.Isa.inside l o w ≡ true
+unfolding svm.sBPF.Isa.inside
+inside-t l o w h = (leb-eq-true_iff _ _).1 h
+
+pub load-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) (m : svm.sBPF.Isa.Mem) (w a : ℕ) → IB C N → N ≤ length m.input
+  → svm.sBPF.Isa.load C svm.sBPF.Isa.u0 (mx T m) w a ≡ svm.sBPF.Isa.load C svm.sBPF.Isa.u0 m w a
+unfolding svm.sBPF.Isa.load
+load-ext C T N m w a ib hl = go (a / 4294967296) refl
+  where
+    reg4 : cond (svm.sBPF.Isa.inside (m.input ++ T) (a % 4294967296) w && C.inOk svm.sBPF.Isa.u0 (a % 4294967296) w false) (std.Option.some (svm.Bytes.rd w (m.input ++ T) (a % 4294967296))) std.Option.none
+      ≡ cond (svm.sBPF.Isa.inside m.input (a % 4294967296) w && C.inOk svm.sBPF.Isa.u0 (a % 4294967296) w false) (std.Option.some (svm.Bytes.rd w m.input (a % 4294967296))) std.Option.none
+    reg4 = by-cases (C.inOk svm.sBPF.Isa.u0 (a % 4294967296) w false)
+      (λ q. let b = ib _ _ _ q in
+        rw (q, inside-t m.input (a % 4294967296) w (omega (b, hl)), inside-t (m.input ++ T) (a % 4294967296) w (rw (native.List.length-append {A = ℕ} m.input T) (omega (b, hl))),
+            svm.Bytes.rd-app-l w m.input T (a % 4294967296) (omega (b, hl))) refl)
+      (λ q. rw (q, and-false (svm.sBPF.Isa.inside (m.input ++ T) (a % 4294967296) w), and-false (svm.sBPF.Isa.inside m.input (a % 4294967296) w)) refl)
+    go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.load C svm.sBPF.Isa.u0 (mx T m) w a ≡ svm.sBPF.Isa.load C svm.sBPF.Isa.u0 m w a
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e refl
+    go (suc (suc (suc zero))) e = rw e refl
+    go (suc (suc (suc (suc zero)))) e = rw e reg4
+    go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+unfoldable pub omx : List ℕ → std.Option.Option svm.sBPF.Isa.Mem → std.Option.Option svm.sBPF.Isa.Mem
+omx T (std.Option.some m) = std.Option.some (mx T m)
+omx T std.Option.none = std.Option.none
+
+pub omx-cond : (T : List ℕ) (b : Bool) (m : svm.sBPF.Isa.Mem) → omx T (cond b (std.Option.some m) std.Option.none) ≡ cond b (std.Option.some (mx T m)) std.Option.none
+unfolding omx
+omx-cond T true m = refl
+omx-cond T false m = refl
+
+pub store-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) (m : svm.sBPF.Isa.Mem) (w a v : ℕ) → IB C N → N ≤ length m.input
+  → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 (mx T m) w a v ≡ omx T (svm.sBPF.Isa.store C svm.sBPF.Isa.u0 m w a v)
+unfolding svm.sBPF.Isa.store omx
+store-ext C T N m w a v ib hl = go (a / 4294967296) refl
+  where
+    o : ℕ
+    o = a % 4294967296
+    reg4 : cond (svm.sBPF.Isa.inside (m.input ++ T) (a % 4294967296) w && C.inOk svm.sBPF.Isa.u0 (a % 4294967296) w true)
+        (std.Option.some (record (mx T m) { input = svm.Bytes.wr w (m.input ++ T) (a % 4294967296) v })) std.Option.none
+      ≡ omx T (cond (svm.sBPF.Isa.inside m.input (a % 4294967296) w && C.inOk svm.sBPF.Isa.u0 (a % 4294967296) w true)
+        (std.Option.some (record m { input = svm.Bytes.wr w m.input (a % 4294967296) v })) std.Option.none)
+    reg4 = by-cases (C.inOk svm.sBPF.Isa.u0 (a % 4294967296) w true)
+      (λ q. let b = ib _ _ _ q in
+        rw (q, inside-t m.input (a % 4294967296) w (omega (b, hl)), inside-t (m.input ++ T) (a % 4294967296) w (rw (native.List.length-append {A = ℕ} m.input T) (omega (b, hl))),
+            svm.Bytes.wr-app-l w m.input T (a % 4294967296) v (omega (b, hl))) refl)
+      (λ q. rw (q, and-false (svm.sBPF.Isa.inside (m.input ++ T) (a % 4294967296) w), and-false (svm.sBPF.Isa.inside m.input (a % 4294967296) w)) refl)
+    go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 (mx T m) w a v ≡ omx T (svm.sBPF.Isa.store C svm.sBPF.Isa.u0 m w a v)
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e (sym (omx-cond T _ _))
+    go (suc (suc (suc zero))) e = rw e (sym (omx-cond T _ _))
+    go (suc (suc (suc (suc zero)))) e = rw e reg4
+    go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+-- ---- one step
+unfoldable pub sxR : List ℕ → svm.sBPF.Isa.SysRes svm.sBPF.Isa.One → svm.sBPF.Isa.SysRes svm.sBPF.Isa.One
+sxR T (svm.sBPF.Isa.sysOk r m h) = svm.sBPF.Isa.sysOk r (mx T m) h
+sxR T (svm.sBPF.Isa.sysErr e) = svm.sBPF.Isa.sysErr e
+
+-- the host leaves the tail alone and keeps the input's length
+abbrev pub HT : svm.sBPF.Isa.Cfg → List ℕ → Type 0
+HT C T = ((h : ℕ) (rs : ℕ → ℕ) (m : svm.sBPF.Isa.Mem) → C.host h rs (mx T m) svm.sBPF.Isa.u0 ≡ sxR T (C.host h rs m svm.sBPF.Isa.u0))
+  × ((h : ℕ) (rs : ℕ → ℕ) (m m' : svm.sBPF.Isa.Mem) (r : ℕ) (u : svm.sBPF.Isa.One) → C.host h rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk r m' u → length m'.input ≡ length m.input)
+
+pub setOpt-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (d : ℕ) (x : std.Option.Option ℕ) → svm.sBPF.Isa.setOpt (sx T s) d x ≡ sx T (svm.sBPF.Isa.setOpt s d x)
+unfolding svm.sBPF.Isa.setOpt
+setOpt-x T s d (std.Option.some v) = refl
+setOpt-x T s d std.Option.none = refl
+
+pub memOpt-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (x : std.Option.Option svm.sBPF.Isa.Mem) → svm.sBPF.Isa.memOpt (sx T s) (omx T x) ≡ sx T (svm.sBPF.Isa.memOpt s x)
+unfolding svm.sBPF.Isa.memOpt omx
+memOpt-x T s (std.Option.some m) = refl
+memOpt-x T s std.Option.none = refl
+
+pub goto-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (x : std.Option.Option ℕ) → svm.sBPF.Isa.goto (sx T s) x ≡ sx T (svm.sBPF.Isa.goto s x)
+unfolding svm.sBPF.Isa.goto
+goto-x T s (std.Option.some v) = refl
+goto-x T s std.Option.none = refl
+
+pub branch-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (b : Bool) (off : ℕ) → svm.sBPF.Isa.branch (sx T s) b off ≡ sx T (svm.sBPF.Isa.branch s b off)
+unfolding svm.sBPF.Isa.branch
+branch-x T s true off = goto-x T s _
+branch-x T s false off = refl
+
+pub ret-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (fs : List svm.sBPF.Isa.Frame) → svm.sBPF.Isa.ret (sx T s) fs ≡ sx T (svm.sBPF.Isa.ret s fs)
+unfolding svm.sBPF.Isa.ret
+ret-x T s [] = refl
+ret-x T s (f ∷ fs) = refl
+
+pub callTo-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (x : std.Option.Option ℕ) → svm.sBPF.Isa.callTo (sx T s) x ≡ sx T (svm.sBPF.Isa.callTo s x)
+unfolding svm.sBPF.Isa.callTo
+callTo-x T s std.Option.none = refl
+callTo-x T s (std.Option.some t) = go (leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames)))
+  where
+    go : (b : Bool) → cond b (record (sx T s) { stat = svm.sBPF.Isa.faulted })
+        (record (sx T s) { pc = t; regs = svm.sBPF.Isa.setR s.regs 10 (svm.sBPF.Isa.wadd (s.regs 10) svm.sBPF.Isa.FRAME)
+          ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })
+      ≡ sx T (cond b (record s { stat = svm.sBPF.Isa.faulted })
+        (record s { pc = t; regs = svm.sBPF.Isa.setR s.regs 10 (svm.sBPF.Isa.wadd (s.regs 10) svm.sBPF.Isa.FRAME)
+          ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames }))
+    go true = refl
+    go false = refl
+
+pub sysRet-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (r : svm.sBPF.Isa.SysRes svm.sBPF.Isa.One) → svm.sBPF.Isa.sysRet (sx T s) (sxR T r) ≡ sx T (svm.sBPF.Isa.sysRet s r)
+unfolding svm.sBPF.Isa.sysRet sxR
+sysRet-x T s (svm.sBPF.Isa.sysOk r m h) = refl
+sysRet-x T s (svm.sBPF.Isa.sysErr e) = refl
+
+pub exec-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
+  → (i : svm.sBPF.Isa.Insn) → svm.sBPF.Isa.exec C (sx T s) i ≡ sx T (svm.sBPF.Isa.exec C s i)
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.fault
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.alu64 op d src) = setOpt-x T s d _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.alu32 op d src) = setOpt-x T s d _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.lddw d v) = refl
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.lddw2 v) = refl
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.ldx w d b off) =
+  ap (λ x. svm.sBPF.Isa.setOpt (sx T s) d x) (load-ext C T N s.mem w _ ib hl) ∙ setOpt-x T s d _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.stx w b r off) =
+  ap (λ x. svm.sBPF.Isa.memOpt (sx T s) x) (store-ext C T N s.mem w _ _ ib hl) ∙ memOpt-x T s _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.st w b off i) =
+  ap (λ x. svm.sBPF.Isa.memOpt (sx T s) x) (store-ext C T N s.mem w _ _ ib hl) ∙ memOpt-x T s _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.ja off) = goto-x T s _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.jmp k d src off) = branch-x T s _ off
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.jmp32 k d src off) = branch-x T s _ off
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.call i) = callTo-x T s _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.syscall h) =
+  ap (λ x. svm.sBPF.Isa.sysRet (sx T s) x) (ht.0 h s.regs s.mem) ∙ sysRet-x T s _
+exec-ext C T N ib ht s hl svm.sBPF.Isa.exit = ret-x T s s.frames
+
+-- ---- a step keeps the input's length
+unfoldable pub OL : svm.sBPF.Isa.Mem → std.Option.Option svm.sBPF.Isa.Mem → Type 0
+OL m (std.Option.some m') = length m'.input ≡ length m.input
+OL m std.Option.none = std.Bool.true ≡ std.Bool.true
+
+pub OL-cond : (m m' : svm.sBPF.Isa.Mem) (b : Bool) → length m'.input ≡ length m.input → OL m (cond b (std.Option.some m') std.Option.none)
+unfolding OL
+OL-cond m m' true h = h
+OL-cond m m' false h = refl
+
+pub store-len : (C : svm.sBPF.Isa.Cfg) (m : svm.sBPF.Isa.Mem) (w a v : ℕ) → OL m (svm.sBPF.Isa.store C svm.sBPF.Isa.u0 m w a v)
+unfolding svm.sBPF.Isa.store OL
+store-len C m w a v = go (a / 4294967296) refl
+  where
+    go : (r : ℕ) → a / 4294967296 ≡ r → OL m (svm.sBPF.Isa.store C svm.sBPF.Isa.u0 m w a v)
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e (OL-cond m _ _ refl)
+    go (suc (suc (suc zero))) e = rw e (OL-cond m _ _ refl)
+    go (suc (suc (suc (suc zero)))) e = rw e (OL-cond m _ _ (svm.Bytes.length-wr w m.input _ v))
+    go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+pub memOpt-len : (s : svm.sBPF.Isa.St) (x : std.Option.Option svm.sBPF.Isa.Mem) → OL s.mem x → length (svm.sBPF.Isa.memOpt s x).mem.input ≡ length s.mem.input
+unfolding svm.sBPF.Isa.memOpt OL
+memOpt-len s (std.Option.some m) h = h
+memOpt-len s std.Option.none h = refl
+
+pub setOpt-mem : (s : svm.sBPF.Isa.St) (d : ℕ) (x : std.Option.Option ℕ) → (svm.sBPF.Isa.setOpt s d x).mem ≡ s.mem
+unfolding svm.sBPF.Isa.setOpt
+setOpt-mem s d (std.Option.some v) = refl
+setOpt-mem s d std.Option.none = refl
+
+pub goto-mem : (s : svm.sBPF.Isa.St) (x : std.Option.Option ℕ) → (svm.sBPF.Isa.goto s x).mem ≡ s.mem
+unfolding svm.sBPF.Isa.goto
+goto-mem s (std.Option.some v) = refl
+goto-mem s std.Option.none = refl
+
+pub branch-mem : (s : svm.sBPF.Isa.St) (b : Bool) (off : ℕ) → (svm.sBPF.Isa.branch s b off).mem ≡ s.mem
+unfolding svm.sBPF.Isa.branch
+branch-mem s true off = goto-mem s _
+branch-mem s false off = refl
+
+pub ret-mem : (s : svm.sBPF.Isa.St) (fs : List svm.sBPF.Isa.Frame) → (svm.sBPF.Isa.ret s fs).mem ≡ s.mem
+unfolding svm.sBPF.Isa.ret
+ret-mem s [] = refl
+ret-mem s (f ∷ fs) = refl
+
+pub callTo-mem : (s : svm.sBPF.Isa.St) (x : std.Option.Option ℕ) → (svm.sBPF.Isa.callTo s x).mem ≡ s.mem
+unfolding svm.sBPF.Isa.callTo
+callTo-mem s std.Option.none = refl
+callTo-mem s (std.Option.some t) = go (leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames)))
+  where
+    go : (b : Bool) → (cond b (record s { stat = svm.sBPF.Isa.faulted })
+        (record s { pc = t; regs = svm.sBPF.Isa.setR s.regs 10 (svm.sBPF.Isa.wadd (s.regs 10) svm.sBPF.Isa.FRAME)
+          ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })).mem ≡ s.mem
+    go true = refl
+    go false = refl
+
+pub sysRet-len : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) → HT C T → (s : svm.sBPF.Isa.St) (h : ℕ)
+  → length (svm.sBPF.Isa.sysRet s (C.host h s.regs s.mem svm.sBPF.Isa.u0)).mem.input ≡ length s.mem.input
+unfolding svm.sBPF.Isa.sysRet
+sysRet-len C T ht s h = go (C.host h s.regs s.mem svm.sBPF.Isa.u0) refl
+  where
+    go : (r : svm.sBPF.Isa.SysRes svm.sBPF.Isa.One) → C.host h s.regs s.mem svm.sBPF.Isa.u0 ≡ r → length (svm.sBPF.Isa.sysRet s (C.host h s.regs s.mem svm.sBPF.Isa.u0)).mem.input ≡ length s.mem.input
+    go (svm.sBPF.Isa.sysOk r m u) e = rw e (ht.1 h s.regs s.mem m r u e)
+    go (svm.sBPF.Isa.sysErr c) e = rw e refl
+
+pub exec-len : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) → HT C T → (s : svm.sBPF.Isa.St) (i : svm.sBPF.Isa.Insn)
+  → length (svm.sBPF.Isa.exec C s i).mem.input ≡ length s.mem.input
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.fault
+exec-len C T ht s (svm.sBPF.Isa.alu64 op d src) = ap (λ m. length m.input) (setOpt-mem s d _)
+exec-len C T ht s (svm.sBPF.Isa.alu32 op d src) = ap (λ m. length m.input) (setOpt-mem s d _)
+exec-len C T ht s (svm.sBPF.Isa.lddw d v) = refl
+exec-len C T ht s (svm.sBPF.Isa.lddw2 v) = refl
+exec-len C T ht s (svm.sBPF.Isa.ldx w d b off) = ap (λ m. length m.input) (setOpt-mem s d _)
+exec-len C T ht s (svm.sBPF.Isa.stx w b r off) = memOpt-len s _ (store-len C s.mem w _ _)
+exec-len C T ht s (svm.sBPF.Isa.st w b off i) = memOpt-len s _ (store-len C s.mem w _ _)
+exec-len C T ht s (svm.sBPF.Isa.ja off) = ap (λ m. length m.input) (goto-mem s _)
+exec-len C T ht s (svm.sBPF.Isa.jmp k d src off) = ap (λ m. length m.input) (branch-mem s _ off)
+exec-len C T ht s (svm.sBPF.Isa.jmp32 k d src off) = ap (λ m. length m.input) (branch-mem s _ off)
+exec-len C T ht s (svm.sBPF.Isa.call i) = ap (λ m. length m.input) (callTo-mem s _)
+exec-len C T ht s (svm.sBPF.Isa.syscall h) = sysRet-len C T ht s h
+exec-len C T ht s svm.sBPF.Isa.exit = ap (λ m. length m.input) (ret-mem s s.frames)
+
+-- ---- a step, a run
+pub step-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
+  → (svm.sBPF.Isa.step C (sx T s) ≡ sx T (svm.sBPF.Isa.step C s)) × (length (svm.sBPF.Isa.step C s).mem.input ≡ length s.mem.input)
+unfolding svm.sBPF.Isa.step
+step-ext C T N ib ht s hl = go s.stat refl (svm.sBPF.Isa.fetch C.code s.pc) refl
+  where
+    go : (st : svm.sBPF.Isa.Stat) → s.stat ≡ st → (o : std.Option.Option svm.sBPF.Isa.Insn) → svm.sBPF.Isa.fetch C.code s.pc ≡ o
+      → (svm.sBPF.Isa.step C (sx T s) ≡ sx T (svm.sBPF.Isa.step C s)) × (length (svm.sBPF.Isa.step C s).mem.input ≡ length s.mem.input)
+    go svm.sBPF.Isa.running es (std.Option.some i) eo = rw (es, eo) (exec-ext C T N ib ht (record s { stat = svm.sBPF.Isa.running }) hl i, exec-len C T ht (record s { stat = svm.sBPF.Isa.running }) i)
+    go svm.sBPF.Isa.running es std.Option.none eo = rw (es, eo) (refl, refl)
+    go svm.sBPF.Isa.halted es o eo = rw es (refl, refl)
+    go svm.sBPF.Isa.faulted es o eo = rw es (refl, refl)
+
+pub run-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → (n : ℕ) (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
+  → svm.sBPF.Isa.run C n (sx T s) ≡ sx T (svm.sBPF.Isa.run C n s)
+unfolding svm.sBPF.Isa.run
+run-ext C T N ib ht zero s hl = refl
+run-ext C T N ib ht (suc n) s hl =
+  let r = step-ext C T N ib ht s hl in
+  ap (λ t. svm.sBPF.Isa.run C n t) r.0 ∙ run-ext C T N ib ht n (svm.sBPF.Isa.step C s) (rw r.1 hl)
+
+-- ==== compile-ok from mainnet's whole input (`imageFull` = image ++ the SIMD-0449 pointer array): the
+-- run is compile-ok's with the pointer array carried along untouched. Extra hypothesis: the host
+-- (clock, log) leaves the tail alone and keeps the input's length.
+pub compile-ok-full : (X : svm.sBPF.Sim.Ctx) (C : svm.sBPF.Isa.Cfg) (p : svm.sBPF.Prog.Prog) → svm.sBPF.Correct.WfX X
+  → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C
+  → HT C (ptrTail X.ix X.db0) → svm.sBPF.CorrectP.wfP p ≡ true → C.code ≡ svm.sBPF.Compile.compile p
+  → (t : svm.sBPF.Isa.St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (imageFull X.ix X.db0)) t × (t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t.regs 0 ≡ 0)
+        × (t.mem.input ≡ image X.ix db' ++ ptrTail X.ix X.db0))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t.regs 0)))
+unfolding svm.sBPF.Isa.start imageFull
+compile-ok-full X C p wx lam co ho ht wf ec =
+  let T = ptrTail X.ix X.db0 in
+  let r = svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf ec in
+  let ib : IB C (length (image X.ix X.db0)) = λ o w st q. inOk-bound X.ix X.db0 X.ix.prog o w st (sym (co o w st) ∙ q) in
+  let re = run-ext C T (length (image X.ix X.db0)) ib ht r.1.0 (svm.sBPF.Isa.start (image X.ix X.db0)) omega in
+  (sx T r.0, (r.1.0, re ∙ ap (sx T) r.1.1), r.2, go r.0 r.3)
+  where
+    go : (t : svm.sBPF.Isa.St)
+      → (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
+         ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t.regs 0)))
+      → (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t.regs 0 ≡ 0)
+           × (t.mem.input ++ ptrTail X.ix X.db0 ≡ image X.ix db' ++ ptrTail X.ix X.db0))
+         ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t.regs 0)))
+    go t (inl d) = inl (d.0, d.1, d.2, ap (λ l. l ++ ptrTail X.ix X.db0) d.3)
+    go t (inr h) = inr h
+
+-- the model host leaves the tail alone
+pub hostWr-ext : (T : List ℕ) (m : svm.sBPF.Isa.Mem) (w a v : ℕ) → svm.sBPF.Host.hostWr (mx T m) w a v ≡ omx T (svm.sBPF.Host.hostWr m w a v)
+unfolding svm.sBPF.Host.hostWr omx
+hostWr-ext T m w a v = go (a / 4294967296) refl
+  where
+    go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Host.hostWr (mx T m) w a v ≡ omx T (svm.sBPF.Host.hostWr m w a v)
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e (sym (omx-cond T _ _))
+    go (suc (suc (suc zero))) e = rw e (sym (omx-cond T _ _))
+    go (suc (suc (suc (suc k)))) e = rw e refl
+
+pub optRes-ext : (T : List ℕ) (x : std.Option.Option svm.sBPF.Isa.Mem) → svm.sBPF.Host.optRes (omx T x) ≡ sxR T (svm.sBPF.Host.optRes x)
+unfolding svm.sBPF.Host.optRes omx sxR
+optRes-ext T (std.Option.some m) = refl
+optRes-ext T std.Option.none = refl
+
+pub sxR-cond : (T : List ℕ) (b : Bool) (x y : svm.sBPF.Isa.SysRes svm.sBPF.Isa.One) → sxR T (cond b x y) ≡ cond b (sxR T x) (sxR T y)
+sxR-cond T true x y = refl
+sxR-cond T false x y = refl
+
+-- the input a host result leaves (length kept)
+unfoldable pub SI : svm.sBPF.Isa.Mem → svm.sBPF.Isa.SysRes svm.sBPF.Isa.One → Type 0
+SI m (svm.sBPF.Isa.sysOk r m' u) = length m'.input ≡ length m.input
+SI m (svm.sBPF.Isa.sysErr e) = std.Bool.true ≡ std.Bool.true
+
+pub SI-cond : (m : svm.sBPF.Isa.Mem) (b : Bool) (x y : svm.sBPF.Isa.SysRes svm.sBPF.Isa.One) → SI m x → SI m y → SI m (cond b x y)
+SI-cond m true x y hx hy = hx
+SI-cond m false x y hx hy = hy
+
+pub hostWr-SI : (m : svm.sBPF.Isa.Mem) (w a v : ℕ) → SI m (svm.sBPF.Host.optRes (svm.sBPF.Host.hostWr m w a v))
+unfolding svm.sBPF.Host.hostWr svm.sBPF.Host.optRes SI
+hostWr-SI m w a v = go (a / 4294967296) refl
+  where
+    c2 : (b : Bool) (m' : svm.sBPF.Isa.Mem) → m'.input ≡ m.input → SI m (svm.sBPF.Host.optRes (cond b (std.Option.some m') std.Option.none))
+    c2 true m' e = ap length e
+    c2 false m' e = refl
+    go : (r : ℕ) → a / 4294967296 ≡ r → SI m (svm.sBPF.Host.optRes (svm.sBPF.Host.hostWr m w a v))
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e (c2 _ _ refl)
+    go (suc (suc (suc zero))) e = rw e (c2 _ _ refl)
+    go (suc (suc (suc (suc k)))) e = rw e refl
+
+pub SI-ok : (m m' : svm.sBPF.Isa.Mem) (x : svm.sBPF.Isa.SysRes svm.sBPF.Isa.One) (r : ℕ) (u : svm.sBPF.Isa.One) → SI m x → x ≡ svm.sBPF.Isa.sysOk r m' u → length m'.input ≡ length m.input
+unfolding SI
+SI-ok m m' x r u h e = std.Path.subst (λ y. SI m y) e h
+
+pub stdHost-ht : (C : svm.sBPF.Isa.Cfg) (slot ts : ℕ) (T : List ℕ)
+  → ((h : ℕ) (rs : ℕ → ℕ) (m : svm.sBPF.Isa.Mem) → C.host h rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Host.stdHost slot ts h rs m svm.sBPF.Isa.u0) → HT C T
+unfolding svm.sBPF.Host.stdHost svm.sBPF.Host.clockMem sxR
+stdHost-ht C slot ts T e =
+  (λ h rs m.
+    let b1 = eqb h svm.sBPF.Host.H_LOG64 in
+    let b2 = eqb h svm.sBPF.Host.H_CLOCK && eqb (rs 1 % 8) 0 && ltb (rs 1) svm.sBPF.Isa.MM_INPUT in
+    let V = slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts in
+    e h rs (mx T m)
+    ∙ ap (λ z. cond b1 (svm.sBPF.Isa.sysOk 0 (mx T m) svm.sBPF.Isa.u0) (cond b2 z (svm.sBPF.Isa.sysErr svm.Runtime.Err.PROGRAM_FAILED_TO_COMPLETE)))
+        (ap svm.sBPF.Host.optRes (hostWr-ext T m 40 (rs 1) V) ∙ optRes-ext T _)
+    ∙ ap (λ z. cond b1 (sxR T (svm.sBPF.Isa.sysOk 0 m svm.sBPF.Isa.u0)) z) (sym (sxR-cond T b2 _ _))
+    ∙ sym (sxR-cond T b1 _ _)
+    ∙ ap (sxR T) (sym (e h rs m)),
+   λ h rs m m' r u q.
+    let V = slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts in
+    let s1 : SI m (svm.sBPF.Isa.sysOk 0 m svm.sBPF.Isa.u0) = unfold SI in refl in
+    let s3 : SI m (svm.sBPF.Isa.sysErr svm.Runtime.Err.PROGRAM_FAILED_TO_COMPLETE) = unfold SI in refl in
+    SI-ok m m' _ r u (SI-cond m _ _ _ s1 (SI-cond m _ _ _ (hostWr-SI m 40 (rs 1) V) s3)) (sym (e h rs m) ∙ q))
