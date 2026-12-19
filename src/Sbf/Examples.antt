@@ -4,6 +4,8 @@ from std.List use List, [], ◌∷◌
 from svm.Sbf.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
 from svm.Sbf.Compile use compile
 from svm.Sbf.Elf use elf
+from svm.Sbf.CorrectP use wfP
+from std.Path use refl, ◌≡◌
 
 unfoldable pub seqs : List Prog → Prog
 seqs [] = skip
@@ -59,3 +61,8 @@ sinkProg = seqs
 pub sinkElf : List ℕ
 unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv elf svm.Sbf.Elf.text svm.Sbf.Elf.enc sinkProg seqs
 sinkElf = elf (compile sinkProg)
+
+-- the example is well formed, so `Sbf.Prologue.compile-ok` applies to it
+sinkProg-wf : wfP sinkProg ≡ std.Bool.true
+unfolding sinkProg seqs wfP svm.Sbf.CorrectP.assigns svm.Sbf.Correct.wfV svm.Sbf.Correct.wfK svm.Sbf.Correct.isW svm.Sbf.Compile.cp svm.Sbf.Compile.cv svm.Sbf.Compile.kaddr svm.Sbf.Compile.opc
+sinkProg-wf = refl

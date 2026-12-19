@@ -213,7 +213,7 @@ VCLK X = X.ix.slot + 11579208923731619542357098500868790785326998466564056403945
 
 -- the host's sol_get_clock_sysvar writes the Clock at r1 (here the frame's scratch area) and returns 0
 abbrev pub HostOk : Ctx → Cfg → Type 0
-HostOk X C = (rs : ℕ → ℕ) (m : Mem) → rs 1 ≡ 8589934592 + svm.Sbf.Compile.SCRB
+HostOk X C = (rs : ℕ → ℕ) (m : Mem) → rs 1 ≡ 8589934592 + svm.Sbf.Compile.SCRB → length m.stack ≡ svm.Sbf.Isa.STACK_SIZE
   → C.host svm.Sbf.Host.H_CLOCK rs m ≡ svm.Sbf.Isa.sysOk 0 (record m { stack = wr 40 m.stack svm.Sbf.Compile.SCRB (VCLK X) })
 
 pub spec-sys : (C : Cfg) (o h : ℕ) (P Q R : St → Type 0) → In C o [ svm.Sbf.Isa.syscall h ]
@@ -257,7 +257,7 @@ cp-clock X C a b o wx ho wf h db L =
   (spec-seq C (o + 1 + 1) c2 r3 _ Q3 _ _
     (spec-sys C (o + 1 + 1) svm.Sbf.Host.H_CLOCK _ _ _ (in-l C (o + 1 + 1) c2 r3 h2) (λ s z.
        let ln : length s.mem.stack ≡ svm.Sbf.Isa.STACK_SIZE = z.0.4.0 in
-       (z.0.0, 0, record s.mem { stack = wr 40 s.mem.stack SC (VCLK X) }, ho s.regs s.mem z.2,
+       (z.0.0, 0, record s.mem { stack = wr 40 s.mem.stack SC (VCLK X) }, ho s.regs s.mem z.2 ln,
         ((z.0.0, z.0.1, z.0.2, z.0.3, svm.Sbf.Sim.frm-wr X L s.mem.stack 40 SC (VCLK X) (inr omega) z.0.4, z.0.5, z.0.6),
          svm.Sbf.Words.clock-slot s.mem.stack SC X.ix.slot X.ts (rw ln omega) sl,
          svm.Sbf.Words.clock-ts s.mem.stack SC X.ix.slot X.ts (rw ln omega) sl wx.5))))
@@ -1220,3 +1220,8 @@ cp-ok X C wx co ho (loop n k b) o wf h db L =
     (λ db' L'. cp-ok X C wx co ho b (o + 3) ws.4 (in-eq C _ (o + 3) (cp b) (in-l C (o + length H3) (cp b) (lpT k (length (cp b))) (in-r C o H3 _ h)) omega) db' L')
     db L
 cp-ok X C wx co ho (clock a b) o wf h db L = cp-clock X C a b o wx ho wf h db L
+
+-- the model host (Sbf.Host.stdHost) meets the clock hypothesis
+pub stdHost-ok : (X : Ctx) (C : Cfg) → ((h : ℕ) (rs : ℕ → ℕ) (m : Mem) → C.host h rs m ≡ svm.Sbf.Host.stdHost X.ix.slot X.ts h rs m) → HostOk X C
+unfolding svm.Sbf.Host.stdHost svm.Sbf.Host.clockMem svm.Sbf.Host.hostWr svm.Sbf.Host.optRes svm.Sbf.Isa.inside
+stdHost-ok X C e rs m r l = e _ rs m ∙ rw (r, l) refl
