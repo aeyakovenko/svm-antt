@@ -196,7 +196,7 @@ them on both binaries with SIMD-0460 on:
 * The one difference: a market account with the right owner and no data. 85709e4 faults (AccountDataTooSmall),
   while percolator-lean dae6a4c (#234, after 85709e4) reads it as a dead market, as percolator-antt's
   model and this program do. Baseline note: frozen-cee92d2 is empty, so 85709e4 is the baseline.
-* ELF: 23,320 B vs 28,056 B (with the events).
+* ELF: 23,840 B vs 28,056 B (r16) and 27,944 B (upstream ea503af, after #234): 102/104 and 103/104 cases identical.
 * CU (AnTT vs lean): CloseReceipt 1,051 vs 408; CancelWithdraw 553 vs 431; RequestWithdraw 1,368 vs 766
   (64-bit product), about 5,900-6,300 vs 910-940 with a full 128-bit product. The gap is the compiler's
   generality: every data write re-checks writable / owner (a 32-byte compare) / bounds, and CloseReceipt

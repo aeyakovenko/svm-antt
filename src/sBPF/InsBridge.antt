@@ -436,10 +436,10 @@ unfolding seqs bind exec
 req-tail e db L rq dl S nav h4 hc hl e4 e5 e6 e7 hrq hdl hS hnav =
   let ix = e.ix in let r = key ix 1 in
   let ps : List Prog = svm.sBPF.Ins.requestL in
-  let md = svm.sBPF.MulDiv.mulDivP-ok e db L 4 7 6 10 103079215104 omega omega omega omega (rw e4 hrq) (rw e7 hnav) (rw e6 hS) in
+  let md = svm.sBPF.Opt.MulDivF.mulDivF-ok e db L 4 7 6 10 103079215104 omega omega omega omega (rw e4 hrq) (rw e7 hnav) (rw e6 hS) in
   let L' = md.0 in
   let k' : (m : ℕ) → m < 20 → (m ≡ 10 → ⊥) → L' m ≡ L m = md.3 in
-  let em : exec e (svm.sBPF.MulDiv.mulDivP (loc 4) (loc 7) (loc 6) 10 103079215104) (db, L)
+  let em : exec e (svm.sBPF.Opt.MulDivF.mulDivF 4 7 6 10 103079215104) (db, L)
       ≡ cond (ltb 0 S && ltb (rq * nav / S) 18446744073709551616) (ok (db, L')) (err 103079215104) =
     md.1 ∙ rw (e4, e6, e7) refl in
   let Lc = setL (setL L' 2 ix.slot) 3 e.ts in
@@ -458,7 +458,7 @@ req-tail e db L rq dl S nav h4 hc hl e4 e5 e6 e7 hrq hdl hS hnav =
   let W3 : Prog = seqs (native.List.drop 31 ps) in
   let W2 : Prog = seqs (native.List.drop 30 ps) in
   let W1 : Prog = seqs (native.List.drop 29 ps) in
-  ex-seq-cond e (svm.sBPF.MulDiv.mulDivP (loc 4) (loc 7) (loc 6) 10 103079215104) (seqs (native.List.drop 27 ps)) (db, L) (db, L') (ltb 0 S && ltb (rq * nav / S) 18446744073709551616) 103079215104 _ em (λ hm.
+  ex-seq-cond e (svm.sBPF.Opt.MulDivF.mulDivF 4 7 6 10 103079215104) (seqs (native.List.drop 27 ps)) (db, L) (db, L') (ltb 0 S && ltb (rq * nav / S) 18446744073709551616) 103079215104 _ em (λ hm.
   ap resDb (svm.sBPF.MulDiv.ex-seq e (clock 2 3) (seqs (native.List.drop 28 ps)) (db, L') (db, Lc) (unfold exec in refl))
   ∙ ex-reqc e (bin cle (loc 2) (bin oadd (loc 2) (loc 5))) 103079215104 W1 db Lc (ltb (ix.slot + dl) 18446744073709551616) _
       (ev-nocarry-loc e db Lc 2 5 (rw p2 ix.slot_ok) (rw p5 hdl) ∙ rw (p2, p5) refl) (λ hs.

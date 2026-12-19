@@ -13,6 +13,7 @@ from svm.sBPF.Elf use elf
 from svm.sBPF.Examples use seqs, req
 from svm.sBPF.CorrectP use wfP
 from svm.sBPF.MulDiv use mulDivP
+from svm.sBPF.Opt.MulDivF use mulDivF
 
 -- ---- error codes (ProgramError builtins are n << 32)
 abbrev pub E_IXDATA : ℕ
@@ -199,7 +200,7 @@ requestL =
   , req (veq (dat 1 8 (lit 88)) (lit 0)) E_PENDING
   -- NAV at request: 0 unless mkt is a live Core market of the pool's bound instance
   , navB
-  , mulDivP (loc L_REQ) (loc L_NAV) (loc L_S) L_Q E_OVERFLOW
+  , mulDivF L_REQ L_NAV L_S L_Q E_OVERFLOW
   , clock L_SLOT L_TS
   , req (noCarry (loc L_SLOT) (loc L_DELAY)) E_OVERFLOW
   , wfld 1 8 (lit 88) (loc L_REQ)
@@ -225,9 +226,9 @@ unfoldable pub insProg : Prog
 insProg = seqs insL
 
 pub insProg-wf : wfP insProg ≡ true
-unfolding insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
+unfolding insProg closeP cancelP requestP mulDivP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 insProg-wf = refl
 
 pub insElf : List ℕ
-unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs
 insElf = elf (compile insProg)
