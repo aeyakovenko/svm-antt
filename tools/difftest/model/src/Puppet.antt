@@ -1,17 +1,25 @@
 -- The model of the difftest puppet program (tools/difftest/puppet/src/lib.rs): it interprets the
 -- same instruction-data script, byte for byte, over the live account view (`svm.Runtime.Mem`) and
 -- the serialized header fields (`svm.Runtime.Ixn.Out`), then ends the instruction with Agave's
--- deserialization (`svm.Runtime.Ixn.postIx`).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
-from native.Bool use leb, eqb
-from native.List use length
-from std.Bool use cond
-from std.List use List
+-- deserialization (`svm.Runtime.Ixn.postIx`). Op 6 is a CPI (sol_invoke_signed_c) passing every
+-- distinct account as an info: the checks of `svm.Runtime.Invoke`, then (solana-program-runtime
+-- 4.3.2 cpi.rs) translation (a header data_len past original + 10240 is InvalidRealloc), the sync
+-- of the caller's pending header changes into the accounts with the CALLER's privileges
+-- (`update_callee_account`: lamports, data length, owner), push (reentrancy, balance, depth),
+-- the callee, and the copy-back of every account the callee got writable into the caller's header
+-- (`update_caller_account`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Bytes use rd
-from svm.Account use Db, Ix, key, mem, Res, ok, err, bind
-from svm.Runtime.Ixn use Out, postIx
+from svm.Account use Account, Db, Ix, key, mem, Res, ok, err, bind, upd
+from svm.Runtime.Ixn use Out, postIx, setLam, setLenU, setOwnU, lsum, MAX_INCREASE
 from svm.Runtime.Mem use load, storeAt
-from svm.Runtime.Err use INVALID_ARGUMENT
+from svm.Runtime.Err use INVALID_ARGUMENT, INVALID_REALLOC, UNSUPPORTED_PROGRAM_ID, CALL_DEPTH
+from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
+from svm.Runtime.Pda use Sha
 
 pub record PS : Type 0 where
   pub live : Db
@@ -20,24 +28,90 @@ pub record PS : Type 0 where
 abbrev pub setH : (ℕ → Out) → ℕ → Out → ℕ → Out
 setH h k o j = cond (eqb j k) o (h j)
 
--- the script interpreter (fuel: one op per step)
-unfoldable pub exec : ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
-exec zero ix n0 d pos s = ok s
-exec (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
-  (let op = rd 1 d pos in let k = key ix (rd 1 d (pos + 1)) in let o = s.hdr k in
-   cond (eqb op 1) (exec f ix n0 d (pos + 10) (record s { hdr = setH s.hdr k (record o { lam = rd 8 d (pos + 2) }) }))
-   (cond (eqb op 2) (bind (storeAt ix n0 s.live k (rd 4 d (pos + 2)) (rd 1 d (pos + 6)) (rd 8 d (pos + 7)))
-       (λ l. exec f ix n0 d (pos + 15) (record s { live = l })))
-   (cond (eqb op 3) (bind (load ix.prog (mem k ix.writable) (n0 k) (s.live k) (rd 4 d (pos + 2)) (rd 1 d (pos + 6)))
-       (λ v. exec f ix n0 d (pos + 7) s))
-   (cond (eqb op 4) (exec f ix n0 d (pos + 34) (record s { hdr = setH s.hdr k (record o { own = rd 32 d (pos + 2) }) }))
-   (cond (eqb op 5) (exec f ix n0 d (pos + 10) (record s { hdr = setH s.hdr k (record o { len = rd 8 d (pos + 2) }) }))
-   (cond (eqb op 7) (err (rd 4 d (pos + 1)))
-   (err INVALID_ARGUMENT)))))))
+-- ---- decoding op 6
+unfoldable pub metas : Ix → List ℕ → ℕ → ℕ → List Meta
+metas ix d pos zero = []
+metas ix d pos (suc m) = record { key = key ix (rd 1 d pos); signer = eqb (rd 1 d (pos + 1) % 2) 1; writable = eqb (rd 1 d (pos + 1) / 2 % 2) 1 }
+  ∷ metas ix d (pos + 2) m
 
--- the puppet as an instruction handler
-unfoldable pub run : Ix → Db → Res Db
-run ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
-  bind (exec (length ix.ixd) ix n0 ix.ixd 0
+unfoldable pub slice : List ℕ → ℕ → ℕ → List ℕ
+slice d pos n = take n (drop pos d)
+
+-- q seeds (l:u8 bytes) from pos: the seeds and the position after them
+unfoldable pub seedList : List ℕ → ℕ → ℕ → List (List ℕ) × ℕ
+seedList d pos zero = ([], pos)
+seedList d pos (suc q) = let r = seedList d (pos + 1 + rd 1 d pos) q in (slice d (pos + 1) (rd 1 d pos) ∷ r.0, r.1)
+
+unfoldable pub signerSeeds : List ℕ → ℕ → ℕ → List (List (List ℕ)) × ℕ
+signerSeeds d pos zero = ([], pos)
+signerSeeds d pos (suc s) = let a = seedList d (pos + 1) (rd 1 d pos) in let r = signerSeeds d a.1 s in (a.0 ∷ r.0, r.1)
+
+-- the distinct keys of a list, in order
+unfoldable pub uniq : List ℕ → List ℕ → List ℕ
+uniq seen [] = []
+uniq seen (k ∷ ks) = cond (mem k seen) (uniq seen ks) (k ∷ uniq (k ∷ seen) ks)
+
+-- ---- the account sync around the callee
+
+-- translation: the header data_len of every callee account within original + 10240
+unfoldable pub translate : (ℕ → ℕ) → (ℕ → Out) → List ℕ → Res ℕ
+translate n0 h [] = ok 0
+translate n0 h (k ∷ ks) = cond (leb (h k).len (n0 k + MAX_INCREASE)) (translate n0 h ks) (err INVALID_REALLOC)
+
+-- update_callee_account, with the caller's privileges (program `p`, writable set `ws`)
+unfoldable pub syncIn : ℕ → List ℕ → (ℕ → Out) → List ℕ → Db → Res Db
+syncIn p ws h [] db = ok db
+syncIn p ws h (k ∷ ks) db = let w = mem k ws in
+  bind (setLam p w (db k) (h k).lam) (λ a1.
+  bind (cond (eqb (length a1.bytes) (h k).len) (ok a1) (setLenU p w a1 (h k).len)) (λ a2.
+  bind (cond (eqb a2.owner (h k).own) (ok a2) (setOwnU p w a2 (h k).own)) (λ a3.
+  syncIn p ws h ks (upd db k a3))))
+
+-- update_caller_account for the accounts the callee got writable
+unfoldable pub syncOut : (ℕ → ℕ) → List ℕ → Db → (ℕ → Out) → List ℕ → Res (ℕ → Out)
+syncOut n0 ws db h [] = ok h
+syncOut n0 ws db h (k ∷ ks) = cond (mem k ws)
+  (cond (leb (length (db k).bytes) (n0 k + MAX_INCREASE))
+    (syncOut n0 ws db (setH h k (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner })) ks)
+    (err INVALID_REALLOC))
+  (syncOut n0 ws db h ks)
+
+-- one CPI from the instruction `ix` (stack `stack`, transaction accounts `tx`)
+unfoldable pub cpi : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
+cpi S call tx stack ix n0 s cid ms dat seeds =
+  let cix : Ix = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
+  let ks = uniq [] (keysOf ms) in
+  bind (cpiChecks S tx ix cid ms seeds) (λ pdas.
+  bind (translate n0 s.hdr ks) (λ y.
+  bind (syncIn ix.prog ix.writable s.hdr ks s.live) (λ db1.
+  bind (push stack cid (eqb (lsum db1 [] ks) (lsum s.live [] ks))) (λ z.
+  bind (call (cid ∷ stack) cix db1) (λ db2.
+  bind (syncOut n0 (wKeys ms) db2 s.hdr ks) (λ h2.
+  ok (record { live = db2; hdr = h2 })))))))
+
+-- ---- the script interpreter (fuel: one op per step)
+unfoldable pub exec : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
+exec S call tx stack zero ix n0 d pos s = ok s
+exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
+  (let op = rd 1 d pos in let k = key ix (rd 1 d (pos + 1)) in let o = s.hdr k in
+   cond (eqb op 1) (exec S call tx stack f ix n0 d (pos + 10) (record s { hdr = setH s.hdr k (record o { lam = rd 8 d (pos + 2) }) }))
+   (cond (eqb op 2) (bind (storeAt ix n0 s.live k (rd 4 d (pos + 2)) (rd 1 d (pos + 6)) (rd 8 d (pos + 7)))
+       (λ l. exec S call tx stack f ix n0 d (pos + 15) (record s { live = l })))
+   (cond (eqb op 3) (bind (load ix.prog (mem k ix.writable) (n0 k) (s.live k) (rd 4 d (pos + 2)) (rd 1 d (pos + 6)))
+       (λ v. exec S call tx stack f ix n0 d (pos + 7) s))
+   (cond (eqb op 4) (exec S call tx stack f ix n0 d (pos + 34) (record s { hdr = setH s.hdr k (record o { own = rd 32 d (pos + 2) }) }))
+   (cond (eqb op 5) (exec S call tx stack f ix n0 d (pos + 10) (record s { hdr = setH s.hdr k (record o { len = rd 8 d (pos + 2) }) }))
+   (cond (eqb op 6)
+     (let m = rd 1 d (pos + 2) in let p1 = pos + 3 + 2 * m in let dl = rd 2 d p1 in
+      let sg = signerSeeds d (p1 + 2 + dl + 1) (rd 1 d (p1 + 2 + dl)) in
+      bind (cpi S call tx stack ix n0 s (key ix (rd 1 d (pos + 1))) (metas ix d (pos + 3) m) (slice d (p1 + 2) dl) sg.0)
+        (λ s2. exec S call tx stack f ix n0 d sg.1 s2))
+   (cond (eqb op 7) (err (rd 4 d (pos + 1)))
+   (err INVALID_ARGUMENT))))))))
+
+-- the puppet as an instruction handler at stack `stack`
+unfoldable pub runP : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → Ix → Db → Res Db
+runP S call tx stack ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
+  bind (exec S call tx stack (length ix.ixd) ix n0 ix.ixd 0
          (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner } }))
     (λ s. postIx ix n0 s.hdr s.live)

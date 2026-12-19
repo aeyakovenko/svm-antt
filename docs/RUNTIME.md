@@ -1,0 +1,139 @@
+# svm.Runtime: the Agave runtime as mainnet runs it
+
+Goal: keep the trusted statement "the svm-antt model behaves as Agave on mainnet" as small and as
+well evidenced as possible. Each rule here is transcribed from the Agave source that LiteSVM
+0.18.2 runs (Agave crates 4.3.2), with the branch that the LIVE mainnet feature set selects. Where
+it says "tested", the rule agrees with LiteSVM configured with that live feature set on the vectors
+of `tools/difftest/`. That is evidence, not proof.
+
+Snapshot (public RPC, `tools/difftest/fetch_features.py`, slot 483218323, node solana-core 4.5.1):
+321 active features. Rent sysvar `lamports_per_byte = 2575`, exemption threshold 1.0
+(rent-exempt minimum `(128 + len) * 2575`; `getMinimumBalanceForRentExemption(0) = 329600`). The
+SPL Token program that mainnet runs is p-token (feature `replace_spl_token_with_p_token`,
+`ptokFjwy…`, active; programdata `3gvYRK…`, deployed at slot 419472000). Its ELF differs from
+LiteSVM's bundled copy, so the harness loads the deployed bytes.
+
+## Gates that select the rules (all checked against the live list)
+
+| gate (agave-feature-set 4.3.2) | id | live | effect modeled |
+|---|---|---|---|
+| `virtual_address_space_adjustments` (SIMD-0460) | `7VgiehxN…` | active | account data mapped to `data_len`; loads past it fault; stores grow changeable accounts (`Runtime.Mem`) |
+| `account_data_direct_mapping` | `CR3dVN2Y…` | active | data writes are live in the account; deserialization only sets the length (`Runtime.Ixn`) |
+| `syscall_parameter_address_restrictions` (SIMD-0459) | `EDGMC5kx…` | active | CPI: pre-sync after `prepare`, realloc bound checked at translation (model in `tools/difftest/model`) |
+| `direct_account_pointers_in_program_input` (SIMD-0449) | `ptr9umik…` | active | input gets a trailing array of account pointers (divergence D3) |
+| `raise_cpi_nesting_limit_to_8` (SIMD-0268) | `6TkHkRmP…` | **inactive** | stack depth 5: top level + 4 nested CPIs (`Runtime.Invoke.MAX_DEPTH`) |
+| `relax_post_exec_min_balance_check` (SIMD-0392) | `BY4JhHLa…` | active | rent-state grandfathering (`Runtime.Tx.rentOk`) |
+| `remaining_compute_units_syscall_enabled` | `5TuppMut…` | **inactive** | `sol_remaining_compute_units` does not exist on mainnet |
+| `enable_sbpf_v{1,2,3}_deployment_and_execution` | `JE86…`, `F6UV…`, `5cC3…` | active | the difftest puppet is sBPF v3 |
+| `replace_spl_token_with_p_token` | `ptokFjwy…` | active | token vectors run the deployed p-token |
+
+63 live ids are unknown to agave-feature-set 4.3.2, so LiteSVM cannot reflect them:
+* 59 were activated before slot 153M. Agave later removed their gates and made the behavior
+  unconditional in the code, so 4.3.2 already behaves as if they are on.
+* 4 are newer and named in agave-feature-set 4.4.1. None touches the rules modeled here, so they
+  are **untested**:
+  * `loaderv3_programdata_size_floor` (`8whkDenE…`, slot 466128000)
+  * `enforce_correct_proof_size` (`turbzzBJ…`, 476928000)
+  * `remove_inactive_stakes` (`RMsTKfD6…`, 477360000)
+  * `loader_v3_set_program_data_to_elf_length` (`EhisBfVt…`, 480384000)
+
+When mainnet activates a gate that 4.3.2 does not know, this table and the harness have to move
+to a newer LiteSVM.
+
+## Modules and what is proved once
+
+| module | rules (source) | proved |
+|---|---|---|
+| `Runtime.Err` | `InstructionError` codes. A builtin `ProgramError` variant is `k << 32`; a runtime-only variant `d` is `(64 + d) << 32`. | — |
+| `Runtime.Ixn` | End-of-instruction deserialization (serialization.rs:612-698): per non-duplicate account, in order, `set_lamports`, then the 10 KiB growth limit against the length at serialization, then `set_data_length`, then `set_owner`. Then the `UnbalancedInstruction` check at pop (transaction.rs:461-493). Also the unguarded `BorrowedAccount` API that builtins call (instruction_accounts.rs:89-348). | For any sBPF instruction: read-only and unlisted accounts are unchanged (`post-readonly`). An account the program does not own keeps its data and owner and loses no lamports (`post-foreign`). The owner changes only if the program owned the account, got it writable and left its data zeroed (`post-assign`). Lamports are conserved over the instruction's accounts (`post-balance`). As a result `svm.Trace.Frame` (`post-frame`) and `svm.Trace.ForeignOk` (`post-foreignOk`) are derived for any non-registry program's instruction without CPIs. |
+| `Runtime.Mem` | SIMD-0460 account-data accesses (serialization.rs:146-208, transaction.rs:518-610, vm.rs:386-447). | A store succeeds only into an account the program can change (`store-ok`). Stores keep the live view lawful (`storeAt-live`), which discharges `Ixn.LiveOf`. |
+| `Runtime.System` | CreateAccount, Assign, Transfer, Allocate (system_processor.rs). | — (tested) |
+| `Runtime.Tx` | A transaction's instructions run on uncommitted state. Then the rent-state rule over the message's writable accounts (LiteSVM lib.rs `check_accounts_rent`, utils/rent.rs, which follow Agave's svm rent_state.rs), then commit with deletion at 0 lamports. **One step removed:** transcribed from LiteSVM's copy, not from the Agave `svm` crate. | — (tested) |
+| `Runtime.Pda` | `create_program_address` and `try_find_program_address` (bumps 255 down to 1; 0 is never tried). | Unless SHA-256 collides on the two preimages, a PDA determines its program (`pda-prog`). |
+| `Runtime.Invoke` | CPI checks (cpi.rs:773-891, invoke_context.rs:275-304 and 349-496). Signer seeds are derived with the caller's id. Pass 1: every meta must be a transaction account. Pass 2: in meta order, with duplicate flags OR-ed, the key must be a caller account and no writable or signer escalation is allowed. Then the program id must be a caller account. `push` checks reentrancy, then balance, then depth 5. | No privilege escalation (`cpi-writable`, `cpi-signer`). Reentrancy only as direct self-recursion; depth below 5 (`push-ok`). A CPI never signs for another program's PDA unless SHA-256 collides (`signPdas-foreign`). Every checked CPI satisfies `svm.Trace.sigOk` for a `World` whose PDA classification SHA-256 induces (`cpi-sigOk`). |
+
+The CPI account sync (`update_callee_account` and `update_caller_account`) is modeled in
+`tools/difftest/model/src/Puppet.antt` (`translate`, `syncIn`, `syncOut`, `cpi`), and it is tested
+against LiteSVM. It is not yet in `src/`, so `post-foreignOk` is not yet lifted over CPIs.
+
+### Trust assumptions introduced (named, no `axiom`)
+
+* `Pda.Sha`: SHA-256 is a parameter. Its one stated property is that its values are 256-bit
+  numbers (`sha-inhabited` shows the record is inhabited).
+* `Pda.NoCollision S a b`: a per-use hypothesis that the two concrete preimages do not collide.
+  There is no global injectivity: an injective map into 256-bit numbers does not exist, and a
+  field claiming one made earlier theorems vacuous (fixed in a30c954).
+* `Invoke.Induced S w`: the `Trace.World`'s PDA classification is the one SHA-256 and the curve
+  test induce.
+
+## Divergences between the svm-antt model and mainnet
+
+A model that admits more behaviors than mainnet ("over-approximation") remains sound for safety
+proofs. It is only too weak for liveness ("X can always…"). A model that admits fewer behaviors
+is **unsound** for safety. An error-code-only divergence moves no success/failure verdict.
+
+| # | where | model | mainnet (source / gate) | kind | proposal |
+|---|---|---|---|---|---|
+| D1 | `Account.rentExempt` | `(128+len)*6960` | `(128+len)*2575` (live Rent sysvar, threshold 1.0) | wrong constant (currently unused) | make the Rent sysvar a parameter or state; sent to antt-port |
+| D2 | `Serial.slotTail` | rent_epoch = 0 | `u64::MAX` (serialization.rs:571) | byte-level input differs | write `le 8 (2^64-1)`; sent to antt-port |
+| D3 | `Serial.image` | ends with the program id | plus zero padding to 8-byte alignment and one u64 VM address per instruction account (SIMD-0449, `ptr9umik…`, serialization.rs:538-600) | input length and layout differ after the program id | extend `image`; sent to antt-port |
+| D4 | `Account.loads` | every load past data_len is `AccountDataTooSmall` | `InvalidRealloc` when the program can change the account (vm.rs:428-441; tested: `pup-load-past-writable`) | error code only | use `Runtime.Mem.load`; sent to antt-port |
+| D5 | `Account.commit`, `Trace.Step` | no end-of-transaction rent check | `InsufficientFundsForRent` unless every writable account ends at 0 lamports, rent-exempt or grandfathered (SIMD-0392) | over-approximation: the model commits transactions mainnet rejects | liveness statements must use `Runtime.Tx.run`; for safety, nothing to do |
+| D6 | `Account.Ix`, `Trace.Tx` | signer/writable sets per instruction | MESSAGE-level: an account writable or signing anywhere in the message is so in every instruction | sound, because the trace quantifies over all `Ix` (a mainnet instruction is representable) | a handler model must not rely on another instruction of the same transaction having fewer privileges |
+| D7 | `Cpi.okChange` | a callee may change any writable account it does not own on the caller's side | the callee's own rules (`Runtime.Ixn` with the callee's id): no data/owner change to accounts it does not own | over-approximation | none needed; `Runtime.Ixn` gives the exact rule when wanted |
+| D8 | `Cpi.invoke` | the caller's effects are applied before the CPI, with no check | pending header changes are synced with the CALLER's privileges (`ExternalAccountLamportSpend`, `ReadonlyLamportChange`, `ModifiedProgramId`…), then the lamport delta must be 0 (`UnbalancedInstruction` at push); tested: `cpi-pending-*` | over-approximation (fails on mainnet) | liveness only: handler models must balance lamports before a CPI |
+| D9 | `Cpi.invoke` | no depth limit; one error code `CPI_VIOLATION` | 4 nested CPIs (`CallDepth`), distinct errors; tested: `cpi-depth-4/5`, `cpi-reentrancy` | over-approximation and error codes | none for safety |
+| D10 | `Spl` | 5 error codes (frozen 9 vs 17; uninitialized dest Custom(9) vs `UninitializedAccount`; read-only source `InvalidAccountData` vs runtime `ReadonlyDataModified`; short data `InvalidInstructionData` vs Custom(12); two accounts vs `NotEnoughAccountKeys`) | p-token as deployed | error code only (every success/failure verdict agrees on 16 vectors) | sent to antt-port |
+| D11 | `Spl` | classic SPL Token | p-token (`ptokFjwy…` active) | tested equal on Transfer and TransferChecked | — |
+| D12 | `Sbf.Load.changeable` | requires `not executable` | `can_data_be_changed` in 4.3.2 checks writable and owner only (instruction_accounts.rs:332-341) | harmless (executable accounts are never writable at message level) | cite or drop; sent to antt-sbf |
+| D13 | `Sbf.Load` | a store past data_len faults | grows a changeable account to data_len + 10240 (transaction.rs:518-610); afterwards loads past data_len succeed (tested: `pup-grow-store-then-load`) | under-approximation, intentional: compiled code never stores past data_len | state "stricter than Agave"; sent to antt-sbf |
+| D14 | `Sbf.Isa` host | stateless `host : ℕ → (ℕ→ℕ) → Mem → SysRes`; `inOk` fixed per run | CPI, return data and CU need host state; a callee's realloc remaps the caller's region (cpi.rs:867-888) | blocks R1 | parameterize `Cfg`/`St`/`SysRes` by a host-state type (proposal to antt-sbf; arbitration requested) |
+| D15 | everywhere | no compute budget | 1.4M CU per transaction; 200k default per non-builtin instruction; 1 CU per sBPF instruction; syscall costs (invoke 946, PDA 1500 per attempt, sha256 85 + …); `ComputationalBudgetExceeded`, or `ProgramFailedToComplete` for the instruction meter | over-approximation: liveness claims need a CU bound | CU interface: next milestone |
+| D16 | `Account.Ix` | Clock slot only | Clock also has `unix_timestamp`, `epoch` and others (40 bytes; Percolator reads slot and ts) | missing input | `Sbf.Host.clockMem` takes ts; `Ix` should carry it |
+| D17 | — | no return data | one transaction-wide slot (program id, ≤1024 bytes), reset at the start of every instruction, CPI included | missing | with the syscall host (D14) |
+
+## Not modeled in Runtime (the remaining gap)
+
+* The 20 MiB per-transaction data-growth budget (`MaxAccountsDataAllocationsExceeded`); the
+  64-instruction trace limit.
+* CPI meta/data/info count limits (255 / 10240 / 255); `check_authorized_program` (loaders and
+  precompiles cannot be invoked); account-info pointer checks (SIMD-0459 `InvalidPointer`).
+* Fees and the fee payer; nonce accounts; address lookup tables; precompiles; sysvar accounts
+  other than Clock and Rent; System instructions other than CreateAccount, Assign, Transfer and
+  Allocate (`System.UNMODELED`).
+* Syscalls (R1) other than PDA derivation: clock, return data, logs, mem ops and sha256 wait on
+  the host interface (D14). Their Agave rules and costs are collected for that milestone:
+  * `sol_memcpy_` faults on overlap (`|src-dst| < n`, CopyOverlapping);
+  * `memcmp` writes an i32 result;
+  * `get_return_data` returns the full length and copies `min`;
+  * sysvar getters cost `100 + size`.
+
+## Differential testing (tools/difftest) — tested, not proved
+
+LiteSVM 0.18.2 runs with the live feature set installed before the builtins, the live Rent
+sysvar, the deployed p-token ELF, and a scripted sBPF v3 "puppet" program. The model runs the same
+transactions through `Runtime.Tx.run` (System, the puppet model, `svm.Spl`) and is evaluated
+with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, failing instruction,
+error code, the rent account, and each reported account's lamports, owner, length and data
+checksum.
+
+Latest run: **100 vectors. 95 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
+
+| group | vectors | covers |
+|---|---|---|
+| System | 26 | signatures, rent, insufficient funds, data on `from`, foreign-owned `from`, read-only, self-transfer, short data, too few accounts, create (in use, unsigned, too big, below rent), assign, allocate, multi-instruction atomicity |
+| deserialization and SIMD-0460 | 38 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space); loads (in, past for read-only, foreign, writable, empty); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
+| CPI | 20 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI |
+| SPL Token | 16 | Transfer and TransferChecked: ok, all, insufficient, wrong owner, unsigned, self, mint mismatch, frozen, uninitialized, read-only source, short data, too few accounts, decimals, wrong mint |
+
+Bug found by the harness and fixed: System's "too few accounts" is `MissingAccount`
+(instruction.rs:109-118), not `NotEnoughAccountKeys`.
+
+## Reproduce
+
+```
+cd tools/difftest
+python3 -I fetch_features.py          # live features, Rent, deployed token ELF (public RPC, read-only)
+(cd puppet && cargo build-sbf)
+cargo run --release                   # exit 0 iff no unexpected difference
+```

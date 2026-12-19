@@ -2,13 +2,15 @@
 
 **Tested, not proved.** Agreement on these vectors is evidence that `svm.Runtime` (and the
 `svm.Spl` handlers) behave as Agave does on mainnet; it is not a proof, and it says nothing about
-inputs no vector exercises.
+inputs no vector exercises. Caveat: LiteSVM 0.18.2 runs Agave 4.3.2 while mainnet nodes run
+4.5.x, so what is tested is "live feature set ∩ gates 4.3.2 knows"; docs/RUNTIME.md lists the
+live gates 4.3.2 does not know (4 recent ones, none touching the modeled rules).
 
 | piece | what it is |
 |---|---|
 | `fetch_features.py` | read-only, public RPC, no keys: every ACTIVE feature account of mainnet-beta (`getProgramAccounts` on the Feature program), the live Rent sysvar, and the deployed ELF of the SPL Token program (`mainnet-elf/`, not committed). Writes `mainnet-features.txt` (slot and node version in its header). |
-| `puppet/` | a scripted sBPF v3 program (`cargo build-sbf`): its instruction data is a list of raw operations on its serialized input — set lamports / owner / data_len, store or load at any data offset (also past data_len), fail with a code — with no deserialization library, so Agave's own checks decide each outcome. |
-| `model/` | an AnTT project mounting `svm`: `Puppet.antt` interprets the same script bytes over `svm.Runtime.Mem` and ends with `svm.Runtime.Ixn.postIx`; `Report.antt` prints a result as numbers; `Vectors.antt` is GENERATED. |
+| `puppet/` | a scripted sBPF v3 program (`cargo build-sbf`), deployed twice (for A→B→A): its instruction data is a list of raw operations on its serialized input — set lamports / owner / data_len, store or load at any data offset (also past data_len), CPI (`sol_invoke_signed_c`, nested scripts, signer seeds), fail with a code — with no deserialization library, so Agave's own checks decide each outcome. |
+| `model/` | an AnTT project mounting `svm`: `Puppet.antt` interprets the same script bytes over `svm.Runtime.Mem`, models the CPI (`svm.Runtime.Invoke` checks, translation, the account sync before and after the callee) and ends with `svm.Runtime.Ixn.postIx`; `Report.antt` prints a result as numbers; `Vectors.antt` is GENERATED (SHA-256 and the curve test enter as a table the harness computes for the PDAs the vectors use). |
 | `src/main.rs` | builds LiteSVM 0.18.2 with the live feature set installed BEFORE the builtins (`LiteSVM::new()` would use its own list), the live Rent sysvar, the mainnet token ELF and the puppet; runs every vector as a signed transaction; writes the same vectors as model terms; evaluates each with `antt nf`; compares outcome (success / failing instruction and `InstructionError` / `InsufficientFundsForRent` account) and every reported account's lamports, owner, data length and data checksum. |
 
 ```
@@ -21,9 +23,7 @@ Error codes are compared in the model's encoding (`svm.Runtime.Err`): `Custom(n)
 builtin `ProgramError` variant is `k << 32`, a runtime-only `InstructionError` with
 discriminant `d` is `(64 + d) << 32`. Evaluation cost: about 0.1 s per vector (`antt nf`).
 
-Scope of the vectors: System Transfer / CreateAccount / Assign / Allocate (signatures, rent,
-readonly, foreign-owned, data, account counts, multi-instruction atomicity); the
-deserialization rules (lamports, owner, data length, 10 KiB growth limit, balance check,
-duplicates); SIMD-0460 loads and stores (past data_len, readonly, foreign, grow-on-store);
-the end-of-transaction rent-state rule (SIMD-0392 grandfathering, deletion at 0 lamports);
-SPL Token Transfer / TransferChecked against `svm.Spl`. Not yet: CPI (see docs/RUNTIME.md).
+Scope: 100 vectors — System (26), deserialization and SIMD-0460 accesses (38), CPI (20),
+SPL Token (16); see docs/RUNTIME.md for the list. Known divergences (the 5 `svm.Spl` error
+codes) are listed in `src/main.rs` and reported as `known`; the exit status is 0 iff no other
+difference appears.

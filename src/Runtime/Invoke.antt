@@ -4,14 +4,19 @@
 --      (CpiError → ProgramFailedToComplete) — of these only the 16 signer lists are in `cpiChecks`;
 --   2. signer seeds → PDAs derived with the CALLER's program id (`Runtime.Pda.create`): more than 16
 --      seeds is MaxSeedLengthExceeded, a seed over 32 bytes or a curve point ProgramFailedToComplete;
---   3. every meta's key must be an account of the caller's instruction (MissingAccount); with the
---      flags of duplicate metas OR-ed together, a writable meta must be writable in the caller and a
---      signer meta must be a signer of the caller or one of the PDAs of step 2 (PrivilegeEscalation),
---      checked in meta order; then the callee program id must be a caller account (MissingAccount);
---   4. push: a program already on the instruction stack may be invoked only if it is the TOP
---      (direct self-recursion; A→B→A is ReentrancyNotAllowed); the stack holds at most 5
---      instructions (top level + 4 nested CPIs: SIMD-0268's limit of 8 is NOT active on mainnet)
---      (CallDepth).
+--   3. (two passes, invoke_context.rs:368-477) first every meta's key must be an account of the
+--      TRANSACTION (MissingAccount); then, in meta order, with the flags of duplicate metas OR-ed
+--      together, each key must be an account of the caller's instruction (MissingAccount), a
+--      writable meta must be writable in the caller and a signer meta a signer of the caller or one
+--      of the PDAs of step 2 (PrivilegeEscalation); then the callee program id must be a caller
+--      account (MissingAccount);
+--   (then the account infos are translated and the caller's pending changes synced into the
+--   accounts with the CALLER's privileges: `Runtime.Ixn` rules, see tools/difftest/model)
+--   4. push (`push`): a program already on the instruction stack may be invoked only if it is the
+--      TOP (direct self-recursion; A→B→A is ReentrancyNotAllowed); then the synced lamport changes
+--      must balance (UnbalancedInstruction, checked by the caller of `push`); the stack holds at
+--      most 5 instructions (top level + 4 nested CPIs: SIMD-0268's limit of 8 is NOT active on
+--      mainnet) (CallDepth).
 -- Not in `cpiChecks` (documented in docs/RUNTIME.md): the meta/data/info count limits,
 -- `check_authorized_program` (loaders and precompiles cannot be invoked), account-info lookup
 -- (MissingAccount), the account sync before and after the callee, the UnbalancedInstruction
@@ -28,7 +33,7 @@ from std.Option use Option, some, none
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr
 from svm.Account use Ix, mem, Res, ok, err, bind, eqb-refl
-from svm.Runtime.Err use MISSING_ACCOUNT, PRIVILEGE_ESCALATION, REENTRANCY_NOT_ALLOWED, CALL_DEPTH, MAX_SEED_LENGTH_EXCEEDED, PROGRAM_FAILED_TO_COMPLETE
+from svm.Runtime.Err use MISSING_ACCOUNT, PRIVILEGE_ESCALATION, REENTRANCY_NOT_ALLOWED, CALL_DEPTH, UNBALANCED_INSTRUCTION, MAX_SEED_LENGTH_EXCEEDED, PROGRAM_FAILED_TO_COMPLETE
 from svm.Runtime.Pda use Sha, NoCollision, create, pda, pdaBytes, seedsOk, pda-prog
 
 pub record Meta : Type 0 where
@@ -77,17 +82,24 @@ unfoldable pub top : List ℕ → ℕ
 top [] = 0
 top (p ∷ ps) = p
 
-unfoldable pub push : List ℕ → ℕ → Res ℕ
-push stack cid = cond (mem cid stack && not (eqb cid (top stack))) (err REENTRANCY_NOT_ALLOWED)
-  (cond (leb MAX_DEPTH (length stack)) (err CALL_DEPTH) (ok 0))
+-- reentrancy, then (after the caller's balance check, `bal`) the depth
+unfoldable pub push : List ℕ → ℕ → Bool → Res ℕ
+push stack cid bal = cond (mem cid stack && not (eqb cid (top stack))) (err REENTRANCY_NOT_ALLOWED)
+  (cond bal (cond (leb MAX_DEPTH (length stack)) (err CALL_DEPTH) (ok 0)) (err UNBALANCED_INSTRUCTION))
 
--- ALL the checks of a CPI by the program on top of `stack`, running instruction `caller`, into
--- program `cid` with metas `ms` and signer seeds `seeds`
-unfoldable pub cpiChecks : Sha → List ℕ → Ix → ℕ → List Meta → List (List (List ℕ)) → Res ℕ
-cpiChecks S stack caller cid ms seeds = cond (leb (length seeds) 16)
+-- step 3, first pass: every key is a transaction account
+unfoldable pub known : List ℕ → List Meta → Res ℕ
+known tx [] = ok 0
+known tx (m ∷ r) = cond (mem m.key tx) (known tx r) (err MISSING_ACCOUNT)
+
+-- the checks of a CPI by instruction `caller` (transaction accounts `tx`) into program `cid` with
+-- metas `ms` and signer seeds `seeds`, up to the account sync: the signed PDAs
+unfoldable pub cpiChecks : Sha → List ℕ → Ix → ℕ → List Meta → List (List (List ℕ)) → Res (List ℕ)
+cpiChecks S tx caller cid ms seeds = cond (leb (length seeds) 16)
   (bind (signPdas S caller.prog seeds) (λ pdas.
-    bind (privAll caller pdas ms ms) (λ x.
-      cond (mem cid caller.accs) (push stack cid) (err MISSING_ACCOUNT))))
+    bind (known tx ms) (λ y.
+      bind (privAll caller pdas ms ms) (λ x.
+        cond (mem cid caller.accs) (ok pdas) (err MISSING_ACCOUNT)))))
   (err PROGRAM_FAILED_TO_COMPLETE)
 
 -- ---- what passing the checks means
@@ -197,59 +209,62 @@ signPdas-foreign S me q seeds ps h hm hq ne ss nc = go (mem (pda S ss q) ps) ref
     go false t = t
     go true t = let d = signPdas-ok S me seeds ps h (pda S ss q) t in absurd (ne (pda-prog S ss d.0 q me (nc d.0) hq hm d.3))
 
--- what a CPI that passed every check has established
-pub record CpiOk (S : Sha) (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) : Type 0 where
-  pub pdas : List ℕ
+-- what a CPI that passed the checks has established
+pub record CpiOk (S : Sha) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ) : Type 0 where
   pub signed : signPdas S caller.prog seeds ≡ ok pdas
   pub priv : (k : ℕ) → mem k (keysOf ms) ≡ true → privK caller pdas ms k ≡ true
   pub prog : mem cid caller.accs ≡ true
-  pub reent : (mem cid stack && not (eqb cid (top stack))) ≡ false
-  pub depth : leb MAX_DEPTH (length stack) ≡ false
 
-pub cpiChecks-ok : (S : Sha) (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (x : ℕ)
-  → cpiChecks S stack caller cid ms seeds ≡ ok x → CpiOk S stack caller cid ms seeds
-unfolding cpiChecks push
-cpiChecks-ok S stack caller cid ms seeds x h = go (leb (length seeds) 16) refl
+pub cpiChecks-ok : (S : Sha) (tx : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
+  → cpiChecks S tx caller cid ms seeds ≡ ok pdas → CpiOk S caller cid ms seeds pdas
+unfolding cpiChecks
+cpiChecks-ok S tx caller cid ms seeds pdas h = go (leb (length seeds) 16) refl
   where
-    go : (t : Bool) → leb (length seeds) 16 ≡ t → CpiOk S stack caller cid ms seeds
+    go : (t : Bool) → leb (length seeds) 16 ≡ t → CpiOk S caller cid ms seeds pdas
     go false t = absurd (let h2 = rw t at h in cc)
     go true t =
-      let s1 = svm.Account.bind-ok (signPdas S caller.prog seeds) _ x (rw t at h) in
-      let s2 = svm.Account.bind-ok (privAll caller s1.0 ms ms) _ x s1.2 in
-      go2 s1.0 s1.1 s2.0 s2.1 s2.2
+      let s1 = svm.Account.bind-ok (signPdas S caller.prog seeds) _ pdas (rw t at h) in
+      let s2 = svm.Account.bind-ok (known tx ms) _ pdas s1.2 in
+      let s3 = svm.Account.bind-ok (privAll caller s1.0 ms ms) _ pdas s2.2 in
+      go2 s1.0 s1.1 s3.0 s3.1 s3.2
       where
         go2 : (ps : List ℕ) → signPdas S caller.prog seeds ≡ ok ps → (y : ℕ) → privAll caller ps ms ms ≡ ok y
-          → cond (mem cid caller.accs) (cond (mem cid stack && not (eqb cid (top stack))) (err REENTRANCY_NOT_ALLOWED)
-               (cond (leb MAX_DEPTH (length stack)) (err CALL_DEPTH) (ok 0))) (err MISSING_ACCOUNT) ≡ ok x
-          → CpiOk S stack caller cid ms seeds
-        go2 ps sg y pv rest = go3 (mem cid caller.accs) refl (mem cid stack && not (eqb cid (top stack))) refl (leb MAX_DEPTH (length stack)) refl
+          → cond (mem cid caller.accs) (ok ps) (err MISSING_ACCOUNT) ≡ ok pdas → CpiOk S caller cid ms seeds pdas
+        go2 ps sg y pv rest = go3 (mem cid caller.accs) refl
           where
-            go3 : (a : Bool) → mem cid caller.accs ≡ a → (b : Bool) → (mem cid stack && not (eqb cid (top stack))) ≡ b
-              → (c : Bool) → leb MAX_DEPTH (length stack) ≡ c → CpiOk S stack caller cid ms seeds
-            go3 true a false b false c = record { pdas = ps; signed = sg; priv = privAll-ok caller ps ms ms y pv; prog = a; reent = b; depth = c }
-            go3 false a b' b c' c = absurd (let r = rw a at rest in cc)
-            go3 true a true b c' c = absurd (let r = rw (a, b) at rest in cc)
-            go3 true a false b true c = absurd (let r = rw (a, b, c) at rest in cc)
+            go3 : (a : Bool) → mem cid caller.accs ≡ a → CpiOk S caller cid ms seeds pdas
+            go3 true a = let e : ps ≡ pdas = cc (rw a at rest) in
+              rw (← e) (record { signed = sg; priv = privAll-ok caller ps ms ms y pv; prog = a })
+            go3 false a = absurd (let r = rw a at rest in cc)
 
 -- (1) a callee account is writable only if the caller's is
-pub cpi-writable : (S : Sha) (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ)))
-  → CpiOk S stack caller cid ms seeds → (k : ℕ) → mem k (wKeys ms) ≡ true → mem k caller.writable ≡ true
-cpi-writable S stack caller cid ms seeds c k m = let p = c.priv k (wKeys-keys ms k m) in unfold privK in grind_qf (p, m)
+pub cpi-writable : (S : Sha) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
+  → CpiOk S caller cid ms seeds pdas → (k : ℕ) → mem k (wKeys ms) ≡ true → mem k caller.writable ≡ true
+cpi-writable S caller cid ms seeds pdas c k m = let p = c.priv k (wKeys-keys ms k m) in unfold privK in grind_qf (p, m)
 
 -- (2) a callee signer signed the caller's instruction or is a PDA of the caller
-pub cpi-signer : (S : Sha) (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ)))
-  → (c : CpiOk S stack caller cid ms seeds) → (k : ℕ) → mem k (sKeys ms) ≡ true → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k
-cpi-signer S stack caller cid ms seeds c k m = go (mem k caller.signers) refl
+pub cpi-signer : (S : Sha) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
+  → CpiOk S caller cid ms seeds pdas → (k : ℕ) → mem k (sKeys ms) ≡ true → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k
+cpi-signer S caller cid ms seeds pdas c k m = go (mem k caller.signers) refl
   where
     go : (t : Bool) → mem k caller.signers ≡ t → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k
     go true t = inl t
     go false t = let p = c.priv k (sKeys-keys ms k m) in
-      inr (signPdas-ok S caller.prog seeds c.pdas c.signed k (unfold privK in grind_qf (p, m, t)))
+      inr (signPdas-ok S caller.prog seeds pdas c.signed k (unfold privK in grind_qf (p, m, t)))
 
--- (3) no reentrancy: a program on the stack is invoked again only as the top (self-recursion)
-pub cpi-reentry : (S : Sha) (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ)))
-  → CpiOk S stack caller cid ms seeds → mem cid stack ≡ true → cid ≡ top stack
-cpi-reentry S stack caller cid ms seeds c m = (eqb-eq-true_iff _ _).0 (grind_qf (c.reent, m))
+-- (3) no reentrancy: a program on the stack is invoked again only as the top (self-recursion),
+-- and the stack stays below 5
+pub push-ok : (stack : List ℕ) (cid : ℕ) (bal : Bool) (x : ℕ) → push stack cid bal ≡ ok x
+  → ((mem cid stack ≡ true) → cid ≡ top stack) × (leb MAX_DEPTH (length stack) ≡ false) × (bal ≡ true)
+unfolding push
+push-ok stack cid bal x h = go (mem cid stack && not (eqb cid (top stack))) refl bal refl (leb MAX_DEPTH (length stack)) refl
+  where
+    go : (a : Bool) → (mem cid stack && not (eqb cid (top stack))) ≡ a → (b : Bool) → bal ≡ b → (c : Bool) → leb MAX_DEPTH (length stack) ≡ c
+      → ((mem cid stack ≡ true) → cid ≡ top stack) × (leb MAX_DEPTH (length stack) ≡ false) × (bal ≡ true)
+    go false a true b false c = (λ m. (eqb-eq-true_iff _ _).0 (grind_qf (a, m)), c, b)
+    go true a b' b c' c = absurd (let r = rw a at h in cc)
+    go false a false b c' c = absurd (let r = rw (a, b) at h in cc)
+    go false a true b true c = absurd (let r = rw (a, b, c) at h in cc)
 
 -- ---- the link to svm.Trace: a World whose PDA classification is the one SHA-256 induces
 
@@ -264,9 +279,9 @@ allK-intro (j ∷ js) f g = let a : f j ≡ true = g j (unfold mem in rw (eqb-re
   rw (a, allK-intro js f (λ k m. g k (unfold mem in grind_qf m))) refl
 
 -- (4) EVERY CHECKED CPI SATISFIES svm.Trace.sigOk (the signer rule the trace model assumes)
-pub cpi-sigOk : (S : Sha) (w : svm.Trace.World) → Induced S w → (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ)))
-  → CpiOk S stack caller cid ms seeds → svm.Trace.sigOk w caller.prog caller.signers (sKeys ms) ≡ true
-cpi-sigOk S w I stack caller cid ms seeds c = unfold svm.Trace.sigOk in allK-intro (sKeys ms) _ (λ k m. go k (cpi-signer S stack caller cid ms seeds c k m))
+pub cpi-sigOk : (S : Sha) (w : svm.Trace.World) → Induced S w → (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) (pdas : List ℕ)
+  → CpiOk S caller cid ms seeds pdas → svm.Trace.sigOk w caller.prog caller.signers (sKeys ms) ≡ true
+cpi-sigOk S w I caller cid ms seeds pdas c = unfold svm.Trace.sigOk in allK-intro (sKeys ms) _ (λ k m. go k (cpi-signer S caller cid ms seeds pdas c k m))
   where
     go : (k : ℕ) → (mem k caller.signers ≡ true) ⊎ PdaOf S caller.prog k → (mem k caller.signers || (w.isPda k && eqb (w.pdaOf k) caller.prog)) ≡ true
     go k (inl s) = rw s refl
