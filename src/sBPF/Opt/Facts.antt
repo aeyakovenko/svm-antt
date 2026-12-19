@@ -12,7 +12,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Db, Ix, key, isWritable, nAccs, Res, ok, err, bind
-from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, wfld, wkey, wlam, invoke, ev, b2n, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, cle, ceq
+from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, wfld, wkey, wlam, invoke, ev, b2n, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, cle, ceq, oand
 from svm.sBPF.Sim use Ctx, envOf, Same
 
 pub data Fact : Type 0 where
@@ -83,6 +83,7 @@ learn (bin cle (lit n) nacc) = fN n ∷ []
 learn (bin ceq (dlen i) (lit n)) = fL i n ∷ (fN (suc i) ∷ [])
 learn (bin cle (lit n) (dlen i)) = fL i n ∷ (fN (suc i) ∷ [])
 learn (bin cle (lit n) ixlen) = fI n ∷ []
+learn (bin oand a b) = learn a ++ learn b
 learn v = []
 
 pub okN : {a b : ℕ} → ◌≡◌ {A = Res ℕ} (ok a) (ok b) → a ≡ b
@@ -124,6 +125,13 @@ learn-ok X db L (bin cle (lit n) (dlen i)) x sm h hx =
   (rw (sym ((sm (key X.ix i)).0), ln) en, (omega a.0, tt))
 learn-ok X db L (bin cle (lit n) ixlen) x sm h hx =
   let z = (leb-eq-true_iff n (svm.Account.ixLen X.ix)).0 (b2n-t _ x (okN h) hx) in (z, tt)
+learn-ok X db L (bin oand a b) x sm h hx =
+  let t1 = svm.Account.bind-ok (ev (envOf X) db L a) (λ xa. bind (ev (envOf X) db L b) (λ xb. ok (svm.sBPF.Prog.binop oand xa xb))) x h in
+  let t2 = svm.Account.bind-ok (ev (envOf X) db L b) (λ xb. ok (svm.sBPF.Prog.binop oand t1.0 xb)) x t1.2 in
+  let ex : Prim.Native.Nat.bit_and t1.0 t2.0 ≡ x = okN t2.2 in
+  let na : eqb t1.0 0 ≡ false = (native.Bool.eqb-eq-false_iff t1.0 0).1 (λ z. let w = (native.Bool.eqb-eq-false_iff x 0).0 hx in w (sym ex ∙ rw z (native.Bits.zero-bit_and t2.0))) in
+  let nb : eqb t2.0 0 ≡ false = (native.Bool.eqb-eq-false_iff t2.0 0).1 (λ z. let w = (native.Bool.eqb-eq-false_iff x 0).0 hx in w (sym ex ∙ rw z (native.Bits.bit_and-zero t1.0))) in
+  fok-app X (learn a) (learn b) (learn-ok X db L a t1.0 sm t1.1 na) (learn-ok X db L b t2.0 sm t2.1 nb)
 learn-ok X db L v x sm h hx = tt
 
 -- ---- what a statement that succeeded establishes (its own checks, not those inside it)

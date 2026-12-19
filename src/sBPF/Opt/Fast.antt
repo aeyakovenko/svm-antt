@@ -22,8 +22,8 @@ from svm.Serial use image, slotAddr
 from svm.sBPF.Isa use Cfg, St, Insn, Cnd, Src, running, halted, setR, U64, ldx, stx, alu64, jmp, ja, exit, amov, reg, imm, jeq, jne, jge, jgt
 from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-mono, spec-ite, spec-exT, spec-guard, iteB, gblk, in-l, in-r
 from svm.sBPF.Sim use Ctx, envOf, Rep, Same, MMI, rep-reg, setR-same, setR-other
-from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, PS, ev, exec, binop, b2n, ceq, cne, clt, cle, bin, lit, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
-from svm.sBPF.Compile use cv, cp, TBLB
+from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, PS, ev, exec, binop, b2n, ceq, cne, clt, cle, oor, bin, lit, loc, nacc, ixlen, keq, kKey, kOwner, kProg, writable, signer, dlen, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Compile use cv, cp, failS, TBLB
 from svm.sBPF.Correct use WfX, CfgOk, wfV, isW, Pre, PostV, FailV, cv-ok, and-l, and-r, lt-of
 from svm.sBPF.CorrectP use wfP, PostS, FailS, HostOk, T0, pre0, WD, canCh, cp-ok, ev-err-bind, ev-ok-bind
 from svm.sBPF.Opt.Expr use cvO, cvO-ok, opnds, opnds-ok, OP
@@ -134,6 +134,49 @@ unfoldable pub condS : Val → Src
 condS (bin op a b) = cond (isCmp op) (cond (immOf b) (imm (litOf b)) (cond (immOf a) (imm (litOf a)) (reg 2))) (imm 0)
 condS v = imm 0
 
+-- ---- short-circuit "fail unless no operand of an OR is set" (the alias checks)
+-- operands that cannot fail under the facts (accounts known present)
+unfoldable pub noFailK : List Fact → KRef → Bool
+noFailK F (kKey i) = known F (fN (suc i))
+noFailK F (kOwner i) = known F (fN (suc i))
+noFailK F kProg = true
+noFailK F r = false
+
+unfoldable pub noFail : List Fact → Val → Bool
+noFail F (lit n) = true
+noFail F (loc n) = true
+noFail F nacc = true
+noFail F ixlen = true
+noFail F (keq a b) = noFailK F a && noFailK F b
+noFail F (writable i) = known F (fN (suc i))
+noFail F (signer i) = known F (fN (suc i))
+noFail F (dlen i) = known F (fN (suc i))
+noFail F (svm.sBPF.Prog.lam i) = known F (fN (suc i))
+noFail F (bin op a b) = noFail F a && noFail F b
+noFail F v = false
+
+-- "if v ≠ 0 then fail c"
+abbrev pub leafF : List Fact → Val → ℕ → List Insn
+leafF F v c = condB F v ++ (jmp (condK v) 1 (condS v) 3 ∷ failS c)
+
+-- the same for v an OR tree: an operand b that cannot fail need not be evaluated once an earlier one is set
+unfoldable pub orFail : List Fact → Val → ℕ → List Insn
+orFail F (bin oor a b) c = cond (noFail F b) (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)
+orFail F v c = leafF F v c
+
+-- `req (vnot (vor …)) c`, i.e. ite (v = 0) skip (fail c) with v an OR: tested operand by operand
+unfoldable pub scIte : Prog → Prog → Val → Bool
+scIte (fail c) skip (bin ceq (bin oor a b) (lit zero)) = true
+scIte q p v = false
+
+unfoldable pub orArg : Val → Val
+orArg (bin ceq x (lit zero)) = x
+orArg v = v
+
+unfoldable pub failArg : Prog → ℕ
+failArg (fail c) = c
+failArg q = 0
+
 -- the branches: with an empty else-branch, a jump over the then-branch (no `ja 0`)
 unfoldable pub itePart : Cnd → Src → List Insn → Prog → List Insn → List Insn
 itePart k src Pc skip Qc = jmp k 1 src (length Pc) ∷ Pc
@@ -142,14 +185,15 @@ itePart k src Pc q Qc = iteB k 1 src Pc Qc
 unfoldable pub cpO : List Fact → Prog → List Insn
 cpO F (seq p q) = cpO F p ++ cpO (post F p) q
 cpO F (set n v) = cvO F v 0 ++ (stx 8 10 1 (61440 + 8 * n) ∷ [])
-cpO F (ite v p q) = condB F v ++ itePart (condK v) (condS v) (cpO (learn v ++ F) p) q (cpO F q)
+cpO F (ite v p q) = cond (scIte q p v) (orFail F (orArg v) (failArg q)) (condB F v ++ itePart (condK v) (condS v) (cpO (learn v ++ F) p) q (cpO F q))
 cpO F (wfld i w o v) = cond (fastW F i w o) (wfF F i w (litOf o) v) (cond (midW F i w o) (wfM F i w (litOf o) v) (cond (bndW F i w o) (wfB F i w (litOf o) v) (cond (ckW F i w o) (wfC F i w (litOf o) v) (cp (wfld i w o v)))))
 cpO F (wkey i o r) = cond (fastK F i o) (wkF F i o r) (cond (bndK F i o) (wkB F i o r) (cp (wkey i o r)))
 cpO F p = cp p
 
 unfoldable pub wfO : List Fact → Prog → Bool
 wfO F (seq p q) = wfO F p && wfO (post F p) q
-wfO F (ite v p q) = wfV v 0 && (ltb (suc (length (cpO (learn v ++ F) p))) 32768 && (ltb (length (cpO F q)) 32768 && (wfO (learn v ++ F) p && wfO F q)))
+wfO F (ite v p q) = cond (scIte q p v) (wfV (orArg v) 0 && (ltb 0 (failArg q) && ltb (failArg q) U64))
+  (wfV v 0 && (ltb (suc (length (cpO (learn v ++ F) p))) 32768 && (ltb (length (cpO F q)) 32768 && (wfO (learn v ++ F) p && wfO F q))))
 wfO F (wfld i w o v) = cond (fastW F i w o) (ltb i 64 && (isW w && wfV v 0)) (cond (midW F i w o) (ltb i 64 && (isW w && wfV v 0)) (cond (bndW F i w o) (ltb i 64 && (isW w && wfV v 0)) (cond (ckW F i w o) (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w o v)))))
 wfO F p = wfP p
 
@@ -911,12 +955,191 @@ pub wfldO-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (i
 wfldO-ok X C wx co ho i w o v F q true eb wf h f db L = fastw-case X C i w o v q F wx co eb wf h f db L
 wfldO-ok X C wx co ho i w o v F q false eb wf h f db L = wfldM-ok X C wx co ho i w o v F q (midW F i w o) refl wf h f db L
 
+-- ---- the OR short circuit
+pub noFailK-ok : (X : Ctx) (db : Db) (F : List Fact) (r : KRef) → noFailK F r ≡ true → FOk X F → (x : ℕ) × (svm.sBPF.Prog.kref (envOf X) db r ≡ ok x)
+unfolding noFailK svm.sBPF.Prog.kref
+noFailK-ok X db F (kKey i) h f = (key X.ix i, rw (svm.sBPF.Correct.accChk-ok X.ix i (omega (known-ok X F (fN (suc i)) h f))) refl)
+noFailK-ok X db F (kOwner i) h f = ((db (key X.ix i)).owner, rw (svm.sBPF.Correct.accChk-ok X.ix i (omega (known-ok X F (fN (suc i)) h f))) refl)
+noFailK-ok X db F kProg h f = (X.ix.prog, refl)
+noFailK-ok X db F r h f = absurd cc
+
+pub noFail-ok : (X : Ctx) (db : Db) (L : Loc) (F : List Fact) (v : Val) → noFail F v ≡ true → FOk X F → (x : ℕ) × (ev (envOf X) db L v ≡ ok x)
+unfolding noFail ev
+noFail-ok X db L F (lit n) h f = (n, refl)
+noFail-ok X db L F (loc n) h f = (L n, refl)
+noFail-ok X db L F nacc h f = (svm.Account.nAccs X.ix, refl)
+noFail-ok X db L F ixlen h f = (svm.Account.ixLen X.ix, refl)
+noFail-ok X db L F (keq a b) h f =
+  let ka = noFailK-ok X db F a (and-l h) f in let kb = noFailK-ok X db F b (and-r {a = noFailK F a} h) f in
+  (b2n (eqb ka.0 kb.0), rw (ka.1, kb.1) refl)
+noFail-ok X db L F (writable i) h f = (b2n (svm.Account.isWritable X.ix i), rw (svm.sBPF.Correct.accChk-ok X.ix i (omega (known-ok X F (fN (suc i)) h f))) refl)
+noFail-ok X db L F (signer i) h f = (b2n (svm.Account.isSigner X.ix i), rw (svm.sBPF.Correct.accChk-ok X.ix i (omega (known-ok X F (fN (suc i)) h f))) refl)
+noFail-ok X db L F (dlen i) h f = (length (db (key X.ix i)).bytes, rw (svm.sBPF.Correct.accChk-ok X.ix i (omega (known-ok X F (fN (suc i)) h f))) refl)
+noFail-ok X db L F (svm.sBPF.Prog.lam i) h f = ((db (key X.ix i)).lamports, rw (svm.sBPF.Correct.accChk-ok X.ix i (omega (known-ok X F (fN (suc i)) h f))) refl)
+noFail-ok X db L F (bin op a b) h f =
+  let ea = noFail-ok X db L F a (and-l h) f in let eb = noFail-ok X db L F b (and-r {a = noFail F a} h) f in
+  (binop op ea.0 eb.0, svm.sBPF.Correct.ev-bin X db L op a b ea.0 eb.0 ea.1 eb.1)
+noFail-ok X db L F v h f = absurd cc
+
+pub okErr : {a : PS} {c : ℕ} → ◌≡◌ {A = Res PS} (err c) (ok a) → ⊥
+okErr {a} {c} e = cc
+
+pub errN : {a b : ℕ} → ◌≡◌ {A = Res PS} (err a) (err b) → a ≡ b
+errN {a} {b} e = cc
+
+-- how "if v ≠ 0 fail c" ends
+abbrev pub OrFail : Ctx → Db → Loc → Val → ℕ → St → Type 0
+OrFail X db L v c t = (t.stat ≡ halted) × (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L v ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L v ≡ err (t.regs 0)))
+
+pub leafF-ok : (X : Ctx) (C : Cfg) (F : List Fact) (v : Val) (c o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV v 0 ≡ true
+  → 0 < c → c < U64 → In C o (leafF F v c) → (db : Db) (L : Loc)
+  → Spec C o (leafF F v c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L v ≡ ok 0)) (OrFail X db L v c)
+unfolding svm.sBPF.Compile.cp svm.sBPF.CorrectP.wfP
+leafF-ok X C F v c o wx co f wv c0 cl h db L =
+  let A : List Insn = condB F v in
+  let B : List Insn = jmp (condK v) 1 (condS v) 3 ∷ failS c in
+  let G : St → Type 0 = λ s. Rep X db L s × ((x : ℕ) × (ev (envOf X) db L v ≡ ok x) × (eqb x 0 ≡ false)) in
+  spec-seq C o A B _ (CondPost X db L v (condK v) (condS v)) _ _
+    (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. (z.0, inr z.1)) (condB-ok X C F v o wx co f wv (in-l C o A B h) db L))
+    (svm.sBPF.Hoare.spec-skip C (o + length A) (condK v) 1 (condS v) (failS c) (CondPost X db L v (condK v) (condS v)) G _ _ omega (in-r C o A B h)
+       (λ s e z. spec-mono C _ (failS c) _ _ _ _ _ _ (λ s2 z2. z2) (λ t zz. absurd (okErr {a = zz.0} {c = c} (unfold exec in zz.1)))
+          (λ t zz. (zz.0, inl (sym (errN (unfold exec in zz.1)), z.1)))
+          (svm.sBPF.CorrectP.cp-fail X C c (suc (o + length A)) (and-t ((ltb-eq-true_iff 0 c).1 c0) ((ltb-eq-true_iff c U64).1 cl)) (in-eq C _ _ (failS c) (in-r C (o + length A) [ jmp (condK v) 1 (condS v) 3 ] (failS c) (in-r C o A B h)) omega) db L)
+          s e z.0)
+       (λ s e z. (z.0.0, (λ cc2. (z.0, rw (sym ((eqb-eq-true_iff z.1.0 0).0 (sym z.1.1.1 ∙ cc2))) z.1.1.0)), (λ cc2. (z.0, (z.1.0, z.1.1.0, sym z.1.1.1 ∙ cc2))))))
+
+pub or-nz : (x y : ℕ) → (eqb x 0 ≡ false) ⊎ (eqb y 0 ≡ false) → eqb (binop oor x y) 0 ≡ false
+unfolding binop
+or-nz x y (inl e) = svm.sBPF.Words.eqb-or-zero x y ∙ rw e refl
+or-nz x y (inr e) = svm.sBPF.Words.eqb-or-zero x y ∙ rw e (go (eqb x 0))
+  where
+    go : (b : Bool) → (b && false) ≡ false
+    go true = refl
+    go false = refl
+
+pub orFail-ok : (X : Ctx) (C : Cfg) (F : List Fact) (v : Val) (c o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV v 0 ≡ true
+  → 0 < c → c < U64 → In C o (orFail F v c) → (db : Db) (L : Loc)
+  → Spec C o (orFail F v c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L v ≡ ok 0)) (OrFail X db L v c)
+unfolding orFail binop
+orFail-ok X C F (bin oor a b) c o wx co f wv c0 cl h db L =
+  let wb = svm.sBPF.Correct.wf-bin oor a b 0 wv in
+  go (noFail F b) refl h
+    (λ o2 h2. orFail-ok X C F a c o2 wx co f wb.1 c0 cl h2 db L)
+    (λ o2 h2. orFail-ok X C F b c o2 wx co f (wfV-dn b 1 0 omega wb.2) c0 cl h2 db L)
+  where
+    go : (k : Bool) → noFail F b ≡ k → In C o (cond k (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c))
+      → ((o2 : ℕ) → In C o2 (orFail F a c) → Spec C o2 (orFail F a c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L a ≡ ok 0)) (OrFail X db L a c))
+      → ((o2 : ℕ) → In C o2 (orFail F b c) → Spec C o2 (orFail F b c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L b ≡ ok 0)) (OrFail X db L b c))
+      → Spec C o (cond k (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)) (Rep X db L)
+          (λ t. Rep X db L t × (ev (envOf X) db L (bin oor a b) ≡ ok 0)) (OrFail X db L (bin oor a b) c)
+    go true e h2 iha ihb =
+      let A : List Insn = orFail F a c in let B : List Insn = orFail F b c in
+      let nb = noFail-ok X db L F b e f in
+      spec-seq C o A B _ (λ t. Rep X db L t × (ev (envOf X) db L a ≡ ok 0)) _ _
+        (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z)
+           (λ t z. (z.0, mapA t nb z.1))
+           (iha o (in-l C o A B h2)))
+        (λ s e2 z.
+           spec-mono C (o + length A) B _ _ _ _ _ _ (λ s2 z2. z2)
+             (λ t zz. (zz.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 0 z.1 zz.1))
+             (λ t zz. (zz.0, mapB t z.1 zz.1))
+             (ihb (o + length A) (in-r C o A B h2)) s e2 z.0)
+      where
+        mapA : (t : St) → ((y : ℕ) × (ev (envOf X) db L b ≡ ok y)) → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L a ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L a ≡ err (t.regs 0)))
+          → ((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0))
+        mapA t nb (inl q) = inl (q.0, (binop oor q.1.0 nb.0, svm.sBPF.Correct.ev-bin X db L oor a b q.1.0 nb.0 q.1.1 nb.1, or-nz q.1.0 nb.0 (inl q.1.2)))
+        mapA t nb (inr q) = inr (svm.sBPF.Correct.ev-bin-erra X db L oor a b (t.regs 0) q)
+        mapB : (t : St) → ev (envOf X) db L a ≡ ok 0
+          → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L b ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L b ≡ err (t.regs 0)))
+          → ((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0))
+        mapB t ea (inl q) = inl (q.0, (binop oor 0 q.1.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 q.1.0 ea q.1.1, or-nz 0 q.1.0 (inr q.1.2)))
+        mapB t ea (inr q) = inr (svm.sBPF.Correct.ev-bin-errb X db L oor a b 0 (t.regs 0) ea q)
+    go false e h2 iha ihb = leafF-ok X C F (bin oor a b) c o wx co f wv c0 cl h2 db L
+orFail-ok X C F v c o wx co f wv c0 cl h db L = leafF-ok X C F v c o wx co f wv c0 cl h db L
+
+-- the general if-then-else, given the branches' blocks
+abbrev pub IH : Ctx → Cfg → Prog → Type 0
+IH X C p = (F' : List Fact) (o' : ℕ) → wfO F' p ≡ true → In C o' (cpO F' p) → FOk X F' → (db' : Db) (L' : Loc)
+  → Spec C o' (cpO F' p) (Rep X db' L') (PostO X p F' db' L') (FailS X p db' L')
+
+pub iteGn-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → (v : Val) (p q : Prog) (F : List Fact) (o : ℕ)
+  → (wfV v 0 && (ltb (suc (length (cpO (learn v ++ F) p))) 32768 && (ltb (length (cpO F q)) 32768 && (wfO (learn v ++ F) p && wfO F q)))) ≡ true
+  → In C o (condB F v ++ iteB (condK v) 1 (condS v) (cpO (learn v ++ F) p) (cpO F q)) → FOk X F → (db : Db) (L : Loc)
+  → IH X C p → IH X C q
+  → Spec C o (condB F v ++ iteB (condK v) 1 (condS v) (cpO (learn v ++ F) p) (cpO F q)) (Rep X db L) (PostO X (ite v p q) F db L) (FailS X (ite v p q) db L)
+unfolding post
+iteGn-ok X C wx co v p q F o wf h f db L ihp ihq =
+  let F1 = learn v ++ F in
+  let Pc = cpO F1 p in let Qc = cpO F q in
+  let wv = and-l wf in let r1 = and-r {a = wfV v 0} wf in
+  let l1 = lt-of (and-l r1) in let r2 = and-r {a = ltb (suc (length Pc)) 32768} r1 in
+  let l2 = lt-of (and-l r2) in let r3 = and-r {a = ltb (length Qc) 32768} r2 in
+  let wp = and-l r3 in let wq = and-r {a = wfO F1 p} r3 in
+  let A : List Insn = condB F v in
+  let J : List Insn = [ jmp (condK v) 1 (condS v) (suc (length Pc)) ] in
+  let rest : List Insn = Pc ++ (ja (length Qc) ∷ Qc) in
+  let hJ : In C (o + length A) (J ++ rest) = in-r C o A (J ++ rest) h in
+  let hR : In C (o + length A + 1) rest = in-r C (o + length A) J rest hJ in
+  let exI : (x : ℕ) (b : Bool) → ev (envOf X) db L v ≡ ok x → eqb x 0 ≡ b
+      → exec (envOf X) (ite v p q) (db, L) ≡ cond b (exec (envOf X) q (db, L)) (exec (envOf X) p (db, L)) =
+    λ x b ex eb. unfold exec in ev-ok-bind X db L v _ x ex ∙ rw eb refl in
+  ite-gen X C v A (condK v) (condS v) Pc Qc o l1 l2 h db L (PostO X (ite v p q) F db L) (FailS X (ite v p q) db L)
+    (λ t pc z. z) (λ t z. z.0.2.0)
+    (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. (z.0, unfold exec in ev-err-bind X db L v _ (t.regs 0) z.1))
+       (condB-ok X C F v o wx co f wv (in-l C o A _ h) db L))
+    (λ x ex e. spec-same X C _ Pc db L _ _ (λ sm.
+       spec-mono C _ Pc _ _ _ _ _ _ (λ s z. z)
+         (λ t zz. ((zz.0.0, exI x false ex e ∙ zz.0.1, zz.0.2), fok-cond X (isFail q) (post (learn v ++ F) p) F (λ c. zz.1) f))
+         (λ t zz. (zz.0, exI x false ex e ∙ zz.1))
+         (ihp F1 (o + length A + 1) wp (in-l C (o + length A + 1) Pc _ hR)
+            (fok-app X (learn v) F (learn-ok X db L v x sm ex e) f) db L)))
+    (λ x ex e.
+       spec-mono C _ Qc _ _ _ _ _ _ (λ s z. z)
+         (λ t zz. ((zz.0.0, exI x true ex e ∙ zz.0.1, zz.0.2),
+                   fok-cond X (isFail q) (post (learn v ++ F) p) F (λ c. absurd (fail-not-ok (envOf X) q (db, L) zz.0.0 c zz.0.1)) f))
+         (λ t zz. (zz.0, exI x true ex e ∙ zz.1))
+         (ihq F (o + length A + 1 + length Pc + 1) wq
+            (in-r C (o + length A + 1 + length Pc) [ ja (length Qc) ] Qc (in-r C (o + length A + 1) Pc _ hR)) f db L))
+
+-- req (vnot (vor …)) through the short circuit
+pub sc-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → (F : List Fact) (v : Val) (p : Prog) (c o : ℕ) → scIte (fail c) p v ≡ true
+  → (wfV (orArg v) 0 && (ltb 0 c && ltb c U64)) ≡ true → In C o (orFail F (orArg v) c) → FOk X F → (db : Db) (L : Loc)
+  → Spec C o (orFail F (orArg v) c) (Rep X db L) (PostO X (ite v p (fail c)) F db L) (FailS X (ite v p (fail c)) db L)
+unfolding scIte orArg post postA isFail learn
+sc-ok X C wx co F (bin ceq (bin oor a b) (lit zero)) skip c o e wf h f db L =
+  let V = bin oor a b in
+  let c0 : 0 < c = lt-of (and-l (and-r {a = wfV V 0} wf)) in
+  let cl : c < U64 = lt-of (and-r {a = ltb 0 c} (and-r {a = wfV V 0} wf)) in
+  spec-mono C o (orFail F V c) _ _ _ _ _ _ (λ s z. z)
+    (λ t z. (((db, L), unfold exec ev binop b2n in rw z.1 refl, z.0), f))
+    (λ t z. (z.0, mapF t z.1))
+    (orFail-ok X C F V c o wx co f (and-l wf) c0 cl h db L)
+  where
+    mapF : (t : St) → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0)))
+      → exec (envOf X) (ite (bin ceq (bin oor a b) (lit zero)) skip (fail c)) (db, L) ≡ err (t.regs 0)
+    mapF t (inl q) = unfold exec ev binop b2n in rw (q.1.1, q.1.2, q.0) refl
+    mapF t (inr q) = unfold exec ev in rw q refl
+sc-ok X C wx co F v skip c o e wf h f db L = absurd cc
+sc-ok X C wx co F v p c o e wf h f db L = absurd cc
+
+pub iteF-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (v : Val) (p : Prog) (c : ℕ) (F : List Fact) (o : ℕ) (k : Bool)
+  → scIte (fail c) p v ≡ k
+  → cond k (wfV (orArg v) 0 && (ltb 0 c && ltb c U64))
+      (wfV v 0 && (ltb (suc (length (cpO (learn v ++ F) p))) 32768 && (ltb (length (cpO F (fail c))) 32768 && (wfO (learn v ++ F) p && wfO F (fail c))))) ≡ true
+  → In C o (cond k (orFail F (orArg v) c) (condB F v ++ itePart (condK v) (condS v) (cpO (learn v ++ F) p) (fail c) (cpO F (fail c))))
+  → FOk X F → (db : Db) (L : Loc) → IH X C p → IH X C (fail c)
+  → Spec C o (cond k (orFail F (orArg v) c) (condB F v ++ itePart (condK v) (condS v) (cpO (learn v ++ F) p) (fail c) (cpO F (fail c))))
+      (Rep X db L) (PostO X (ite v p (fail c)) F db L) (FailS X (ite v p (fail c)) db L)
+unfolding itePart
+iteF-ok X C wx co ho v p c F o true e wf h f db L ihp ihq = sc-ok X C wx co F v p c o e wf h f db L
+iteF-ok X C wx co ho v p c F o false e wf h f db L ihp ihq = iteGn-ok X C wx co v p (fail c) F o wf h f db L ihp ihq
+
 -- ==== THE GENERATOR IS CORRECT: every block of `cpO F p`, run from a state representing (db, L)
 -- under true facts F, ends representing p's result (and the facts after p), or halts with p's
 -- error code: what `cp-ok` states for `cp p`.
 pub cpO-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (p : Prog) (F : List Fact) (o : ℕ) → wfO F p ≡ true
   → In C o (cpO F p) → FOk X F → (db : Db) (L : Loc) → Spec C o (cpO F p) (Rep X db L) (PostO X p F db L) (FailS X p db L)
-unfolding cpO wfO post postA itePart isFail
+unfolding cpO wfO post postA itePart isFail scIte failArg
 cpO-ok X C wx co ho (seq p q) F o wf h f db L =
   let w1 = and-l wf in let w2 = and-r {a = wfO F p} wf in
   seqO-ok X C p q F o db L (cpO-ok X C wx co ho p F o w1 (in-l C o (cpO F p) (cpO (post F p) q) h) f db L)
@@ -954,38 +1177,14 @@ cpO-ok X C wx co ho (ite v p skip) F o wf h f db L =
        (λ s e z.
           (z.0.0, (λ c. (((db, L), exI z.1.0 true z.1.1.0 (sym z.1.1.1 ∙ c) ∙ unfold exec in refl, z.0), f)),
            (λ c. (z.0, (z.1.0, z.1.1.0, sym z.1.1.1 ∙ c))))))
+cpO-ok X C wx co ho (ite v p (fail c)) F o wf h f db L =
+  iteF-ok X C wx co ho v p c F o (scIte (fail c) p v) refl wf h f db L
+    (λ F' o' w' h' f' db' L'. cpO-ok X C wx co ho p F' o' w' h' f' db' L')
+    (λ F' o' w' h' f' db' L'. cpO-ok X C wx co ho (fail c) F' o' w' h' f' db' L')
 cpO-ok X C wx co ho (ite v p q) F o wf h f db L =
-  let F1 = learn v ++ F in
-  let Pc = cpO F1 p in let Qc = cpO F q in
-  let wv = and-l wf in let r1 = and-r {a = wfV v 0} wf in
-  let l1 = lt-of (and-l r1) in let r2 = and-r {a = ltb (suc (length Pc)) 32768} r1 in
-  let l2 = lt-of (and-l r2) in let r3 = and-r {a = ltb (length Qc) 32768} r2 in
-  let wp = and-l r3 in let wq = and-r {a = wfO F1 p} r3 in
-  let A : List Insn = condB F v in
-  let J : List Insn = [ jmp (condK v) 1 (condS v) (suc (length Pc)) ] in
-  let rest : List Insn = Pc ++ (ja (length Qc) ∷ Qc) in
-  let hJ : In C (o + length A) (J ++ rest) = in-r C o A (J ++ rest) h in
-  let hR : In C (o + length A + 1) rest = in-r C (o + length A) J rest hJ in
-  let exI : (x : ℕ) (b : Bool) → ev (envOf X) db L v ≡ ok x → eqb x 0 ≡ b
-      → exec (envOf X) (ite v p q) (db, L) ≡ cond b (exec (envOf X) q (db, L)) (exec (envOf X) p (db, L)) =
-    λ x b ex eb. unfold exec in ev-ok-bind X db L v _ x ex ∙ rw eb refl in
-  ite-gen X C v A (condK v) (condS v) Pc Qc o l1 l2 h db L (PostO X (ite v p q) F db L) (FailS X (ite v p q) db L)
-    (λ t pc z. z) (λ t z. z.0.2.0)
-    (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. (z.0, unfold exec in ev-err-bind X db L v _ (t.regs 0) z.1))
-       (condB-ok X C F v o wx co f wv (in-l C o A _ h) db L))
-    (λ x ex e. spec-same X C _ Pc db L _ _ (λ sm.
-       spec-mono C _ Pc _ _ _ _ _ _ (λ s z. z)
-         (λ t zz. ((zz.0.0, exI x false ex e ∙ zz.0.1, zz.0.2), fok-cond X (isFail q) (post (learn v ++ F) p) F (λ c. zz.1) f))
-         (λ t zz. (zz.0, exI x false ex e ∙ zz.1))
-         (cpO-ok X C wx co ho p F1 (o + length A + 1) wp (in-l C (o + length A + 1) Pc _ hR)
-            (fok-app X (learn v) F (learn-ok X db L v x sm ex e) f) db L)))
-    (λ x ex e.
-       spec-mono C _ Qc _ _ _ _ _ _ (λ s z. z)
-         (λ t zz. ((zz.0.0, exI x true ex e ∙ zz.0.1, zz.0.2),
-                   fok-cond X (isFail q) (post (learn v ++ F) p) F (λ c. absurd (fail-not-ok (envOf X) q (db, L) zz.0.0 c zz.0.1)) f))
-         (λ t zz. (zz.0, exI x true ex e ∙ zz.1))
-         (cpO-ok X C wx co ho q F (o + length A + 1 + length Pc + 1) wq
-            (in-r C (o + length A + 1 + length Pc) [ ja (length Qc) ] Qc (in-r C (o + length A + 1) Pc _ hR)) f db L))
+  iteGn-ok X C wx co v p q F o wf h f db L
+    (λ F' o' w' h' f' db' L'. cpO-ok X C wx co ho p F' o' w' h' f' db' L')
+    (λ F' o' w' h' f' db' L'. cpO-ok X C wx co ho q F' o' w' h' f' db' L')
 cpO-ok X C wx co ho (wfld i w ov v) F o wf h f db L = wfldO-ok X C wx co ho i w ov v F o (fastW F i w ov) refl wf h f db L
 cpO-ok X C wx co ho (wkey i ofs r) F o wf h f db L = wkeyO-ok X C wx co ho i ofs r F o (fastK F i ofs) refl wf h f db L
 cpO-ok X C wx co ho p F o wf h f db L = fallback-ok X C wx co ho p F o wf h f db L
