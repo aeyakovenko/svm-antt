@@ -63,6 +63,8 @@ mutual
     put : Fld → Val → S
     mulDiv : ℕ → ℕ → ℕ → ℕ → ℕ → S
     when : Val → B → B → S
+    -- any Prog fragment (a CPI, the clock, an event, a loop, a program's own macro), read as its exN extraction
+    prog : Prog → S
 
   pub data B : Type 0 where
     bnil : B
@@ -73,6 +75,32 @@ unfoldable pub blk : List S → B
 blk [] = bnil
 blk (s ∷ ss) = bcons s (blk ss)
 
+-- named statements over `prog`
+abbrev pub putKey : Fld → svm.sBPF.Prog.KRef → S
+putKey f r = prog (svm.sBPF.Prog.wkey f.a f.o r)
+
+abbrev pub clock : ℕ → ℕ → S
+clock a b = prog (svm.sBPF.Prog.clock a b)
+
+abbrev pub log : Val → Val → Val → Val → Val → S
+log a b c d f = prog (svm.sBPF.Prog.log5 a b c d f)
+
+abbrev pub cpi : ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → List svm.sBPF.Prog.Seed → S
+cpi pid ms ds sd = prog (svm.sBPF.Prog.invoke pid ms ds sd)
+
+-- zero n words of account i (counter local t)
+abbrev pub zeroW : ℕ → ℕ → ℕ → S
+zeroW i n t = prog (svm.sBPF.Prog.loop n t (svm.sBPF.Prog.wfld i 8 (svm.sBPF.Prog.bin svm.sBPF.Prog.omul (svm.sBPF.Prog.loc t) (svm.sBPF.Prog.lit 8)) (svm.sBPF.Prog.lit 0)))
+
+-- accounts 0 .. n-1 pairwise distinct keys: account k against 0 .. k-1, for k = 1 .. n-1 (code c)
+unfoldable pub dups : ℕ → ℕ → ℕ → Prog
+dups k Prim.Native.Nat.zero c = svm.sBPF.Prog.skip
+dups k (Prim.Native.Nat.suc r) c = svm.sBPF.Prog.seq
+  (svm.sBPF.Examples.req (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq (svm.sBPF.Examples.orK k 0 (k - 1)) (svm.sBPF.Prog.lit 0)) c) (dups (Prim.Native.Nat.suc k) r c)
+
+abbrev pub nodup : ℕ → ℕ → S
+nodup n c = prog (dups 1 (n - 1) c)
+
 -- ---- THE ELABORATION into Prog
 unfoldable mutual
   pub elabS : S → Prog
@@ -82,6 +110,7 @@ unfoldable mutual
   elabS (put f v) = svm.sBPF.Prog.wfld f.a f.w (svm.sBPF.Prog.lit f.o) v
   elabS (mulDiv x a b d k) = svm.sBPF.MulDiv.mulDivP (svm.sBPF.Prog.loc a) (svm.sBPF.Prog.loc b) (svm.sBPF.Prog.loc d) x k
   elabS (when v p q) = svm.sBPF.Prog.ite v (elab p) (elab q)
+  elabS (prog p) = p
 
   pub elab : B → Prog
   elab bnil = svm.sBPF.Prog.skip
@@ -221,6 +250,7 @@ unfoldable mutual
   bS bn (get x f) = setB bn x (bndV bn (fv f))
   bS bn (mulDiv x a b d k) = setB bn x true
   bS bn (when v p q) = λ j. bB bn p j && bB bn q j
+  bS bn (prog p) = λ j. bn j && not (svm.sBPF.CorrectP.assigns p j)
   bS bn st = bn
 
   pub bB : (ℕ → Bool) → B → ℕ → Bool
@@ -287,6 +317,14 @@ defD F bn e x v s BL h = let S = svm.sBPF.ProgSpecN.exN-ok F K0 e (svm.sBPF.Prog
       (λ q. rw (svm.sBPF.CorrectP.exec-keeps e (svm.sBPF.Prog.set x v) i (unfold svm.sBPF.CorrectP.assigns in (eqb-eq-false_iff x i).1 (λ z. absurd (grind_qf (q, z)))) s _ r)
         (BL i il (rw q at bi))))
 
+pub progD : (F : Fs) (bn : ℕ → Bool) (e : Env) (p : Prog) (s : PS) → BndL bn s.1 → Holds F e s.0
+  → SpecD e p s (λ j. bn j && not (svm.sBPF.CorrectP.assigns p j)) (exN F K0 e p s)
+progD F bn e p s BL h = let S = svm.sBPF.ProgSpecN.exN-ok F K0 e p s (svm.sBPF.ProgSpecN.k0-ok e) (svm.sBPF.ProgSpecN.mk0 p) h in
+  (S, λ pa i il bi.
+    let na : svm.sBPF.CorrectP.assigns p i ≡ false = sym (svm.sBPF.ProgSpecN.not-not (svm.sBPF.CorrectP.assigns p i)) ∙ ap not (svm.sBPF.CorrectS.and-r2 {a = bn i} bi) in
+    rw (svm.sBPF.CorrectP.exec-keeps e p i na s _
+      (svm.sBPF.ProgSpecN.spec-run e p s (exN F K0 e p s) S.0 pa)) (BL i il (svm.sBPF.Correct.and-l bi)))
+
 -- ---- the kernel as one step (mulDivP-ok): x := a*b/d, or the declared code
 pub mdD : (F : Fs) (bn : ℕ → Bool) (e : Env) (x a b d k : ℕ) (s : PS) → wS bn (mulDiv x a b d k) ≡ true → BndL bn s.1 → Holds F e s.0
   → SpecD e (elabS (mulDiv x a b d k)) s (setB bn x true) (semS F e (mulDiv x a b d k) s)
@@ -320,6 +358,7 @@ mutual
   dS-ok F bn e (def x v) s w BL h = defD F bn e x v s BL h
   dS-ok F bn e (get x f) s w BL h = defD F bn e x (fv f) s BL h
   dS-ok F bn e (mulDiv x a b d k) s w BL h = mdD F bn e x a b d k s w BL h
+  dS-ok F bn e (prog p) s w BL h = progD F bn e p s BL h
   dS-ok F bn e (when v p q) s w BL h =
     let x = evN F e s.0 s.1 v in let bv = bval e s.0 s.1 v in
     let wp : wB bn p ≡ true = svm.sBPF.Correct.and-l w in let wq : wB bn q ≡ true = svm.sBPF.Correct.and-r {a = wB bn p} w in
