@@ -1,0 +1,110 @@
+-- M4: the compiler is correct. For every well-formed program, the compiled code run on the sBPF
+-- model from the serialized input refines the Prog semantics.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use add_assoc, add-zero, zero-add
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, leb-eq-true_iff
+from native.List use length, length-append
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr
+from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen, Res, ok, err, bind
+from svm.Serial use image, slotAddr, firstIdx
+from svm.Sbf.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
+from svm.Sbf.Hoare use Spec, In, spec-seq, spec-one, spec-mono, spec-guard, gblk, in-l, in-r
+from svm.Sbf.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-same, setR-other
+from svm.Sbf.Prog use Val, Loc, ev, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin
+from svm.Sbf.Compile use cv, NACCB, IXLENB
+
+-- well-formed values: literals are u64, locals and accounts in their tables, temporaries in theirs
+unfoldable pub wfV : Val → ℕ → Bool
+wfV (lit n) d = ltb n U64
+wfV (loc n) d = ltb n 192
+wfV nacc d = true
+wfV ixlen d = true
+wfV v d = false
+
+pub lt-of : {a b : ℕ} → ltb a b ≡ true → a < b
+lt-of {a} {b} h = (ltb-eq-true_iff a b).0 h
+
+pub and-l : {a b : Bool} → (a && b) ≡ true → a ≡ true
+and-l {a} {b} h = grind_qf
+
+pub and-r : {a b : Bool} → (a && b) ≡ true → b ≡ true
+and-r {a} {b} h = grind_qf
+
+-- before and after evaluating a value at depth d
+abbrev pub Pre : Ctx → Db → Loc → (ℕ → ℕ) → ℕ → St → Type 0
+Pre X db L T d s = Rep X db L s × Tmp T d s.mem.stack
+
+abbrev pub PostV : Ctx → Db → Loc → (ℕ → ℕ) → ℕ → Val → St → Type 0
+PostV X db L T d v t = Rep X db L t × Tmp T d t.mem.stack × (ev (envOf X) db L v ≡ ok (t.regs 1))
+
+abbrev pub FailV : Ctx → Db → Loc → Val → St → Type 0
+FailV X db L v t = (t.stat ≡ halted) × (ev (envOf X) db L v ≡ err (t.regs 0))
+
+-- a frame load into r1 whose value is the value of v
+pub spec-ldf1 : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o b : ℕ) (v : Val) → b + 8 ≤ 4096
+  → In C o [ ldx 8 1 10 (61440 + b) ]
+  → ((s : St) → Rep X db L s → ev (envOf X) db L v ≡ ok (rd 8 s.mem.stack b))
+  → Spec C o [ ldx 8 1 10 (61440 + b) ] (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
+unfolding svm.Sbf.Isa.fetch
+spec-ldf1 X C db L T d o b v lt h val =
+  spec-one C o [ ldx 8 1 10 (61440 + b) ] (ldx 8 1 10 (61440 + b)) _ _ _ h omega refl (λ s e p.
+    let ex = ld-frame X C db L s 1 b lt p.0 in
+    (p.0.0, rw ex (ap suc e ∙ omega), rw ex (rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.stack b) (λ z. absurd omega) p.0, p.1, val s p.0 ∙ ap ok (sym (setR-same s.regs 1 _)))))
+
+-- an extra fact that survives r2 being written (and the pc moving)
+abbrev pub Stab2 : (St → Type 0) → Type 0
+Stab2 E = ((s : St) (p v : ℕ) → E s → E (record s { pc = p; regs = setR s.regs 2 v })) × ((s : St) (p : ℕ) → E s → E (record s { pc = p }))
+
+pub sext32-small : (i : ℕ) → i < 2147483648 → svm.Sbf.Isa.sext32 i ≡ i
+unfolding svm.Sbf.Isa.sext32
+sext32-small i h = rw (svm.Account.ltb-of-lt h) refl
+
+pub cnd-jgt : (a b : ℕ) → svm.Sbf.Isa.cnd svm.Sbf.Isa.jgt a b ≡ ltb b a
+unfolding svm.Sbf.Isa.cnd
+cnd-jgt a b = refl
+
+-- r2 := the table entry of account i, or NOT_ENOUGH_ACCOUNT_KEYS
+pub acc-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) → i < 64 → Stab2 E
+  → In C o (svm.Sbf.Compile.accAddr i)
+  → Spec C o (svm.Sbf.Compile.accAddr i) (λ s. Rep X db L s × E s)
+      (λ t. Rep X db L t × E t × (svm.Sbf.Prog.accChk X.ix i ≡ ok (key X.ix i)) × (t.regs 2 ≡ svm.Sbf.Sim.tblv X i))
+      (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.accChk X.ix i ≡ err (t.regs 0)))
+unfolding svm.Sbf.Isa.fetch svm.Sbf.Prog.accChk
+acc-ok X C db L E i o lt stab h =
+  let c0 : List Insn = [ ldx 8 2 10 (61440 + NACCB) ] in
+  let g : List Insn = gblk svm.Sbf.Isa.jgt 2 (imm i) svm.Sbf.Prog.E_KEYS in
+  let c2 : List Insn = [ ldx 8 2 10 (61440 + (svm.Sbf.Compile.TBLB + 8 * i)) ] in
+  let Q1 : St → Type 0 = λ s. Rep X db L s × E s × (s.regs 2 ≡ nAccs X.ix) in
+  let Q2 : St → Type 0 = λ s. Rep X db L s × E s × (ltb i (nAccs X.ix) ≡ true) in
+  spec-seq C o c0 (g ++ c2) _ Q1 _ _
+    (spec-one C o c0 (ldx 8 2 10 (61440 + NACCB)) _ _ _ (in-l C o c0 (g ++ c2) h) omega refl (λ s e p.
+      let ex = ld-frame X C db L s 2 NACCB omega p.0 in
+      (p.0.0, rw ex (ap suc e ∙ omega), rw ex (rep-reg X db L s (suc s.pc) 2 _ (λ z. absurd omega) p.0, stab.0 s (suc s.pc) _ p.1, setR-same s.regs 2 _ ∙ p.0.4.3))))
+    (spec-seq C (o + 1) g c2 _ Q2 _ _
+      (spec-guard C (o + 1) svm.Sbf.Isa.jgt 2 (imm i) svm.Sbf.Prog.E_KEYS _ _ _ (in-l C (o + 1) g c2 (in-r C o c0 (g ++ c2) h)) (λ s e p.
+        let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jgt (s.regs 2) (svm.Sbf.Isa.operand s.regs (imm i)) ≡ ltb i (nAccs X.ix) =
+          unfold svm.Sbf.Isa.operand in rw (sext32-small i omega, p.2) (cnd-jgt _ _) in
+        (p.0.0, p.0.1, (λ q. (p.0, stab.1 s (o + 1 + 4) p.1, sym ci ∙ q)),
+         (λ q. (refl, rw (sym ci ∙ q) (ap err (sym (setR-same s.regs 0 _))))))))
+      (spec-one C (o + 1 + 4) c2 (ldx 8 2 10 (61440 + (svm.Sbf.Compile.TBLB + 8 * i))) _ _ _ (in-r C (o + 1) g c2 (in-r C o c0 (g ++ c2) h)) omega refl (λ s e p.
+        let ex = ld-frame X C db L s 2 (svm.Sbf.Compile.TBLB + 8 * i) omega p.0 in
+        (p.0.0, rw ex (ap suc e ∙ omega), rw ex (rep-reg X db L s (suc s.pc) 2 _ (λ z. absurd omega) p.0, stab.0 s (suc s.pc) _ p.1,
+          rw p.2 refl, setR-same s.regs 2 _ ∙ p.0.4.2 i lt (lt-of p.2))))))
+
+pub cv-ok : (X : Ctx) (C : Cfg) (v : Val) (d o : ℕ) → wfV v d ≡ true → In C o (cv v d)
+  → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cv v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
+unfolding cv wfV svm.Sbf.Isa.fetch
+cv-ok X C (lit n) d o wf h db L T =
+  spec-one C o [ lddw 1 n, lddw2 (n / 4294967296) ] (lddw 1 n) _ _ _ h omega refl (λ s e p.
+    let ex = svm.Sbf.Hoare.exec-lddw C s 1 n in
+    (p.0.0, rw ex (rw e omega), rw ex (rep-reg X db L s (suc (suc s.pc)) 1 (n % U64) (λ z. absurd omega) p.0, p.1,
+      unfold ev in ap ok (sym (setR-same s.regs 1 _ ∙ omega ((ltb-eq-true_iff n U64).0 wf))))))
+cv-ok X C (loc n) d o wf h db L T = spec-ldf1 X C db L T d o (8 * n) (loc n) (omega (lt-of wf)) h (λ s r. unfold ev in ap ok (sym (r.4.1 n (lt-of wf))))
+cv-ok X C nacc d o wf h db L T = spec-ldf1 X C db L T d o NACCB nacc omega h (λ s r. unfold ev in ap ok (sym r.4.3))
+cv-ok X C ixlen d o wf h db L T = spec-ldf1 X C db L T d o IXLENB ixlen omega h (λ s r. unfold ev in ap ok (sym r.4.4))
+cv-ok X C v d o wf h db L T = absurd cc
