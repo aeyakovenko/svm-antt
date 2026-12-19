@@ -473,3 +473,158 @@ chg-ok X C db L E i o wx co sb hi h =
               z.0.1.1.0.0.1, z.0.1.1.0.1, z.0.1.1.1, z.1) refl))
        (λ t z. wfail 3 omega t _ (λ q. q.0.0.0) z)
        (cw-ok X C db L E3 i 3 _ wx co (stab-and E _ sb) hi omega (in-eq C _ _ W3 h8 omega))))))))))
+
+-- ---- data writes
+abbrev pub WD : Ctx → Db → Loc → ℕ → ℕ → ℕ → ℕ → Res PS
+WD X db L i w off x = svm.Sbf.Prog.withDb L (svm.Sbf.Prog.wdata (envOf X) db i w off x)
+
+pub wd-acc-err : (X : Ctx) (db : Db) (L : Loc) (i w off x c : ℕ) → svm.Sbf.Prog.accChk X.ix i ≡ err c → WD X db L i w off x ≡ err c
+unfolding svm.Sbf.Prog.wdata svm.Sbf.Prog.withDb
+wd-acc-err X db L i w off x c h = rw h refl
+
+pub wd-imm : (X : Ctx) (db : Db) (L : Loc) (i w off x : ℕ) → i < nAccs X.ix → canCh X db i ≡ false → WD X db L i w off x ≡ err svm.Sbf.Prog.E_IMMUTABLE
+unfolding svm.Sbf.Prog.wdata svm.Sbf.Prog.withDb
+wd-imm X db L i w off x hi c = rw (svm.Sbf.Correct.accChk-ok X.ix i hi, c) refl
+
+pub wd-cond : (X : Ctx) (db : Db) (L : Loc) (i w off x : ℕ) → i < nAccs X.ix → canCh X db i ≡ true
+  → WD X db L i w off x ≡ cond (leb (off + w) (length (db (key X.ix i)).bytes)) (ok (svm.Account.put w db (key X.ix i) off x, L)) (err svm.Sbf.Prog.E_SMALL)
+unfolding svm.Sbf.Prog.wdata svm.Sbf.Prog.withDb svm.Sbf.Prog.fits
+wd-cond X db L i w off x hi c = rw (svm.Sbf.Correct.accChk-ok X.ix i hi, c) (go (leb (off + w) (length (db (key X.ix i)).bytes)))
+  where
+    go : (t : Bool) → svm.Sbf.Prog.withDb L (cond t (ok (svm.Account.put w db (key X.ix i) off x)) (err svm.Sbf.Prog.E_SMALL))
+      ≡ cond t (ok (svm.Account.put w db (key X.ix i) off x, L)) (err svm.Sbf.Prog.E_SMALL)
+    go true = refl
+    go false = refl
+
+pub same-put : (X : Ctx) (db : Db) (w k off x : ℕ) → svm.Sbf.Sim.Same X.db0 db → svm.Sbf.Sim.Same X.db0 (svm.Account.put w db k off x)
+same-put X db w k off x sm j =
+  (svm.Account.put-length w db k off x j ∙ (sm j).0, svm.Account.put-owner w db k off x j ∙ (sm j).1,
+   put-exec w db k off x j ∙ (sm j).2, rw (svm.Account.put-lamports w db k off x j) (sm j).3)
+  where
+    put-exec : (w : ℕ) (db : Db) (k o v j : ℕ) → (svm.Account.put w db k o v j).executable ≡ (db j).executable
+    put-exec w db k o v j = unfold svm.Account.put svm.Account.setData svm.Account.upd in grind_qf
+
+-- the account's changeability as the loader's table sees it
+pub changeable-of : (X : Ctx) (db : Db) (i : ℕ) → svm.Sbf.Sim.Same X.db0 db → i < nAccs X.ix → canCh X db i ≡ true
+  → svm.Sbf.Load.changeable X.ix (svm.Sbf.Correct.fi X i) (X.db0 (key X.ix (svm.Sbf.Correct.fi X i))) X.ix.prog ≡ true
+unfolding svm.Sbf.Load.changeable
+changeable-of X db i sm hi c =
+  let f = svm.Sbf.Layout.first-of X.ix i hi in
+  rw (f.1, svm.Sbf.Correct.isWritable-first X.ix i hi, ← (sm (key X.ix i)).1, ← (sm (key X.ix i)).2) (rw (canCh-eq X db i) at c)
+
+pub setR-15 : (rs : ℕ → ℕ) (r v : ℕ) → (r ≡ 0) ⊎ (r ≡ 3) ⊎ (r ≡ 4) → (setR rs r v 1 ≡ rs 1) × (setR rs r v 5 ≡ rs 5)
+setR-15 rs r v c = (setR-other rs r v 1 (λ e. go e c), setR-other rs r v 5 (λ e. go5 e c))
+  where
+    go : 1 ≡ r → (r ≡ 0) ⊎ (r ≡ 3) ⊎ (r ≡ 4) → ⊥
+    go e (inl a) = absurd omega
+    go e (inr (inl a)) = absurd omega
+    go e (inr (inr a)) = absurd omega
+    go5 : 5 ≡ r → (r ≡ 0) ⊎ (r ≡ 3) ⊎ (r ≡ 4) → ⊥
+    go5 e (inl a) = absurd omega
+    go5 e (inr (inl a)) = absurd omega
+    go5 e (inr (inr a)) = absurd omega
+
+abbrev pub wfT : ℕ → ℕ → List Insn
+wfT i w = svm.Sbf.Compile.accAddr i ++ (svm.Sbf.Compile.chg ++ (ldx 8 3 2 80 ∷ (gblk svm.Sbf.Isa.jge 3 (imm w) svm.Sbf.Prog.E_SMALL
+  ++ (alu64 asub 3 (imm w) ∷ (gblk svm.Sbf.Isa.jle 1 (reg 3) svm.Sbf.Prog.E_SMALL ++ [ alu64 aadd 1 (reg 2), stx w 1 5 88 ])))))
+
+pub wfld-tail : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (i w off x q : ℕ) → WfX X → CfgOk X C → i < 64 → isW w ≡ true
+  → In C q (wfT i w)
+  → Spec C q (wfT i w) (λ s. Rep X db L s × (s.regs 1 ≡ off) × (s.regs 5 ≡ x))
+      (λ t. (r : PS) × (WD X db L i w off x ≡ ok r) × Rep X r.0 r.1 t) (λ t. (t.stat ≡ halted) × (WD X db L i w off x ≡ err (t.regs 0)))
+unfolding setR
+wfld-tail X C db L i w off x q wx co il ww h =
+  let ix = X.ix in
+  let S = svm.Sbf.Prog.E_SMALL in
+  let A : List Insn = svm.Sbf.Compile.accAddr i in
+  let G : List Insn = svm.Sbf.Compile.chg in
+  let c0 : List Insn = [ ldx 8 3 2 80 ] in
+  let g1 : List Insn = gblk svm.Sbf.Isa.jge 3 (imm w) S in
+  let c2 : List Insn = [ alu64 asub 3 (imm w) ] in
+  let g2 : List Insn = gblk svm.Sbf.Isa.jle 1 (reg 3) S in
+  let c5 : List Insn = [ alu64 aadd 1 (reg 2) ] in
+  let c6 : List Insn = [ stx w 1 5 88 ] in
+  let r5 : List Insn = c5 ++ c6 in let r3 : List Insn = g2 ++ r5 in let r2 : List Insn = c2 ++ r3 in
+  let r1 : List Insn = g1 ++ r2 in let r0 : List Insn = c0 ++ r1 in let rG : List Insn = G ++ r0 in
+  let qG = q + length A in let q0 = qG + length G in
+  let wl = svm.Sbf.Correct.isW-le w ww in
+  let len : ℕ = length (db (key ix i)).bytes in
+  let E : St → Type 0 = λ t. (t.regs 1 ≡ off) × (t.regs 5 ≡ x) in
+  let E' : St → Type 0 = λ t. E t × (i < nAccs ix) in
+  let B : St → Type 0 = λ t. Rep X db L t × E' t × (t.regs 2 ≡ svm.Sbf.Sim.tblv X i) × (canCh X db i ≡ true) in
+  let Q1 : St → Type 0 = λ t. B t × (t.regs 3 ≡ len) in
+  let Q2 : St → Type 0 = λ t. B t × (t.regs 3 ≡ len) × (w ≤ len) in
+  let Q3 : St → Type 0 = λ t. B t × (t.regs 3 ≡ len - w) × (w ≤ len) in
+  let Q4 : St → Type 0 = λ t. B t × (off + w ≤ len) in
+  let Q5 : St → Type 0 = λ t. Rep X db L t × (t.regs 5 ≡ x) × (i < nAccs ix) × (canCh X db i ≡ true) × (off + w ≤ len) × (t.regs 1 ≡ MMI + (slotAddr ix X.db0 (svm.Sbf.Correct.fi X i) + off)) in
+  let hG = in-r C q A rG h in let h0 = in-r C qG G r0 hG in
+  let h1 = in-r C q0 c0 r1 h0 in let h2 = in-r C (q0 + 1) g1 r2 h1 in let h3 = in-r C (q0 + 1 + 4) c2 r3 h2 in
+  let h4 = in-r C (q0 + 1 + 4 + 1) g2 r5 h3 in let h5 = in-r C (q0 + 1 + 4 + 1 + 4) c5 c6 h4 in
+  let smallF : (s : St) → B s → leb (off + w) len ≡ false → WD X db L i w off x ≡ err S =
+    λ s z e. wd-cond X db L i w off x z.1.1 z.3 ∙ svm.Sbf.Correct.cond-f _ _ _ e in
+  spec-seq C q A rG _ (λ t. Rep X db L t × E t × (svm.Sbf.Prog.accChk ix i ≡ ok (key ix i)) × (t.regs 2 ≡ svm.Sbf.Sim.tblv X i)) _ _
+    (spec-mono C q A _ _ _ _ _ _ (λ s z. (z.0, (z.1, z.2))) (λ t z. z) (λ t z. (z.0, wd-acc-err X db L i w off x (t.regs 0) z.1))
+      (svm.Sbf.Correct.acc-ok X C db L E i q il ((λ s p2 v2 e. e), (λ s p2 e. e), (λ s p2 v2 e. e)) (in-l C q A rG h)))
+  (spec-seq C qG G r0 _ B _ _
+    (spec-mono C qG G (λ s. (Rep X db L s × E' s × (s.regs 2 ≡ svm.Sbf.Sim.tblv X i)) × (i < nAccs ix)) _ _ _ _ _
+       (λ s z. let hi = (svm.Sbf.Correct.accChk-inv ix i (key ix i) z.2).0 in ((z.0, (z.1, hi), z.3), hi))
+       (λ t z. z.0)
+       (λ t z. (z.0.0, wd-imm X db L i w off x z.1 z.0.2 ∙ ap err (sym z.0.1)))
+       (spec-hyp C qG G _ _ _ (i < nAccs ix) (λ hi.
+          chg-ok X C db L E' i qG wx co ((λ s p r v c e. let z = setR-15 s.regs r v c in ((z.0 ∙ e.0.0, z.1 ∙ e.0.1), e.1)), (λ s p e. e), (λ s p v e. e)) hi (in-l C qG G r0 hG))))
+  (spec-seq C q0 c0 r1 _ Q1 _ _
+    (svm.Sbf.Correct.spec-hdrld X C db L q0 8 3 80 i _ Q1 _ wx co omega (in-l C q0 c0 r1 h0) (λ s z.
+       let hi = z.1.1 in let f = svm.Sbf.Layout.first-of ix i hi in
+       (z.0, hi, z.2, ((rep-reg X db L s (suc s.pc) 3 (rd 8 (image ix db) (slotAddr ix db (svm.Sbf.Correct.fi X i) + 80)) (λ c. absurd omega) z.0, z.1, z.2, z.3),
+         setR-same s.regs 3 _ ∙ svm.Serial.rd-datalen ix db (svm.Sbf.Correct.fi X i) f.0 f.2 (rw f.1 (omega (svm.Sbf.Correct.dlen-lt X db i wx z.0.5 hi)))
+           ∙ ap (λ k. length (db k).bytes) f.1))))
+  (spec-seq C (q0 + 1) g1 r2 _ Q2 _ _
+    (spec-guard C (q0 + 1) svm.Sbf.Isa.jge 3 (imm w) S _ _ _ (in-l C (q0 + 1) g1 r2 h1) (λ s e z.
+       let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jge (s.regs 3) (svm.Sbf.Isa.operand s.regs (imm w)) ≡ leb w len =
+         unfold svm.Sbf.Isa.operand in rw (svm.Sbf.Correct.sext32-small w omega, z.1) (svm.Sbf.Correct.cnd-jge _ _) in
+       (z.0.0.0, z.0.0.1, (λ c. (z.0, z.1, svm.Sbf.Correct.leb-t (sym ci ∙ c))),
+        (λ c. (refl, smallF s z.0 (let zz = svm.Sbf.Correct.leb-f (sym ci ∙ c) in (native.Bool.leb-eq-false_iff (off + w) len).1 omega)
+                 ∙ ap err (sym (setR-same s.regs 0 _)))))))
+  (spec-seq C (q0 + 1 + 4) c2 r3 _ Q3 _ _
+    (spec-alu C (q0 + 1 + 4) asub 3 (imm w) _ Q3 _ (in-l C (q0 + 1 + 4) c2 r3 h2) (λ s z.
+       (z.0.0.0, len - w, unfold svm.Sbf.Isa.operand in rw (svm.Sbf.Correct.sext32-small w omega, z.1) (svm.Sbf.Correct.alu-sub-le _ _ z.2 (omega (svm.Sbf.Correct.dlen-lt X db i wx z.0.0.5 z.0.1.1))),
+        ((rep-reg X db L s (suc s.pc) 3 (len - w) (λ c. absurd omega) z.0.0, z.0.1, z.0.2, z.0.3), setR-same s.regs 3 _, z.2))))
+  (spec-seq C (q0 + 1 + 4 + 1) g2 r5 _ Q4 _ _
+    (spec-guard C (q0 + 1 + 4 + 1) svm.Sbf.Isa.jle 1 (reg 3) S _ _ _ (in-l C (q0 + 1 + 4 + 1) g2 r5 h3) (λ s e z.
+       let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jle (s.regs 1) (svm.Sbf.Isa.operand s.regs (reg 3)) ≡ leb off (len - w) =
+         unfold svm.Sbf.Isa.operand in rw (z.0.1.0.0, z.1) (svm.Sbf.Correct.cnd-jle _ _) in
+       (z.0.0.0, z.0.0.1, (λ c. (z.0, let zz = svm.Sbf.Correct.leb-t (sym ci ∙ c) in omega)),
+        (λ c. (refl, smallF s z.0 (let zz = svm.Sbf.Correct.leb-f (sym ci ∙ c) in (native.Bool.leb-eq-false_iff (off + w) len).1 omega)
+                 ∙ ap err (sym (setR-same s.regs 0 _)))))))
+  (spec-seq C (q0 + 1 + 4 + 1 + 4) c5 c6 _ Q5 _ _
+    (spec-alu C (q0 + 1 + 4 + 1 + 4) aadd 1 (reg 2) _ Q5 _ (in-l C (q0 + 1 + 4 + 1 + 4) c5 c6 h4) (λ s z.
+       let hi = z.0.1.1 in let f = svm.Sbf.Layout.first-of ix i hi in
+       let si = svm.Sbf.Layout.slot-in ix X.db0 (svm.Sbf.Correct.fi X i) f.0 f.2 in
+       let li = svm.Sbf.Layout.length-image ix X.db0 in
+       let dl = svm.Sbf.Correct.dlen-lt X db i wx z.0.0.5 hi in
+       let sa = slotAddr ix X.db0 (svm.Sbf.Correct.fi X i) in
+       let ln : len ≡ length (X.db0 (key ix (svm.Sbf.Correct.fi X i))).bytes = (z.0.0.5 (key ix i)).0 ∙ ap (λ k. length (X.db0 k).bytes) (sym f.1) in
+       (z.0.0.0, MMI + (sa + off),
+        unfold svm.Sbf.Isa.operand in rw (z.0.1.0.0, z.0.2) (svm.Sbf.Correct.alu-add-lt off (MMI + sa) (omega (li, wx.1, z.1, si, ln))
+          ∙ ap some (let zz : off + (MMI + sa) ≡ MMI + (sa + off) = omega in zz)),
+        (rep-reg X db L s (suc s.pc) 1 (MMI + (sa + off)) (λ c. absurd omega) z.0.0, z.0.1.0.1, hi, z.0.3, z.1, setR-same s.regs 1 _))))
+    (spec-stin C (q0 + 1 + 4 + 1 + 4 + 1) w 1 5 88 _ _ _ h5 (λ s z.
+       let hi = z.2 in let f = svm.Sbf.Layout.first-of ix i hi in
+       let j = svm.Sbf.Correct.fi X i in
+       let si = svm.Sbf.Layout.slot-in ix X.db0 j f.0 f.2 in
+       let li = svm.Sbf.Layout.length-image ix X.db0 in
+       let sa = slotAddr ix X.db0 j in
+       let k = key ix i in
+       let ln : len ≡ length (X.db0 (key ix j)).bytes = (z.0.5 k).0 ∙ ap (λ kk. length (X.db0 kk).bytes) (sym f.1) in
+       let db' = svm.Account.put w db k off x in
+       let im : wr w (image ix db) (sa + off + 88) x ≡ image ix db' =
+         ap (λ a. wr w (image ix db) a x) (let e : sa + off + 88 ≡ svm.Serial.dataAddr ix db j + off = unfold svm.Serial.dataAddr in rw (svm.Sbf.Correct.sa-eq X db j z.0.5) omega in e)
+           ∙ svm.Serial.wr-data ix db j w off x f.0 f.2 (rw f.1 z.4)
+           ∙ ap (λ kk. image ix (svm.Account.put w db kk off x)) f.1 in
+       (z.0.0, sa + off, z.5, omega, omega (si, li, wx.1, z.4, ln),
+        rw (z.0.3, svm.Sbf.Correct.len-image-eq X db z.0.5) (omega (si, li, z.4, ln)),
+        co _ w true ∙ rw (let e : sa + off + 88 ≡ sa + 88 + off = omega in e)
+          (svm.Sbf.Layout.inOk-data ix X.db0 ix.prog j off w true f.0 f.2 (omega (z.4, ln)) (λ c. changeable-of X db i z.0.5 hi z.3)),
+        ((db', L), wd-cond X db L i w off x hi z.3 ∙ svm.Sbf.Correct.cond-t _ _ _ ((native.Bool.leb-eq-true_iff (off + w) len).1 z.4),
+         (z.0.0, z.0.1, z.0.2, rw (z.0.3, z.1) im, z.0.4, same-put X db w k off x z.0.5, z.0.6))))))))
+)))
