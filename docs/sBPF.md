@@ -265,3 +265,36 @@ along untouched, and the final input is `image db' ++ ptrTail`. It is proved gen
 
 The region table is stricter than Agave here: Agave maps the pointer array into the input region, and the
 model does not grant it. Compiled code never reads it.
+
+## CPI design (in progress)
+
+Prog statement (planned):
+
+```
+invoke (pid : ℕ) (metas : List (ℕ × ℕ × ℕ)) (data : List (ℕ × Val)) (seeds : List Seed)
+```
+
+* `pid` is the callee program's account index.
+* `metas` are (account index, writable, signer), in order. Each is also passed as an AccountInfo,
+  as lean-svm does.
+* `data` is the instruction data as (width, value) fields; Deposit/Withdraw use `[(1, op), (8, amount)]`.
+* `seeds` is the PDA signer's seeds (none, or one signer), each a literal u64, an account key, an
+  8-byte data field or a 1-byte data field. The pool's seeds are `["ins_pool", mkt key, cooldown,
+  (delay), bump]`.
+
+Semantics: `exec e (invoke …) (db, L) = bind (svm.Cpi.invoke e.callee e.ix.prog cix db) (λ db'. ok (db', L))`.
+Here `cix` is the instruction those fields describe (`e.callee` is a new `Env` field), so the bridge to
+percolator-antt's `deposit` / `withdraw` (`invoke core ix.prog (depositCpi k ix) db1`) is the same
+`ex-reqc` chain.
+
+Compilation follows lean-svm's `cpiDepositInsurance` / `cpiWithdrawInsurance`: SolInstruction (40 B),
+metas (16 B each), infos (56 B each), data, and the seeds at a frame scratch area, then
+`sol_invoke_signed_c`.
+
+Its `cp-ok` case rests on a host clause `CpiOk`, stated with antt-rt's `Runtime.CpiGlue`. The clause:
+when r1–r5 point at well-formed structures describing `cix` and the seeds derive the signer keys, the
+host returns 0 with the input = `image ix db'` where `svm.Cpi.invoke … ≡ ok db'`, or aborts (`sysErr c`)
+where it is `err c`.
+
+A callee failure is a third outcome of `compile-ok`: faulted, ecode = c. Callees must keep lengths,
+owners and executable flags; the bridge discharges that for Core 8/9/24/25 and SPL.
