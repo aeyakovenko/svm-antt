@@ -65,6 +65,8 @@ mutual
     when : Val → B → B → S
     -- any Prog fragment (a CPI, the clock, an event, a loop, a program's own macro), read as its exN extraction
     prog : Prog → S
+    -- zero n words of account i (counter local t), read as one step
+    zero : ℕ → ℕ → ℕ → S
 
   pub data B : Type 0 where
     bnil : B
@@ -90,7 +92,7 @@ cpi pid ms ds sd = prog (svm.sBPF.Prog.invoke pid ms ds sd)
 
 -- zero n words of account i (counter local t)
 abbrev pub zeroW : ℕ → ℕ → ℕ → S
-zeroW i n t = prog (svm.sBPF.Prog.loop n t (svm.sBPF.Prog.wfld i 8 (svm.sBPF.Prog.bin svm.sBPF.Prog.omul (svm.sBPF.Prog.loc t) (svm.sBPF.Prog.lit 8)) (svm.sBPF.Prog.lit 0)))
+zeroW i n t = zero i n t
 
 -- accounts 0 .. n-1 pairwise distinct keys: account k against 0 .. k-1, for k = 1 .. n-1 (code c)
 unfoldable pub dups : ℕ → ℕ → ℕ → Prog
@@ -111,6 +113,7 @@ unfoldable mutual
   elabS (mulDiv x a b d k) = svm.sBPF.MulDiv.mulDivP (svm.sBPF.Prog.loc a) (svm.sBPF.Prog.loc b) (svm.sBPF.Prog.loc d) x k
   elabS (when v p q) = svm.sBPF.Prog.ite v (elab p) (elab q)
   elabS (prog p) = p
+  elabS (zero i n t) = svm.sBPF.Prog.loop n t (svm.sBPF.Prog.wfld i 8 (svm.sBPF.Prog.bin svm.sBPF.Prog.omul (svm.sBPF.Prog.loc t) (svm.sBPF.Prog.lit 8)) (svm.sBPF.Prog.lit 0))
 
   pub elab : B → Prog
   elab bnil = svm.sBPF.Prog.skip
@@ -125,6 +128,10 @@ outL (err c) l = l
 abbrev pub mdLoc : Loc → ℕ → ℕ → Loc → Loc
 mdLoc L x v L' m = cond (ltb m 20) (cond (eqb m x) v (L m)) (L' m)
 
+-- the first m bytes zeroed, the rest kept (named, so a reader unfolds it only where needed)
+unfoldable pub zpre : ℕ → List ℕ → List ℕ
+zpre m bs = native.List.replicate m 0 ++ native.List.drop m bs
+
 unfoldable mutual
   pub semS : Fs → Env → S → PS → Ln
   semS F e (mulDiv x a b d k) s = ((ltb 0 (s.1 d) && ltb (s.1 a * s.1 b / s.1 d) U, k) ∷ [],
@@ -135,6 +142,8 @@ unfoldable mutual
        (s.0, λ j. cond (bval e s.0 s.1 v) ((semB (learnC (evN F e s.0 s.1 v).1 v) e p s).1.1 j) ((semB (evN F e s.0 s.1 v).1 e q s).1.1 j))
        (cond (bval e s.0 s.1 v) (semB (learnC (evN F e s.0 s.1 v).1 v) e p s).1 (semB (evN F e s.0 s.1 v).1 e q s).1),
      cond (svm.sBPF.ProgSpec.noCpi (elab p) && svm.sBPF.ProgSpec.noCpi (elab q)) (evN F e s.0 s.1 v).1 (reset (evN F e s.0 s.1 v).1))
+  semS F e (zero i n t) s = ((exN F K0 e (elabS (zero i n t)) s).0,
+    (svm.Account.setData s.0 (svm.Account.key e.ix i) (zpre (8 * n) (s.0 (svm.Account.key e.ix i)).bytes), setL s.1 t n), (exN F K0 e (elabS (zero i n t)) s).2)
   semS F e st s = exN F K0 e (elabS st) s
 
   pub semB : Fs → Env → B → PS → Ln
@@ -251,6 +260,7 @@ unfoldable mutual
   bS bn (mulDiv x a b d k) = setB bn x true
   bS bn (when v p q) = λ j. bB bn p j && bB bn q j
   bS bn (prog p) = λ j. bn j && not (svm.sBPF.CorrectP.assigns p j)
+  bS bn (zero i n t) = setB bn t false
   bS bn st = bn
 
   pub bB : (ℕ → Bool) → B → ℕ → Bool
@@ -261,6 +271,7 @@ unfoldable mutual
   pub wS : (ℕ → Bool) → S → Bool
   wS bn (mulDiv x a b d k) = ltb a 20 && ltb b 20 && ltb d 20 && ltb x 20 && bn a && bn b && bn d
   wS bn (when v p q) = wB bn p && wB bn q
+  wS bn (zero i n t) = leb 1 n && ltb n 4096
   wS bn st = true
 
   pub wB : (ℕ → Bool) → B → Bool
@@ -347,6 +358,180 @@ mdD F bn e x a b d k s w BL h =
       (λ q. rw ((ltb-eq-true_iff i 20).1 il, q) ((ltb-eq-true_iff v U).0 (grind_qf pa)))
       (λ q. rw ((ltb-eq-true_iff i 20).1 il, q) (BL i il (rw q at bi))) )
 
+-- ==== ZEROING n WORDS OF AN ACCOUNT, read as one step
+abbrev pub zBody : ℕ → ℕ → Prog
+zBody i t = svm.sBPF.Prog.wfld i 8 (svm.sBPF.Prog.bin svm.sBPF.Prog.omul (svm.sBPF.Prog.loc t) (svm.sBPF.Prog.lit 8)) (svm.sBPF.Prog.lit 0)
+
+pub zb-exec : (e : Env) (i t : ℕ) (s : PS) → exec e (zBody i t) s ≡ gthen (svm.sBPF.ProgSpec.accT e.ix i
+    ++ ((svm.sBPF.Prog.canChange e s.0 i (svm.Account.key e.ix i), svm.sBPF.Prog.E_IMMUTABLE)
+      ∷ (svm.sBPF.Prog.fits (svm.sBPF.Isa.wmul (s.1 t) 8) 8 (native.List.length (s.0 (svm.Account.key e.ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ []))
+    (ok (svm.Account.put 8 s.0 (svm.Account.key e.ix i) (svm.sBPF.Isa.wmul (s.1 t) 8) 0, s.1))
+unfolding svm.sBPF.ProgSpec.SPEC
+zb-exec e i t s = svm.sBPF.ProgSpec.exec-ex e (zBody i t) s
+
+-- the accounts after k rounds (account K's words 0 .. k-1 written 0)
+unfoldable pub zd : ℕ → Db → ℕ → Db
+zd Prim.Native.Nat.zero db K = db
+zd (Prim.Native.Nat.suc k) db K = svm.Account.put 8 (zd k db K) K (8 * k) 0
+
+pub zd-len : (k : ℕ) (db : Db) (K j : ℕ) → native.List.length (zd k db K j).bytes ≡ native.List.length (db j).bytes
+unfolding zd
+zd-len Prim.Native.Nat.zero db K j = refl
+zd-len (Prim.Native.Nat.suc k) db K j = svm.Account.put-length 8 (zd k db K) K (8 * k) 0 j ∙ zd-len k db K j
+
+pub put-exe : (n : ℕ) (db : Db) (k o v j : ℕ) → (svm.Account.put n db k o v j).executable ≡ (db j).executable
+unfolding svm.Account.put svm.Account.setData svm.Account.upd
+put-exe n db k o v j = grind_qf
+
+pub zd-cc : (e : Env) (k : ℕ) (db : Db) (K i j : ℕ) → svm.sBPF.Prog.canChange e (zd k db K) i j ≡ svm.sBPF.Prog.canChange e db i j
+unfolding zd svm.sBPF.Prog.canChange
+zd-cc e Prim.Native.Nat.zero db K i j = refl
+zd-cc e (Prim.Native.Nat.suc k) db K i j =
+  rw (svm.Account.put-owner 8 (zd k db K) K (8 * k) 0 j, put-exe 8 (zd k db K) K (8 * k) 0 j) (zd-cc e k db K i j)
+
+pub setL-ss : (L : Loc) (t a b : ℕ) → setL (setL L t a) t b ≡ setL L t b
+unfolding setL
+setL-ss L t a b = std.Path.fun_ext (λ j. svm.sBPF.StepB.bcase (eqb j t) (λ q. rw q refl) (λ q. rw q refl))
+
+-- one round
+pub zround : (e : Env) (i t k : ℕ) (db : Db) (L : Loc) → k < 4096 → ltb i (svm.Account.nAccs e.ix) ≡ true
+  → svm.sBPF.Prog.canChange e db i (svm.Account.key e.ix i) ≡ true
+  → exec e (zBody i t) (zd k db (svm.Account.key e.ix i), setL L t k)
+    ≡ cond (leb (8 * k + 8) (native.List.length (db (svm.Account.key e.ix i)).bytes)) (ok (zd (Prim.Native.Nat.suc k) db (svm.Account.key e.ix i), setL L t k)) (err svm.sBPF.Prog.E_SMALL)
+unfolding gthen svm.sBPF.ProgSpec.accT svm.sBPF.Prog.fits svm.sBPF.Isa.wmul zd
+zround e i t k db L kl hi hc =
+  let tk : setL L t k t ≡ k = svm.sBPF.MulDiv.setL-same L t k in
+  let wm : (k * 8) % 18446744073709551616 ≡ 8 * k = omega in
+  zb-exec e i t (zd k db (svm.Account.key e.ix i), setL L t k)
+    ∙ rw (tk, wm, zd-cc e k db (svm.Account.key e.ix i) i (svm.Account.key e.ix i), hc, zd-len k db (svm.Account.key e.ix i) (svm.Account.key e.ix i), hi) refl
+
+pub cond-bind : {A B : Type 0} (c : Bool) (x : A) (ec : ℕ) (g : A → Res B) → bind (cond c (ok x) (err ec)) g ≡ cond c (g x) (err ec)
+cond-bind true x ec g = refl
+cond-bind false x ec g = refl
+
+-- the remaining rounds, from round k
+pub zloop : (e : Env) (i t n : ℕ) (db : Db) (L : Loc) → n < 4096 → ltb i (svm.Account.nAccs e.ix) ≡ true
+  → svm.sBPF.Prog.canChange e db i (svm.Account.key e.ix i) ≡ true
+  → (f k : ℕ) → k + f ≡ n → 8 * k ≤ native.List.length (db (svm.Account.key e.ix i)).bytes
+  → svm.sBPF.Prog.iterL (λ u. exec e (zBody i t) u) n t f (zd k db (svm.Account.key e.ix i), setL L t k)
+    ≡ cond (leb (8 * n) (native.List.length (db (svm.Account.key e.ix i)).bytes)) (ok (zd n db (svm.Account.key e.ix i), setL L t n)) (err svm.sBPF.Prog.E_SMALL)
+unfolding svm.sBPF.Prog.iterL
+zloop e i t n db L nl hi hc Prim.Native.Nat.zero k kf hk =
+  let kn : k ≡ n = omega in rw (← kn, (leb-eq-true_iff (8 * k) _).1 hk) refl
+zloop e i t n db L nl hi hc (Prim.Native.Nat.suc f) k kf hk =
+  let K = svm.Account.key e.ix i in let len = native.List.length (db K).bytes in
+  let tk : setL L t k t ≡ k = svm.sBPF.MulDiv.setL-same L t k in
+  let kl : ltb k n ≡ true = (ltb-eq-true_iff k n).1 omega in
+  let wa : svm.sBPF.Isa.wadd k 1 ≡ Prim.Native.Nat.suc k = unfold svm.sBPF.Isa.wadd in omega in
+  rw (tk, kl, zround e i t k db L omega hi hc) (rw (cond-bind {A = PS} {B = PS} (leb (8 * k + 8) len) (zd (Prim.Native.Nat.suc k) db K, setL L t k) svm.sBPF.Prog.E_SMALL _)
+    (svm.sBPF.StepB.bcase (leb (8 * k + 8) len)
+      (λ c. rw (c, tk, wa, setL-ss L t k (Prim.Native.Nat.suc k)) (zloop e i t n db L nl hi hc f (Prim.Native.Nat.suc k) omega (omega ((leb-eq-true_iff _ _).0 c))))
+      (λ c. let nf : leb (8 * n) len ≡ false = (native.Bool.leb-eq-false_iff _ _).1 (omega ((native.Bool.leb-eq-false_iff _ _).0 c)) in rw (c, nf) refl)))
+
+pub app-assoc : (xs ys zs : List ℕ) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app-assoc [] ys zs = refl
+app-assoc (x ∷ xs) ys zs = ap (λ l. x ∷ l) (app-assoc xs ys zs)
+
+pub rep-add : (a b : ℕ) → native.List.replicate {A = ℕ} (a + b) 0 ≡ native.List.replicate a 0 ++ native.List.replicate b 0
+unfolding native.List.replicate
+rep-add Prim.Native.Nat.zero b = let q : 0 + b ≡ b = omega in ap (λ m. native.List.replicate {A = ℕ} m 0) q
+rep-add (Prim.Native.Nat.suc a) b = let q : Prim.Native.Nat.suc a + b ≡ Prim.Native.Nat.suc (a + b) = omega in
+  ap (λ m. native.List.replicate {A = ℕ} m 0) q ∙ ap (λ (l : List ℕ). 0 ∷ l) (rep-add a b)
+
+-- one more word of the prefix zeroed
+pub zs-step : (k : ℕ) (bs : List ℕ) → 8 * k + 8 ≤ native.List.length bs
+  → svm.Bytes.wr 8 (native.List.replicate (8 * k) 0 ++ native.List.drop (8 * k) bs) (8 * k) 0
+    ≡ native.List.replicate (8 * Prim.Native.Nat.suc k) 0 ++ native.List.drop (8 * Prim.Native.Nat.suc k) bs
+zs-step k bs h =
+  let l0 = native.List.length-replicate {A = ℕ} (8 * k) 0 in
+  let lr : native.List.length (native.List.replicate {A = ℕ} (8 * k) 0) + 0 ≡ 8 * k = (omega l0) in
+  let ld : 8 ≤ native.List.length (native.List.drop (8 * k) bs) = rw (native.List.length-drop (8 * k) bs) (omega h) in
+  let e8 : 8 * Prim.Native.Nat.suc k ≡ 8 * k + 8 = omega in
+  ap (λ o. svm.Bytes.wr 8 (native.List.replicate (8 * k) 0 ++ native.List.drop (8 * k) bs) o 0) (sym lr)
+    ∙ svm.Bytes.wr-app-r 8 (native.List.replicate (8 * k) 0) (native.List.drop (8 * k) bs) 0 0
+    ∙ ap (λ l. native.List.replicate (8 * k) 0 ++ l) (svm.Bytes.wr-zero-prefix 8 (native.List.drop (8 * k) bs) ld)
+    ∙ sym (app-assoc (native.List.replicate (8 * k) 0) (native.List.replicate 8 0) (native.List.drop 8 (native.List.drop (8 * k) bs)))
+    ∙ ap (λ l. l ++ native.List.drop 8 (native.List.drop (8 * k) bs)) (sym (rep-add (8 * k) 8))
+    ∙ ap (λ l. native.List.replicate (8 * k + 8) 0 ++ l) (native.List.drop-drop 8 (8 * k) bs)
+    ∙ rw e8 refl
+
+pub sd-at : (db : Db) (K : ℕ) (d : List ℕ) → svm.Account.setData db K d K ≡ record (db K) { bytes = d }
+unfolding svm.Account.setData svm.Account.upd
+sd-at db K d = rw (svm.Account.eqb-refl K) refl
+
+pub sd-ss : (db : Db) (K : ℕ) (d d' : List ℕ) → svm.Account.setData (svm.Account.setData db K d) K d' ≡ svm.Account.setData db K d'
+unfolding svm.Account.setData svm.Account.upd
+sd-ss db K d d' = std.Path.fun_ext (λ j. svm.sBPF.StepB.bcase (eqb j K) (λ q. rw (q, svm.Account.eqb-refl K) refl) (λ q. rw q refl))
+
+pub sd-self : (db : Db) (K : ℕ) → svm.Account.setData db K (db K).bytes ≡ db
+unfolding svm.Account.setData svm.Account.upd
+sd-self db K = std.Path.fun_ext (λ j. svm.sBPF.StepB.bcase (eqb j K) (λ q. rw (q, (eqb-eq-true_iff j K).0 q) refl) (λ q. rw q refl))
+
+-- THE ZEROED PREFIX: after k rounds, account K's first 8k bytes are 0 and the rest as before
+pub zd-eq : (k : ℕ) (db : Db) (K : ℕ) → 8 * k ≤ native.List.length (db K).bytes
+  → zd k db K ≡ svm.Account.setData db K (native.List.replicate (8 * k) 0 ++ native.List.drop (8 * k) (db K).bytes)
+unfolding zd svm.Account.put native.List.replicate native.List.drop
+zd-eq Prim.Native.Nat.zero db K h = sym (sd-self db K)
+zd-eq (Prim.Native.Nat.suc k) db K h =
+  rw (zd-eq k db K omega) (rw (sd-at db K (native.List.replicate (8 * k) 0 ++ native.List.drop (8 * k) (db K).bytes))
+    (rw (zs-step k (db K).bytes omega) (sd-ss db K _ _)))
+
+pub holds-zd : (F : Fs) (e : Env) (k : ℕ) (db : Db) (K : ℕ) → Holds F e db → Holds F e (zd k db K)
+unfolding zd
+holds-zd F e Prim.Native.Nat.zero db K h = h
+holds-zd F e (Prim.Native.Nat.suc k) db K h = svm.sBPF.ProgSpecN.holds-put F e 8 (zd k db K) K (8 * k) 0 (holds-zd F e k db K h)
+
+-- THE ZEROING LOOP AS ONE STEP: the account test, the permission, the length; then account i's first 8n bytes are 0
+pub zero-run : (e : Env) (i n t : ℕ) (s : PS) → 1 ≤ n → n < 4096
+  → exec e (elabS (zero i n t)) s ≡ gthen (svm.sBPF.ProgSpec.accT e.ix i ++ ((svm.sBPF.Prog.canChange e s.0 i (svm.Account.key e.ix i), svm.sBPF.Prog.E_IMMUTABLE)
+          ∷ (leb (8 * n) (native.List.length (s.0 (svm.Account.key e.ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ []))
+          (ok (svm.Account.setData s.0 (svm.Account.key e.ix i) (zpre (8 * n) (s.0 (svm.Account.key e.ix i)).bytes), setL s.1 t n))
+unfolding elabS gthen allOk svm.sBPF.ProgSpec.accT exec svm.sBPF.Prog.iterL zd zpre
+zero-run e i n t s n1 nl = go n n1 refl nl
+  where
+    go : (m : ℕ) → 1 ≤ m → m ≡ n → n < 4096 → svm.sBPF.Prog.iterL (λ u. exec e (zBody i t) u) n t m (s.0, setL s.1 t 0)
+      ≡ gthen (svm.sBPF.ProgSpec.accT e.ix i ++ ((svm.sBPF.Prog.canChange e s.0 i (svm.Account.key e.ix i), svm.sBPF.Prog.E_IMMUTABLE)
+          ∷ (leb (8 * n) (native.List.length (s.0 (svm.Account.key e.ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ []))
+          (ok (svm.Account.setData s.0 (svm.Account.key e.ix i) (zpre (8 * n) (s.0 (svm.Account.key e.ix i)).bytes), setL s.1 t n))
+    go Prim.Native.Nat.zero l mn nl = absurd (omega l)
+    go (Prim.Native.Nat.suc m) l mn nl = svm.sBPF.StepB.bcase (ltb i (svm.Account.nAccs e.ix))
+      (λ hi. svm.sBPF.StepB.bcase (svm.sBPF.Prog.canChange e s.0 i (svm.Account.key e.ix i))
+        (λ hc. let Lp = zloop e i t n s.0 s.1 nl hi hc (Prim.Native.Nat.suc m) 0 (omega mn) omega in
+          rw (hi, hc) (Lp ∙ svm.sBPF.StepB.bcase (leb (8 * n) (native.List.length (s.0 (svm.Account.key e.ix i)).bytes))
+            (λ c. rw (c, zd-eq n s.0 (svm.Account.key e.ix i) ((leb-eq-true_iff _ _).0 c)) refl) (λ c. rw c refl)))
+        (λ hc. let z0 : ltb (setL s.1 t 0 t) n ≡ true = rw (svm.sBPF.MulDiv.setL-same s.1 t 0) ((ltb-eq-true_iff 0 n).1 omega) in
+          rw (hi, hc, z0, zb-exec e i t (s.0, setL s.1 t 0)) (rw (hi, hc) refl)))
+      (λ hi. let z0 : ltb (setL s.1 t 0 t) n ≡ true = rw (svm.sBPF.MulDiv.setL-same s.1 t 0) ((ltb-eq-true_iff 0 n).1 omega) in
+        rw (hi, z0, zb-exec e i t (s.0, setL s.1 t 0)) (rw hi refl))
+
+-- the zeroing statement in the declared meaning: exN's tests and facts (as a plain statement), the state as one step
+pub zeroD : (F : Fs) (bn : ℕ → Bool) (e : Env) (i n t : ℕ) (s : PS) → wS bn (zero i n t) ≡ true → BndL bn s.1 → Holds F e s.0
+  → SpecD e (elabS (zero i n t)) s (bS bn (zero i n t)) (semS F e (zero i n t) s)
+unfolding wS bS semS setB
+zeroD F bn e i n t s w BL h =
+  let n1 : 1 ≤ n = (leb-eq-true_iff 1 n).0 (svm.sBPF.Correct.and-l w) in
+  let nl : n < 4096 = (ltb-eq-true_iff n 4096).0 (svm.sBPF.Correct.and-r {a = leb 1 n} w) in
+  let P = elabS (zero i n t) in let X = exN F K0 e P s in
+  let IX = svm.sBPF.ProgSpecN.exN-ok F K0 e P s (svm.sBPF.ProgSpecN.k0-ok e) (svm.sBPF.ProgSpecN.mk0 P) h in
+  let C : PS = (svm.Account.setData s.0 (svm.Account.key e.ix i) (zpre (8 * n) (s.0 (svm.Account.key e.ix i)).bytes), setL s.1 t n) in
+  let ZR = zero-run e i n t s n1 nl in
+  let same : allOk X.0 ≡ true → C ≡ X.1 = λ pa.
+    let g = svm.sBPF.ProgSpec.gthen-ok _ (ok C) X.1 (sym ZR ∙ svm.sBPF.ProgSpecN.spec-run e P s X IX.0 pa) in
+    svm.sBPF.CorrectP.okPS-inj _ _ g.1 in
+  ( ( IX.0 ∙ svm.sBPF.ProgSpec.gthen-under X.0 _ _ (λ pa. ap ok (sym (same pa)))
+    , λ pa. std.Path.subst (λ (z : PS). Holds X.2 e z.0) (sym (same pa)) (IX.1 pa) )
+  , λ pa j jl bj. svm.sBPF.StepB.bcase (eqb j t) (λ q. absurd (grind_qf (q, bj)))
+      (λ q. rw (svm.sBPF.CorrectP.setL-other s.1 t n j ((eqb-eq-false_iff t j).1 (λ z. absurd (grind_qf (q, z))))) (BL j jl (rw q at bj))) )
+
+-- zeroing a whole account (its length is 8n): every byte 0, as svm.Contract's wzero
+pub zpre-full : (m : ℕ) (bs : List ℕ) → native.List.length bs ≡ m → zpre m bs ≡ native.List.replicate (native.List.length bs) 0
+unfolding zpre
+zpre-full m bs h = rw (h, (native.List.length-eq-zero_iff (native.List.drop m bs)).0 (rw (native.List.length-drop m bs) (omega h))) (app-nil (native.List.replicate m 0))
+  where
+    app-nil : (l : List ℕ) → l ++ [] ≡ l
+    app-nil [] = refl
+    app-nil (x ∷ xs) = ap (λ z. x ∷ z) (app-nil xs)
+
 -- ==== THE THEOREM (proved once): a declared block runs as its declared meaning, and once its tests pass the facts and the
 -- bounded locals hold after it
 mutual
@@ -359,6 +544,7 @@ mutual
   dS-ok F bn e (get x f) s w BL h = defD F bn e x (fv f) s BL h
   dS-ok F bn e (mulDiv x a b d k) s w BL h = mdD F bn e x a b d k s w BL h
   dS-ok F bn e (prog p) s w BL h = progD F bn e p s BL h
+  dS-ok F bn e (zero i n t) s w BL h = zeroD F bn e i n t s w BL h
   dS-ok F bn e (when v p q) s w BL h =
     let x = evN F e s.0 s.1 v in let bv = bval e s.0 s.1 v in
     let wp : wB bn p ≡ true = svm.sBPF.Correct.and-l w in let wq : wB bn q ≡ true = svm.sBPF.Correct.and-r {a = wB bn p} w in
@@ -481,3 +667,39 @@ runP-split e h1 h2 db post w r =
     go ((b, c) ∷ cs) q = svm.sBPF.StepB.bcase b
       (λ t. let q' = rw t at q in let g = go cs q' in (rw t g.0, g.1))
       (λ t. absurd (let q' = rw t at q in cc))
+
+-- ---- A HANDLER SPLIT AT ITS CPI: h1's declared tests pass; the call's metas, data, program key and seeds evaluate at h1's
+-- declared state; the callee (svm.Cpi.invoke) succeeds from h1's declared accounts; the rest runs from the callee's result
+pub runP-cpi : (e : Env) (h1 h2 : B) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (db post : Db)
+  → wB (λ j. true) (bapp h1 (bcons (cpi pid ms ds sd) h2)) ≡ true → svm.sBPF.Prog.runP e (elab (bapp h1 (bcons (cpi pid ms ds sd) h2))) db ≡ ok post
+  → (allOk (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true)
+    × (ks : List ℕ) × (bs : List ℕ) × (pk : ℕ) × (u : ℕ) × (d2 : Db)
+    × (svm.sBPF.Prog.metaKeys e.ix ms ≡ ok ks)
+    × (svm.sBPF.Prog.evData e (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0 (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.1 ds ≡ ok bs)
+    × (svm.sBPF.Prog.accChk e.ix pid ≡ ok pk)
+    × (svm.sBPF.Prog.seedChk e (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0 (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.1 sd ≡ ok u)
+    × (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0 ≡ ok d2)
+    × (bind (exec e (elab h2) (d2, (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.1)) (λ t. ok t.0) ≡ ok post)
+unfolding elab elabS exec
+runP-cpi e h1 h2 pid ms ds sd db post w r =
+  let X = semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) in
+  let sp = runP-split e h1 (bcons (cpi pid ms ds sd) h2) db post w r in
+  let q0 = bind-asc (exec e (svm.sBPF.Prog.invoke pid ms ds sd) X.1) (λ t. exec e (elab h2) t) (λ t. ok t.0) in
+  let b0 = bind-ok _ _ post (sym q0 ∙ sp.1) in
+  let a1 = bind-ok (svm.sBPF.Prog.metaKeys e.ix ms) _ b0.0 b0.1 in
+  let a2 = bind-ok (svm.sBPF.Prog.evData e X.1.0 X.1.1 ds) _ b0.0 a1.2 in
+  let a3 = bind-ok (svm.sBPF.Prog.accChk e.ix pid) _ b0.0 a2.2 in
+  let a4 = bind-ok (svm.sBPF.Prog.seedChk e X.1.0 X.1.1 sd) _ b0.0 a3.2 in
+  let a5 = bind-ok (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix a3.0 ms a1.0 a2.0) X.1.0) _ b0.0 a4.2 in
+  let tq : b0.0 ≡ (a5.0, X.1.1) = sym (svm.sBPF.CorrectP.okPS-inj _ _ a5.2) in
+  (sp.0, a1.0, a2.0, a3.0, a4.0, a5.0, a1.1, a2.1, a3.1, a4.1, a5.1, rw (← tq) b0.2)
+
+
+-- witness: a receipt zeroed (17 words) then stamped reads as ONE write over the zeroed prefix, by refl
+abbrev pub zwit : B
+zwit = blk [ chk (nAccsGe 2) 1, chk (lenEq 1 136) 2, zeroW 1 17 19, put (record { a = 1; o = 0; w = 4 }) (svm.sBPF.Prog.lit 7) ]
+
+pub zwit-state : (e : Env) (db : Db) → ((semB svm.sBPF.ProgSpecN.F0 e zwit (db, λ j. 0)).1.0 (svm.Account.key e.ix 1)).bytes
+  ≡ svm.Bytes.wr 4 (zpre 136 (db (svm.Account.key e.ix 1)).bytes) 0 7
+unfolding blk semB semS elabS elab svm.sBPF.ProgSpecN.SPECN cv svm.Account.put svm.Account.setData svm.Account.upd
+zwit-state e db = rw (svm.Account.eqb-refl (svm.Account.key e.ix 1)) refl
