@@ -36,7 +36,8 @@ The pilot instance is `svm.sBPF.Opt.Pilot.insOpt-ok` (InsuranceModule ops 3/4/5)
 | O3 | `Opt/MulDivF.antt`, `Opt/Pure.antt` | `mulDivF`: a 64-bit product is one multiply and one divide; a 128-bit one takes a candidate quotient and checks it exactly | `mulDivF-ok`: `MulDiv.mulDivP`'s contract (`MDRes`) | 384 + 73 |
 | — | `Opt/Pipeline.antt`, `Opt/Pilot.antt` | `compileOpt`, its theorem, the pilot instance | | 32 + 41 |
 
-All of `src/sBPF/Opt` (at the insurance milestone): 2,066 lines of code and proof.
+All of `src/sBPF/Opt` (at the insurance milestone): 2,066 lines of code and proof. Outlining adds Frame (189),
+EqI (143), Outline (334), Share (158, untrusted) and about 60 lines in Fast.
 
 ### O1b: checks proved once
 
@@ -187,6 +188,44 @@ Insurance, 104 cases: 104/104 identical to `compile`, and 102/104 vs lean (the s
 | RequestWithdraw, 64-bit | 669–770 | 731–766 |
 | RequestWithdraw, 128-bit | 1,195–1,254 | 910–939 |
 | ELF | 17,080 B | 28,056 B |
+
+## The full InsuranceModule, and outlining
+
+`Opt.FullPilot.insFullOptElf` is `compileOpt` on `sBPF.InsFull` (ops 0–5, with CPIs). On the 73 CLI-built CPI
+cases (`ins-cpi-r16`) and the 104 insurance cases it is identical to `insFullElf`; on the CPI cases it is also identical
+to lean r16. Since 8484f16, mulDivF's fallback runs only `MulDiv.divP` on the product it already has (`tail-ok`).
+
+**Outlining** (`Opt/Outline.antt`, `Opt/Frame.antt`, `Opt/EqI.antt`, plus the site clause in `Fast`) compiles a
+statement once, as a shared block, and replaces each copy with a call site.
+- **Marking.** At the Prog level, a site is `KR := i; stmt; KR := 0`, where KR is local 191 and i is the block. It is
+  inserted by `outP`, and is invisible from KR = 0 when the source never mentions KR (`outP-ok`, `runP-outP`).
+  This uses the frame lemma `exec-frame`: a program that never mentions local K runs the same whatever K holds.
+- **Machine code.** A site at o is three instructions: `KR := o + 2; ja block; KR := 0`. Every block ends with a
+  dispatch: `r1 := KR`, then one `jne`/`ja` pair per site, and an untested `ja` for the last site (`ent-ok`).
+  The value KR holds while the block runs is irrelevant (`wrapv`), so the return pc serves as the site's id.
+- **Proof.** `site-ok` composes the store, the jump, the block's Spec, the dispatch and the clear. In `cpO-ok` the
+  block's Spec is the induction hypothesis at the block's address, under the facts the block assumes.
+- **Checks.** Everything the layout needs is a Bool decided on the concrete program, inside `wfO` and `layOk`:
+  - the block's code is `cpO` of the statement (`eqL`)
+  - every site knows the block's facts (`allK`)
+  - the return entry exists, and offsets and immediates are in range
+- **Theorem.** `compileOptT-ok` has compile-ok's conclusion for the source, for any block table and any selector
+  that pass those checks.
+- **Building.** `Opt/Share.antt` is the selector and table builder. It is not trusted.
+- **Instance.** `Pilot.insShare-ok` is the end-to-end theorem for `insProg` with alias checks shared.
+
+| full InsuranceModule | ELF | Deposit | Withdraw | InitPool | identical |
+|---|---|---|---|---|---|
+| `insFullElf` (plain compile) | 173,712 B | | | | — |
+| `insFullOptElf` | 100,632 B | 4,546 | 4,611 | 4,529 | 73/73 CPI, 104/104 |
+| `insFullShareElf`: alias checks 1–9 shared, block facts fN(k+1) | **87,552 B** | 4,606 | 4,674 | 4,565 | 73/73 CPI, 104/104 |
+| lean r16 | 28,056 B | 4,561 | 4,662 | 4,503 | |
+
+**Size.** Most of the remaining size is the five mulDivF expansions (~960 instructions each) and the four wInvoke
+variants. Their call sites are not identical Progs, because each mulDivF uses different locals and each wInvoke has
+different seeds. Sharing them needs InsFull, which is antt-sbf's file, to call them in one shape:
+- arguments moved through fixed locals
+- the delay seed chosen by one `ite` around two invokes
 
 ## Remaining gap and next steps
 
