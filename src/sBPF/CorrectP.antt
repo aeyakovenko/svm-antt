@@ -1379,19 +1379,25 @@ fwd-leaf (ite v a b) e = absurd cc
 fwd-leaf (loop n k b) e = absurd cc
 fwd-leaf (invoke p ms ds sd) e = absurd cc
 
+pub cpG-seq : (X : Ctx) (C : Cfg) (p q : Prog) (cP cQ : List Insn) (o bp bq : ℕ) (db : Db) (L : Loc)
+  → SpecB C o cP bp (Rep X db L) (PostS X p db L) (FailS X p db L)
+  → ((r : PS) → SpecB C (o + length cP) cQ bq (Rep X r.0 r.1) (PostS X q r.0 r.1) (FailS X q r.0 r.1))
+  → SpecB C o (cP ++ cQ) (bp + bq) (Rep X db L) (PostS X (seq p q) db L) (FailS X (seq p q) db L)
+cpG-seq X C p q cP cQ o bp bq db L hp hq =
+  svm.sBPF.StepB.specB-seq C o cP cQ bp bq _ (PostS X p db L) _ _
+    (svm.sBPF.StepB.specB-mono C o cP bp bp _ _ _ _ _ _ omega (λ s r. r) (λ t r. r) (λ t r. (r.0, unfold exec in rw r.1 refl)) hp)
+    (svm.sBPF.StepB.specB-mono C (o + length cP) cQ bq bq _ _ _ _ _ _ omega (λ s z. (z.0, (z.1, z.2))) (λ t z. z) (λ t z. z)
+    (svm.sBPF.StepB.specB-ex PS C (o + length cP) cQ bq (λ r t. (exec (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t) _ _ (λ r.
+       svm.sBPF.StepB.specB-mono C _ cQ bq bq _ _ _ _ _ _ omega (λ s z. (z.1, z.0))
+         (λ t z. (z.0.0, unfold exec in rw z.1 z.0.1, z.0.2)) (λ t z. (z.0.0, unfold exec in rw z.1 z.0.1))
+         (svm.sBPF.StepB.specB-pure C _ cQ bq _ _ _ (exec (envOf X) p (db, L) ≡ ok r) (hq r)))))
+
 pub cp-seq : (X : Ctx) (C : Cfg) (p q : Prog) (o bp bq : ℕ) (db : Db) (L : Loc)
   → SpecB C o (cp p) bp (Rep X db L) (PostS X p db L) (FailS X p db L)
   → ((r : PS) → SpecB C (o + length (cp p)) (cp q) bq (Rep X r.0 r.1) (PostS X q r.0 r.1) (FailS X q r.0 r.1))
   → SpecB C o (cp (seq p q)) (bp + bq) (Rep X db L) (PostS X (seq p q) db L) (FailS X (seq p q) db L)
 unfolding cp
-cp-seq X C p q o bp bq db L hp hq =
-  svm.sBPF.StepB.specB-seq C o (cp p) (cp q) bp bq _ (PostS X p db L) _ _
-    (svm.sBPF.StepB.specB-mono C o (cp p) bp bp _ _ _ _ _ _ omega (λ s r. r) (λ t r. r) (λ t r. (r.0, unfold exec in rw r.1 refl)) hp)
-    (svm.sBPF.StepB.specB-mono C (o + length (cp p)) (cp q) bq bq _ _ _ _ _ _ omega (λ s z. (z.0, (z.1, z.2))) (λ t z. z) (λ t z. z)
-    (svm.sBPF.StepB.specB-ex PS C (o + length (cp p)) (cp q) bq (λ r t. (exec (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t) _ _ (λ r.
-       svm.sBPF.StepB.specB-mono C _ (cp q) bq bq _ _ _ _ _ _ omega (λ s z. (z.1, z.0))
-         (λ t z. (z.0.0, unfold exec in rw z.1 z.0.1, z.0.2)) (λ t z. (z.0.0, unfold exec in rw z.1 z.0.1))
-         (svm.sBPF.StepB.specB-pure C _ (cp q) bq _ _ _ (exec (envOf X) p (db, L) ≡ ok r) (hq r)))))
+cp-seq X C p q = cpG-seq X C p q (cp p) (cp q)
 
 -- ---- if-then-else
 pub cpG-ite : (X : Ctx) (C : Cfg) (v : Val) (p q : Prog) (cP cQ : List Insn) (o bp bq : ℕ) → WfX X → CfgOk X C → wfV v 0 ≡ true

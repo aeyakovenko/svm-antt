@@ -164,3 +164,42 @@ wf-nzP (svm.sBPF.Prog.wkey i o r) h = refl
 wf-nzP (svm.sBPF.Prog.wlam i v) h = refl
 wf-nzP (svm.sBPF.Prog.clock a b) h = refl
 wf-nzP (svm.sBPF.Prog.log5 a b c d f) h = refl
+
+-- ---- cpT's block theorem
+pub markOf-some : (v : svm.sBPF.Prog.Val) (p q : svm.sBPF.Prog.Prog) (j : ℕ) → svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q) ≡ some j
+  → (v ≡ svm.sBPF.Prog.lit (svm.sBPF.ProcC.PROC + j)) × (q ≡ svm.sBPF.Prog.skip)
+unfolding svm.sBPF.ProcC.markOf
+markOf-some (svm.sBPF.Prog.lit n) p svm.sBPF.Prog.skip j h = svm.sBPF.StepB.bcase (leb svm.sBPF.ProcC.PROC n)
+  (λ e. let q : n - svm.sBPF.ProcC.PROC ≡ j = ap (λ o. elim o [ some z ↦ z | none ↦ n - svm.sBPF.ProcC.PROC ]) (rw e at h) in
+    (ap svm.sBPF.Prog.lit (omega ((native.Bool.leb-eq-true_iff _ _).0 e, q)), refl))
+  (λ e. svm.sBPF.CorrectI.ff (ap (λ o. elim o [ some z ↦ true | none ↦ false ]) (rw e at h)))
+markOf-some v p q j h = svm.sBPF.CorrectI.ff (ap (λ o. elim o [ some z ↦ true | none ↦ false ]) h)
+
+-- marks below N carry body j itself
+unfoldable pub MarkOk : ℕ → (ℕ → svm.sBPF.Prog.Prog) → svm.sBPF.Prog.Prog → Type 0
+MarkOk N T (svm.sBPF.Prog.seq p q) = MarkOk N T p × MarkOk N T q
+MarkOk N T (svm.sBPF.Prog.ite v p q) = MarkOk N T p × MarkOk N T q
+  × ((j : ℕ) → svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q) ≡ some j → j < N → p ≡ T j)
+MarkOk N T (svm.sBPF.Prog.loop n k b) = MarkOk N T b
+MarkOk N T p = svm.sBPF.Isa.One
+
+-- well-formed for cpT: wfP's conditions over cpT's code (a call needs none: its body is checked as a body)
+unfoldable pub wfT : ℕ → (ℕ → ℕ) → svm.sBPF.Prog.Prog → Bool
+wfT N A (svm.sBPF.Prog.seq p q) = wfT N A p && wfT N A q
+wfT N A (svm.sBPF.Prog.ite v p q) = elim (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q))
+  [ some j ↦ cond (ltb j N) true (svm.sBPF.Correct.wfV v 0 && ltb (suc (length (svm.sBPF.ProcC.cpT N A p))) 32768
+      && ltb (length (svm.sBPF.ProcC.cpT N A q)) 32768 && wfT N A p && wfT N A q)
+  | none ↦ svm.sBPF.Correct.wfV v 0 && ltb (suc (length (svm.sBPF.ProcC.cpT N A p))) 32768
+      && ltb (length (svm.sBPF.ProcC.cpT N A q)) 32768 && wfT N A p && wfT N A q ]
+wfT N A (svm.sBPF.Prog.loop n k b) = ltb n 2147483648 && ltb k 192 && not (svm.sBPF.CorrectP.assigns b k)
+  && ltb (length (svm.sBPF.ProcC.cpT N A b) + 6) 32768 && wfT N A b
+wfT N A p = svm.sBPF.CorrectP.wfP p
+
+-- the step bound (a call: its body's bound BB j and 7)
+unfoldable pub insnT : ℕ → (ℕ → ℕ) → svm.sBPF.Prog.Prog → ℕ
+insnT N BB (svm.sBPF.Prog.seq p q) = insnT N BB p + insnT N BB q
+insnT N BB (svm.sBPF.Prog.ite v p q) = elim (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q))
+  [ some j ↦ cond (ltb j N) (BB j + 7) (length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q)))
+  | none ↦ length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q)) ]
+insnT N BB (svm.sBPF.Prog.loop n k b) = 1 + (2 + n * (insnT N BB b + 6))
+insnT N BB p = length (svm.sBPF.Compile.cp p)
