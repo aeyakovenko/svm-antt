@@ -10,7 +10,7 @@ from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, le, length-le, rd-app-r, rd-app-l, rd-le
 from svm.Account use Account, Db, Ix, key, isDup, isWritable, nAccs, ixLen
-from svm.Serial use slotAt, slots, image, slotAddr, dataAddr, slots-split, maxPermittedDataIncrease
+from svm.Serial use slotAt, slots, image, slotAddr, dataAddr, slots-split, maxPermittedDataIncrease, firstIdx
 from svm.Sbf.Load use Seg, segsFrom, segs, inSeg, anySeg, inOk, changeable
 
 -- the instruction data starts here
@@ -209,3 +209,29 @@ rd-dupmark ix db j h d n =
   let l1 = svm.Bytes.rd-lt 1 (le 8 x) 0 in
   rw (let e : slotAddr ix db j ≡ slotAddr ix db j + 0 = omega in e,
       svm.Serial.rd-slot ix db j 1 0 h (rw d (rw (length-le 8 x) omega)), d) (omega (sp, r8, l1))
+
+-- a full slot's header and data lie before the instruction data
+pub slot-in : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → isDup ix j ≡ false
+  → slotAddr ix db j + 88 + length (db (key ix j)).bytes ≤ 8 + length (slots ix db 0 (nAccs ix))
+unfolding slotAddr
+slot-in ix db j h d =
+  let sl = svm.Serial.length-fullSlot (svm.Account.isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)) in
+  rw (svm.Serial.slots-at ix db j (nAccs ix) h, length-append (slots ix db 0 j) _, length-append (slotAt ix db j) _,
+      svm.Serial.slotAt-full ix db j d) (omega sl)
+
+-- a duplicate's stub too
+pub stub-in : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → slotAddr ix db j + 8 ≤ 8 + length (slots ix db 0 (nAccs ix))
+unfolding slotAddr
+stub-in ix db j h = rw (svm.Serial.slots-at ix db j (nAccs ix) h, length-append (slots ix db 0 j) _, length-append (slotAt ix db j) _) (omega (len-slotAt ix db j))
+  where
+    len-slotAt : (ix : Ix) (db : Db) (j : ℕ) → 8 ≤ length (slotAt ix db j)
+    len-slotAt ix db j = unfold slotAt in go (isDup ix j)
+      where
+        go : (t : Bool) → 8 ≤ length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (svm.Serial.fullSlot (svm.Account.isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j))))
+        go true = rw (length-le 8 _) omega
+        go false = omega (svm.Serial.length-fullSlot (svm.Account.isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)))
+
+-- account i (passed) has its first occurrence j: passed, not a duplicate, the same key
+pub first-of : (ix : Ix) (i : ℕ) → i < nAccs ix
+  → (firstIdx (key ix i) ix.accs < nAccs ix) × (key ix (firstIdx (key ix i) ix.accs) ≡ key ix i) × (isDup ix (firstIdx (key ix i) ix.accs) ≡ false)
+first-of ix i h = svm.Serial.firstIdx-key ix (key ix i) (unfold key in svm.Serial.mem-get ix.accs i h)
