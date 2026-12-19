@@ -4,7 +4,7 @@ from Prim.Native.Nat use ℕ, ◌+◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Account use Account, Db, Ix
 from svm.Serial use image
-from svm.sBPF.Isa use Insn, alu64, ldx, stx, lddw, lddw2, call, callx, exit, amov, aadd, reg, imm, Stat, run, start
+from svm.sBPF.Isa use Insn, alu64, ldx, stx, lddw, lddw2, call, callx, exit, amov, aadd, asub, reg, imm, Stat, run, start, step
 from svm.sBPF.Load use inOk
 from svm.sBPF.Host use stdHost
 from svm.sBPF.Elf use elf
@@ -36,14 +36,31 @@ longc = [ call 40000, exit ] ++ (filler 39999 ++ [ alu64 amov 0 (imm 0), exit ])
 abbrev callxc : List Insn
 callxc = [ lddw 1 4294967328, lddw2 1, callx 1, exit, alu64 amov 0 (imm 0), exit ]
 
+-- the base register: main sets r9 = r10; the callee stores through r9 into frame 0 and clobbers r9; the
+-- call restores r9 (r0 = 42 + (r9 - r10) = 42)
+abbrev r9frame : List Insn
+r9frame = [ alu64 amov 9 (reg 10), call 5, ldx 8 0 9 65528, alu64 amov 1 (reg 9), alu64 asub 1 (reg 10), alu64 aadd 0 (reg 1), exit
+          , alu64 amov 2 (imm 42), stx 8 9 2 65528, alu64 amov 9 (imm 0), exit ]
+
 abbrev runSt : List Insn → svm.sBPF.Isa.St
 runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0; tick = λ u. std.Option.some u }) 200000 (start (image ix0 db0))
 
 abbrev outOf : List Insn → List ℕ
 outOf c = elim (runSt c).stat [ svm.sBPF.Isa.halted ↦ 0 ∷ (runSt c).regs 0 ∷ [] | svm.sBPF.Isa.faulted ↦ 1 ∷ [] | svm.sBPF.Isa.running ↦ 2 ∷ [] ]
 
+-- the number of instructions executed until the machine stops (the CU LiteSVM charges)
+abbrev cfg0 : List Insn → svm.sBPF.Isa.Cfg
+cfg0 c = record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0; tick = λ u. std.Option.some u }
+
+unfoldable stepsTo : svm.sBPF.Isa.Cfg → ℕ → svm.sBPF.Isa.St → ℕ
+stepsTo c Prim.Native.Nat.zero s = 0
+stepsTo c (Prim.Native.Nat.suc n) s = elim s.stat [ svm.sBPF.Isa.running ↦ Prim.Native.Nat.suc (stepsTo c n (step c s)) | svm.sBPF.Isa.halted ↦ 0 | svm.sBPF.Isa.faulted ↦ 0 ]
+
+abbrev cuOf : List Insn → ℕ
+cuOf c = stepsTo (cfg0 c) 200000 (start (image ix0 db0))
+
 pub outs : List (List ℕ)
-outs = outOf nested ∷ outOf failc ∷ outOf callxc ∷ []
+outs = (outOf nested ++ (cuOf nested ∷ [])) ∷ (outOf failc ++ (cuOf failc ∷ [])) ∷ (outOf callxc ++ (cuOf callxc ∷ [])) ∷ (outOf r9frame ++ (cuOf r9frame ∷ [])) ∷ []
 
 pub outLong : List ℕ
 outLong = outOf longc
@@ -56,3 +73,5 @@ pub longcElf : List ℕ
 longcElf = elf longc
 pub callxcElf : List ℕ
 callxcElf = elf callxc
+pub r9frameElf : List ℕ
+r9frameElf = elf r9frame

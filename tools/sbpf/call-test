@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """call-test: sBPF internal calls on LiteSVM against the model (src/sBPF/CallTest.antt): nested calls get
-their own frames, exit in a callee returns, a call spans 40,000 instructions (the v3 verifier accepts it),
+their own frames, exit in a callee returns, r9 is inherited by the callee and restored on return (the
+base-register design: a callee stores into frame 0 through r9), a call spans 40,000 instructions (the v3 verifier accepts it),
 callx. Env: ANTT, HARNESS (tools/sbpf/harness/target/release/sbpf-harness), OUT."""
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
@@ -9,16 +10,22 @@ antt = os.environ.get("ANTT", "/home/ubuntu/build-tree/rattle-src/rattle/antt/ta
 def nf(name):
     r = subprocess.run([antt, "nf", "--whole", "src/sBPF/CallTest.antt", name], cwd=root, capture_output=True, text=True)
     return r.stdout.strip().splitlines()[-1]
-model = {"nested": "0 ∷ 101 ∷ []", "failc": "0 ∷ 7 ∷ []", "callxc": "0 ∷ 0 ∷ []", "longc": "0 ∷ 0 ∷ []"}
-got = nf("outs").replace(" ", ""); long = nf("outLong").replace(" ", "")
-assert got == "(0∷101∷[])∷(0∷7∷[])∷(0∷0∷[])∷[]" and long == "0∷0∷[]", (got, long)
+# the model: (halted, r0, instructions executed) per case, evaluated by antt nf
+toks = nf("outs").replace(" ", "").replace("(", "").replace(")", "").split("∷[]∷")
+rows = [list(map(int, t.replace("∷[]", "").split("∷"))) for t in toks if t.strip("[]")]
+names = ["nested", "failc", "callxc", "r9frame"]
+model = {n: (r[1], r[2]) for n, r in zip(names, rows)}
+long = nf("outLong").replace(" ", "")
+assert long == "0∷0∷[]", long
+model["longc"] = (0, 4)
 bad = 0
-for e, r0 in (("nested", 101), ("failc", 7), ("longc", 0), ("callxc", 0)):
+for e in ("nested", "failc", "longc", "callxc", "r9frame"):
     so = os.path.join(out, f"ct-{e}.so")
     subprocess.run([os.path.join(here, "emit"), "src/sBPF/CallTest.antt", f"{e}Elf", so], cwd=root, check=True, capture_output=True)
     fx = os.path.join(out, f"ct-{e}.json"); json.dump({"program": so, "features": "mainnet", "data": "", "accounts": []}, open(fx, "w"))
     r = json.loads(subprocess.run([H, fx], capture_output=True, text=True).stdout)
     lite = 0 if r["status"] == "ok" else int(str(r["err"]).split("Custom(")[1].rstrip(")")) if "Custom(" in str(r["err"]) else None
-    ok = lite == r0; bad += not ok
-    print(f"{e:7} litesvm r0 {lite} cu {r['cu']}  model halted r0 {r0}  {'AGREE' if ok else 'DIFFER'}")
+    r0, cu = model[e]
+    ok = lite == r0 and r["cu"] == cu; bad += not ok
+    print(f"{e:8} litesvm r0 {lite} cu {r['cu']}  model halted r0 {r0} steps {cu}  {'AGREE' if ok else 'DIFFER'}")
 sys.exit(1 if bad else 0)
