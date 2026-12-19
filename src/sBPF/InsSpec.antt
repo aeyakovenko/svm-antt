@@ -13,6 +13,7 @@ from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, i
 from svm.Contract use Eff, wfield, wlam, wzero, step, closeEffs
 from svm.Cpi use invoke
 from svm.Spl use TOKEN_PROGRAM, TOKEN_2022_PROGRAM
+from svm.Queue use Q, consume, capLimit
 
 -- ---- constants
 abbrev pub invalidInstructionData : ℕ
@@ -96,8 +97,14 @@ M_buffer = 400
 abbrev pub OP_DEPOSIT_INSURANCE : ℕ
 OP_DEPOSIT_INSURANCE = 8
 
+abbrev pub OP_WITHDRAW_INSURANCE : ℕ
+OP_WITHDRAW_INSURANCE = 9
+
 abbrev pub OP_DEPOSIT_BUFFER : ℕ
 OP_DEPOSIT_BUFFER = 24
+
+abbrev pub OP_WITHDRAW_BUFFER : ℕ
+OP_WITHDRAW_BUFFER = 25
 
 abbrev pub MAGIC_INS_POOL : ℕ
 MAGIC_INS_POOL = 0x50534E49
@@ -126,6 +133,9 @@ mintMismatchI = 503
 abbrev pub poolMismatch : ℕ
 poolMismatch = 504
 
+abbrev pub cooldownActive : ℕ
+cooldownActive = 505
+
 abbrev pub poolWipedOut : ℕ
 poolWipedOut = 508
 
@@ -135,8 +145,20 @@ sharesNonzero = 509
 abbrev pub minSharesNotMet : ℕ
 minSharesNotMet = 510
 
+abbrev pub withdrawNotRequested : ℕ
+withdrawNotRequested = 511
+
+abbrev pub withdrawExceedsRequest : ℕ
+withdrawExceedsRequest = 512
+
+abbrev pub withdrawTimerActive : ℕ
+withdrawTimerActive = 513
+
 abbrev pub withdrawAlreadyPending : ℕ
 withdrawAlreadyPending = 514
+
+abbrev pub minPayoutNotMet : ℕ
+minPayoutNotMet = 515
 
 abbrev pub POOL_SIZE : ℕ
 POOL_SIZE = 168
@@ -146,6 +168,9 @@ P_magic = 0
 
 abbrev pub P_poolKind : ℕ
 P_poolKind = 5
+
+abbrev pub P_cooldownSlots : ℕ
+P_cooldownSlots = 8
 
 abbrev pub P_totalShares : ℕ
 P_totalShares = 16
@@ -418,3 +443,93 @@ deposit core ix db = let k = kindOf ix db in
 
 -- ---- Op 2 Withdraw. Accounts: 0 pool (W), 1 receipt (W), 2 owner (S), 3 dex (W), 4 mkt (W),
 -- 5 destTok (W), 6 mint, 7 vaultPda (W), 8 tokProg, 9 percProg. Data [2, burn u64 (, minPayout u64)].
+
+unfoldable pub cashOff : ℕ → ℕ
+cashOff k = cond (eqb k 0) M_insurance M_buffer
+
+unfoldable pub withdrawOp : ℕ → ℕ
+withdrawOp k = cond (eqb k 0) OP_WITHDRAW_INSURANCE OP_WITHDRAW_BUFFER
+
+unfoldable pub qOf : Db → ℕ → Q
+qOf db r = record { pending = fld 8 db r R_pending; unlock = fld 8 db r R_unlock; reqSlot = fld 8 db r R_requestSlot; cap = fld 8 db r R_exitCap }
+
+unfoldable pub wCash : ℕ → Ix → Db → ℕ
+wCash k ix db = cond (liveMkt db (key ix 4) (key ix 9) (key ix 0)) (fld 8 db (key ix 4) (cashOff k)) 0
+
+unfoldable pub wCapLimit : Ix → Db → ℕ
+wCapLimit ix db = cond (ltb 0 (fld 8 db (key ix 0) P_withdrawDelaySlots)) (capLimit (qOf db (key ix 1)) (rd 8 ix.ixd 1)) (U64 - 1)
+
+unfoldable pub livePay : ℕ → Ix → Db → ℕ
+livePay k ix db = rd 8 ix.ixd 1 * wCash k ix db / fld 8 db (key ix 0) P_totalShares
+
+unfoldable pub payout : ℕ → Ix → Db → ℕ
+payout k ix db = cond (leb (livePay k ix db) (wCapLimit ix db)) (livePay k ix db) (wCapLimit ix db)
+
+unfoldable pub withdrawChecks : ℕ → Ix → Db → List (Bool × ℕ)
+withdrawChecks k ix db =
+  let p = key ix 0 in let r = key ix 1 in
+  let burn = rd 8 ix.ixd 1 in let minPay = cond (eqb (ixLen ix) 17) (rd 8 ix.ixd 9) 0 in
+  let curSh = fld 8 db r R_shares in let S = fld 8 db p P_totalShares in
+  let cd = fld 8 db p P_cooldownSlots in let delay = fld 8 db p P_withdrawDelaySlots in
+  let q = qOf db r in
+  (leb 10 (nAccs ix), invalidInstructionData)
+  ∷ std.List.◌++◌ (nonDup ix 0 10) (std.List.◌++◌
+  [ (leb 9 (ixLen ix), invalidInstructionData)
+  , (isWritable ix 0, invalidAccountData)
+  , (isWritable ix 1, invalidAccountData)
+  , (isSigner ix 2, missingRequiredSignature) ]
+  (std.List.◌++◌ (poolChecks ix db p) (std.List.◌++◌
+  [ (eqb (key ix 9) (fld 32 db p P_percolatorProg), progMismatch)
+  , (eqb (key ix 3) (fld 32 db p P_dex), dexMismatchI)
+  , (eqb (key ix 4) (fld 32 db p P_market), mktMismatch)
+  , (eqb (key ix 6) (fld 32 db p P_quoteMint), mintMismatchI) ]
+  (std.List.◌++◌ (receiptChecks ix db r p (key ix 2)) (std.List.◌++◌
+  [ (ltb 0 burn, invalidParams)
+  , (leb curSh S, nonzeroState)
+  , (leb burn curSh, insufficientFunds)
+  , (ltb 0 S, nonzeroState)
+  , (eqb cd 0 || ltb (fld 8 db r R_lastDepositSlot + cd) U64, arithmeticOverflow)
+  , (eqb cd 0 || leb (fld 8 db r R_lastDepositSlot + cd) ix.slot, cooldownActive)
+  , (eqb delay 0 || ltb 0 q.pending, withdrawNotRequested)
+  , (eqb delay 0 || leb burn q.pending, withdrawExceedsRequest)
+  , (eqb delay 0 || leb q.unlock ix.slot, withdrawTimerActive)
+  , (eqb delay 0 || mulDivOk burn q.cap q.pending, arithmeticOverflow) ]
+  (std.List.◌++◌ (mktLoads db (key ix 4) (key ix 9))
+  [ (mulDivOk burn (wCash k ix db) S, arithmeticOverflow)
+  , (leb minPay (payout k ix db), minPayoutNotMet) ]))))))
+
+unfoldable pub wLocal : Ix → Db → List Eff
+wLocal ix db =
+  let p = key ix 0 in let r = key ix 1 in let burn = rd 8 ix.ixd 1 in
+  let newSh = fld 8 db r R_shares - burn in let oldMin = fld 8 db r R_minShares in
+  [ wfield 8 r R_shares newSh
+  , wfield 8 r R_minShares (cond (eqb newSh 0) 0 (cond (leb oldMin newSh) oldMin newSh))
+  , wfield 8 p P_totalShares (fld 8 db p P_totalShares - burn) ]
+
+unfoldable pub wQueue : Ix → Db → List Eff
+wQueue ix db = let r = key ix 1 in let q' = consume (qOf db r) (rd 8 ix.ixd 1) in
+  cond (eqb (fld 8 db (key ix 0) P_withdrawDelaySlots) 0) []
+    (cond (eqb q'.pending 0)
+      [ wfield 8 r R_pending 0, wfield 8 r R_requestSlot 0, wfield 8 r R_unlock 0, wfield 8 r R_exitCap 0 ]
+      [ wfield 8 r R_pending q'.pending, wfield 8 r R_exitCap q'.cap ])
+
+unfoldable pub withdrawEffects : Ix → Db → List Eff
+withdrawEffects ix db = std.List.◌++◌ (wLocal ix db) (wQueue ix db)
+
+unfoldable pub payChecks : Ix → List (Bool × ℕ)
+payChecks ix =
+  [ (isWritable ix 3, invalidAccountData)
+  , (isWritable ix 4, invalidAccountData)
+  , (isWritable ix 5, invalidAccountData)
+  , (isWritable ix 7, invalidAccountData)
+  , (tokProgOk (key ix 8), invalidTokenProg) ]
+
+unfoldable pub withdrawCpi : ℕ → Ix → ℕ → Ix
+withdrawCpi k ix amt = coreIx ix (key ix 9)
+  [ key ix 3, key ix 4, key ix 0, key ix 5, key ix 6, key ix 7, key ix 8 ]
+  [ key ix 3, key ix 4, key ix 5, key ix 7 ] [ key ix 0 ] (withdrawOp k) amt
+
+unfoldable pub withdraw : (Ix → Db → Res Db) → Ix → Db → Res Db
+withdraw core ix db = let k = kindOf ix db in let pay = payout k ix db in
+  bind (step (withdrawChecks k ix db) (withdrawEffects ix db) db) (λ db1.
+    cond (ltb 0 pay) (bind (step (payChecks ix) [] db1) (λ db2. invoke core ix.prog (withdrawCpi k ix pay) db2)) (ok db1))

@@ -15,7 +15,9 @@ M = defs(src)
 want = ['U64', 'len', 'mulDivOk', 'poolChecks', 'receiptChecks', 'nonDup', 'kindOf', 'mktLoads', 'liveMkt', 'satAdd', 'tNav', 'dNav',
         'closeChecks', 'closeReceipt', 'reqNav', 'requestChecks', 'requestEffects', 'requestWithdraw',
         'cancelChecks', 'cancelEffects', 'cancel',
-        'tokProgOk', 'minted', 'newTotal', 'depositOp', 'coreIx', 'depositChecks', 'depositEffects', 'depositCpi', 'deposit']
+        'tokProgOk', 'minted', 'newTotal', 'depositOp', 'coreIx', 'depositChecks', 'depositEffects', 'depositCpi', 'deposit',
+        'cashOff', 'withdrawOp', 'qOf', 'wCash', 'wCapLimit', 'livePay', 'payout', 'withdrawChecks', 'wLocal', 'wQueue', 'withdrawEffects',
+        'payChecks', 'withdrawCpi', 'withdraw']
 body = '\n\n'.join(M[w] for w in want)
 used = set(re.findall(r'[A-Za-z_][A-Za-z0-9_]*', body))
 consts = []
