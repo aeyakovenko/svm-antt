@@ -12,7 +12,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Db, Ix, key, isWritable, nAccs, Res, ok, err, bind
-from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, wfld, wkey, wlam, ev, b2n, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, cle, ceq
+from svm.sBPF.Prog use Op, KRef, Val, Prog, Loc, wfld, wkey, wlam, invoke, ev, b2n, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, cle, ceq
 from svm.sBPF.Sim use Ctx, envOf, Same
 
 pub data Fact : Type 0 where
@@ -138,6 +138,8 @@ postA F (wfld i w (lit n) v) = wrF i (n + w) ++ F
 postA F (wfld i w o v) = chF i ++ F
 postA F (wkey i o r) = wrF i (o + 32) ++ F
 postA F (wlam i v) = fN (suc i) ∷ F
+-- a CPI kills every fact: the callee may realloc, write data and lamports, and assign what it owns
+postA F (invoke pid ms ds sd) = []
 postA F p = F
 
 pub withDb-inv : (L : Loc) (r : Res Db) (b : svm.sBPF.Prog.PS) → svm.sBPF.Prog.withDb L r ≡ ok b → (d : Db) × (r ≡ ok d)
@@ -190,4 +192,5 @@ postA-ok X db L (wlam i v) F r sm f h =
   let t = svm.Account.bind-ok (ev (envOf X) db L v) (λ x. bind (svm.sBPF.Prog.accChk X.ix i) (λ kk. ok (svm.Account.upd db kk (record (db kk) { lamports = x }), L))) r h in
   let t2 = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ kk. ok (svm.Account.upd db kk (record (db kk) { lamports = t.0 }), L)) r t.2 in
   (omega (svm.sBPF.Correct.accChk-inv X.ix i t2.0 t2.1).0, f)
+postA-ok X db L (invoke pid ms ds sd) F r sm f h = tt
 postA-ok X db L p F r sm f h = f
