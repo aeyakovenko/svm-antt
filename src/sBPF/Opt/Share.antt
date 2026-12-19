@@ -160,3 +160,21 @@ aliasReqs k (suc n) = (aliasReq k, fN (suc k) ∷ []) ∷ aliasReqs (suc k) n
 -- mulDivF's shared body (as the unrolled program contains it), assuming nothing
 abbrev pub mdTpl : ℕ → Tpl
 mdTpl ec = (svm.sBPF.Opt.Unroll.unrollP (svm.sBPF.Opt.MulDivF.mdCore ec), [])
+
+-- ---- every CPI that occurs at least twice (after Opt.Hoist), as a template assuming nothing
+unfoldable pub invs : Prog → List Prog
+invs (seq p q) = std.List.◌++◌ (invs p) (invs q)
+invs (ite v p q) = std.List.◌++◌ (invs p) (invs q)
+invs (invoke pid ms ds sd) = invoke pid ms ds sd ∷ []
+invs p = []
+
+unfoldable pub cnt : Prog → List Prog → ℕ
+cnt x [] = 0
+cnt x (y ∷ ys) = cond (eqP x y) (suc (cnt x ys)) (cnt x ys)
+
+unfoldable pub dupT : List Prog → List Prog → List Tpl
+dupT all [] = []
+dupT all (x ∷ xs) = cond (native.Bool.leb 2 (cnt x all) && eqb (cnt x xs) 0) ((x, []) ∷ dupT all xs) (dupT all xs)
+
+abbrev pub invTpl : Prog → List Tpl
+invTpl q = dupT (invs q) (invs q)

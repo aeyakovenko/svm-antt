@@ -10,6 +10,7 @@ pub mod Frame
 pub mod Rename
 pub mod Pure
 pub mod Outline
+pub mod Hoist
 pub mod MulDivF
 pub mod Pipeline
 pub mod Share
