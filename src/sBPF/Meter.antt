@@ -17,3 +17,7 @@ closeRun cu = svm.Runtime.Machine.runCodeM svm.Runtime.Pda.sha-inhabited (5 ∷ 
 -- ComputationalBudgetExceeded (the event's charge)
 pub meterClose : List (List ℕ)
 meterClose = cuOf (closeRun 1192) ∷ cuOf (closeRun 1191) ∷ cuOf (closeRun 1092) ∷ []
+
+-- the static worst-case instruction counts (evaluated by tools/sbpf/meter-check)
+pub insSteps : List ℕ
+insSteps = svm.sBPF.CorrectP.insnP svm.sBPF.InsFull.insFull ∷ native.List.length svm.sBPF.Prologue.body6 ∷ svm.sBPF.Prologue.prologueB 0 ∷ []

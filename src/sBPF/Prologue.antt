@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Nat use add_assoc, add-zero, zero-add
 from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, leb-eq-true_iff
-from native.List use length, length-append, replicate, length-replicate
+from native.List use length, length-append, replicate, length-replicate, take
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
@@ -421,7 +421,7 @@ abbrev pub Hd : svm.sBPF.Sim.Ctx → ℕ → St → Type 0
 Hd X j s = Wk X j s × ((s.regs 3 ≡ svm.sBPF.Sim.MMI + sa X j) × (s.regs 4 ≡ j) × (j ≤ nAccs X.ix))
 
 pub walk-head : (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Hoare.In C 5 Pwalk → (j : ℕ) (s : St) → s.pc ≡ 5 → Hd X j s
-  → (t : St) × svm.sBPF.Hoare.Reach C s t
+  → (t : St) × svm.sBPF.CorrectP.RB C s t 1
       × (((t.pc ≡ 32) × Hd X j t × (leb (nAccs X.ix) j ≡ true)) ⊎ ((t.pc ≡ 6) × Hd X j t × (ltb j (nAccs X.ix) ≡ true)))
 unfolding svm.sBPF.Isa.fetch
 walk-head X C h j s e z =
@@ -432,57 +432,62 @@ walk-head X C h j s e z =
   where
     go : (b : Bool) → leb (nAccs X.ix) j ≡ b → svm.sBPF.Isa.fetch C.code s.pc ≡ some (jmp svm.sBPF.Isa.jge 4 (reg 2) 26)
       → svm.sBPF.Isa.cnd svm.sBPF.Isa.jge (s.regs 4) (svm.sBPF.Isa.operand s.regs (reg 2)) ≡ leb (nAccs X.ix) j
-      → (t : St) × svm.sBPF.Hoare.Reach C s t
+      → (t : St) × svm.sBPF.CorrectP.RB C s t 1
           × (((t.pc ≡ 32) × Hd X j t × (leb (nAccs X.ix) j ≡ true)) ⊎ ((t.pc ≡ 6) × Hd X j t × (ltb j (nAccs X.ix) ≡ true)))
     go true eb fj ci =
       let u = record s { pc = 32 } in
       let su : svm.sBPF.Isa.step C s ≡ u = svm.sBPF.Hoare.step-exec C s _ h.1 z.0.0 fj
         ∙ svm.sBPF.Hoare.exec-jmp-t C s svm.sBPF.Isa.jge 4 (reg 2) 26 32 (ci ∙ eb) (svm.sBPF.Hoare.jtgt-fwd s.pc 26 omega ∙ ap some (rw e refl)) in
-      (u, (1, unfold svm.sBPF.Isa.run in su), inl (refl, z, eb))
+      (u, svm.sBPF.CorrectP.rb-one C s u su, inl (refl, z, eb))
     go false eb fj ci =
       let u = record s { pc = 6 } in
       let su : svm.sBPF.Isa.step C s ≡ u = svm.sBPF.Hoare.step-exec C s _ h.1 z.0.0 fj
         ∙ svm.sBPF.Hoare.exec-jmp-f C s svm.sBPF.Isa.jge 4 (reg 2) 26 (ci ∙ eb) ∙ ap (λ x. record s { pc = suc x }) e in
-      (u, (1, unfold svm.sBPF.Isa.run in su), inr (refl, z, (ltb-eq-true_iff j (nAccs X.ix)).1 (omega (svm.sBPF.Correct.leb-f eb))))
+      (u, svm.sBPF.CorrectP.rb-one C s u su, inr (refl, z, (ltb-eq-true_iff j (nAccs X.ix)).1 (omega (svm.sBPF.Correct.leb-f eb))))
 
-abbrev pub WOut : svm.sBPF.Sim.Ctx → Cfg → St → Type 0
-WOut X C s = svm.sBPF.CorrectP.Out C s 32 (λ t. Wk X (nAccs X.ix) t × (t.regs 3 ≡ svm.sBPF.Sim.MMI + sa X (nAccs X.ix))) (λ t. ⊥)
+abbrev pub WOut : svm.sBPF.Sim.Ctx → Cfg → St → ℕ → Type 0
+WOut X C s b = svm.sBPF.CorrectP.OutB C s 32 b (λ t. Wk X (nAccs X.ix) t × (t.regs 3 ≡ svm.sBPF.Sim.MMI + sa X (nAccs X.ix))) (λ t. ⊥)
 
-pub walk-exit : (X : svm.sBPF.Sim.Ctx) (C : Cfg) (j : ℕ) (s t : St) → svm.sBPF.Hoare.Reach C s t → t.pc ≡ 32 → Hd X j t → leb (nAccs X.ix) j ≡ true → WOut X C s
-walk-exit X C j s t r p z l =
+pub walk-exit : (X : svm.sBPF.Sim.Ctx) (C : Cfg) (j b : ℕ) (s t : St) → svm.sBPF.CorrectP.RB C s t b → t.pc ≡ 32 → Hd X j t → leb (nAccs X.ix) j ≡ true → WOut X C s b
+walk-exit X C j b s t r p z l =
   let ej : j ≡ nAccs X.ix = omega (svm.sBPF.Correct.leb-t l, z.1.2) in
   (t, r, inl (p, std.Path.subst (λ x. Wk X x t × (t.regs 3 ≡ svm.sBPF.Sim.MMI + sa X x)) ej (z.0, z.1.0)))
 
+pub fwd-body6 : svm.sBPF.StepB.fwdC body6 ≡ true
+unfolding svm.sBPF.StepB.fwdC svm.sBPF.StepB.fwdI
+fwd-body6 = refl
+
 pub walk : (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → svm.sBPF.Hoare.In C 5 Pwalk
-  → (f j : ℕ) (s : St) → s.pc ≡ 5 → Hd X j s → nAccs X.ix ≤ j + f → WOut X C s
+  → (f j : ℕ) (s : St) → s.pc ≡ 5 → Hd X j s → nAccs X.ix ≤ j + f → WOut X C s (1 + f * (length body6 + 2))
 unfolding svm.sBPF.Isa.fetch
 walk X C wx co h zero j s e z lb =
   let hd = walk-head X C h j s e z in
   go hd.0 hd.1 hd.2
   where
-    go : (t : St) → svm.sBPF.Hoare.Reach C s t
-      → (((t.pc ≡ 32) × Hd X j t × (leb (nAccs X.ix) j ≡ true)) ⊎ ((t.pc ≡ 6) × Hd X j t × (ltb j (nAccs X.ix) ≡ true))) → WOut X C s
-    go t r (inl (p, zz, l)) = walk-exit X C j s t r p zz l
+    go : (t : St) → svm.sBPF.CorrectP.RB C s t 1
+      → (((t.pc ≡ 32) × Hd X j t × (leb (nAccs X.ix) j ≡ true)) ⊎ ((t.pc ≡ 6) × Hd X j t × (ltb j (nAccs X.ix) ≡ true))) → WOut X C s (1 + zero * (length body6 + 2))
+    go t r (inl (p, zz, l)) = walk-exit X C j _ s t (r.0, std.Path.subst (λ q. r.0 ≤ 1 + q) (sym (native.Nat.zero-mul (length body6 + 2))) r.1, r.2) p zz l
     go t r (inr (p, zz, l)) = absurd (omega (lb, lt-of l))
 walk X C wx co h (suc f) j s e z lb =
   let hd = walk-head X C h j s e z in
   go hd.0 hd.1 hd.2 (λ s' e' z' lb'. walk X C wx co h f (suc j) s' e' z' lb')
   where
-    go : (t : St) → svm.sBPF.Hoare.Reach C s t
+    go : (t : St) → svm.sBPF.CorrectP.RB C s t 1
       → (((t.pc ≡ 32) × Hd X j t × (leb (nAccs X.ix) j ≡ true)) ⊎ ((t.pc ≡ 6) × Hd X j t × (ltb j (nAccs X.ix) ≡ true)))
-      → ((s' : St) → s'.pc ≡ 5 → Hd X (suc j) s' → nAccs X.ix ≤ suc j + f → WOut X C s')
-      → WOut X C s
-    go t r (inl (p, zz, l)) ih = walk-exit X C j s t r p zz l
+      → ((s' : St) → s'.pc ≡ 5 → Hd X (suc j) s' → nAccs X.ix ≤ suc j + f → WOut X C s' (1 + f * (length body6 + 2)))
+      → WOut X C s (1 + suc f * (length body6 + 2))
+    go t r (inl (p, zz, l)) ih = walk-exit X C j _ s t (r.0, omega r.1, r.2) p zz l
     go t r (inr (p, zz, l)) ih =
       let hb : svm.sBPF.Hoare.In C 6 body6 =
         svm.sBPF.Hoare.in-eq C _ 6 body6 (svm.sBPF.Hoare.in-l C (5 + 1) body6 [ ja 65509 ] (svm.sBPF.Hoare.in-r C 5 [ jmp svm.sBPF.Isa.jge 4 (reg 2) 26 ] (body6 ++ [ ja 65509 ]) h)) omega in
-      let bo = body-ok X C j 6 (λ q. ⊥) wx co hb t p (zz.0, (zz.1.0, zz.1.1, lt-of l)) in
-      go2 bo.0 (svm.sBPF.Hoare.reach-trans C s t bo.0 r bo.1) bo.2 ih
+      let bo = svm.sBPF.StepB.specB-run C 6 body6 _ _ (λ q. ⊥) hb fwd-body6 (λ s z. (z.0.0, z.0.1)) (λ t z. z.0.0) (λ t z. absurd z)
+        (body-ok X (record C { code = take (6 + length body6) C.code }) j 6 (λ q. ⊥) wx co (svm.sBPF.StepB.in-take C 6 body6 hb)) t p (zz.0, (zz.1.0, zz.1.1, lt-of l)) in
+      go2 bo.0 (svm.sBPF.CorrectP.rb-trans C s t bo.0 1 (length body6) r (bo.1, bo.2, bo.3)) bo.4 ih
       where
-        go2 : (u : St) → svm.sBPF.Hoare.Reach C s u
+        go2 : (u : St) → svm.sBPF.CorrectP.RB C s u (1 + length body6)
           → (((u.pc ≡ 6 + length body6) × (Wk X (suc j) u × ((u.regs 3 ≡ svm.sBPF.Sim.MMI + sa X (suc j)) × (u.regs 4 ≡ suc j) × (j < nAccs X.ix)))) ⊎ ⊥)
-          → ((s' : St) → s'.pc ≡ 5 → Hd X (suc j) s' → nAccs X.ix ≤ suc j + f → WOut X C s')
-          → WOut X C s
+          → ((s' : St) → s'.pc ≡ 5 → Hd X (suc j) s' → nAccs X.ix ≤ suc j + f → WOut X C s' (1 + f * (length body6 + 2)))
+          → WOut X C s (1 + suc f * (length body6 + 2))
         go2 u ru (inr b) ih2 = absurd b
         go2 u ru (inl (pu, w)) ih2 =
           let fj : svm.sBPF.Isa.fetch C.code u.pc ≡ some (ja 65509) = svm.sBPF.Hoare.in-at C 5 Pwalk 26 u h (pu ∙ omega) omega in
@@ -490,7 +495,10 @@ walk X C wx co h (suc f) j s e z lb =
           let su : svm.sBPF.Isa.step C u ≡ u2 = svm.sBPF.Hoare.step-exec C u _ h.1 w.0.0 fj
             ∙ svm.sBPF.Hoare.exec-ja C u 65509 5 (svm.sBPF.Hoare.jtgt-bwd u.pc 27 omega omega (omega pu) ∙ ap some (rw pu omega)) in
           let w2 = ih2 u2 refl (w.0, (w.1.0, w.1.1, omega w.1.2)) (omega lb) in
-          (w2.0, svm.sBPF.Hoare.reach-trans C s u2 w2.0 (svm.sBPF.Hoare.reach-trans C s u u2 ru (1, unfold svm.sBPF.Isa.run in su)) w2.1, w2.2)
+          let sm : suc f * (length body6 + 2) ≡ f * (length body6 + 2) + (length body6 + 2) = native.Nat.suc-mul f (length body6 + 2) in
+          let rv = svm.sBPF.CorrectP.rb-trans C s u2 w2.0 (1 + length body6 + 1) (1 + f * (length body6 + 2))
+                     (svm.sBPF.CorrectP.rb-trans C s u u2 (1 + length body6) 1 ru (svm.sBPF.CorrectP.rb-one C u u2 su)) w2.1 in
+          (w2.0, (rv.0, rw sm (omega rv.1), rv.2), w2.2)
 
 -- a frame store via r10 (stack of full size)
 pub spec-stw : (C : Cfg) (o r b : ℕ) (P Q R : St → Type 0) → b + 8 ≤ 4096 → svm.sBPF.Hoare.In C o [ stx 8 10 r (61440 + b) ]
@@ -631,30 +639,42 @@ tr-ok X C R wx co sm h =
          sm, (λ m. omega)))))))))
 
 -- ---- THE PROLOGUE: from the entry state to the relation with the pre-state and all-zero locals
-pub prologue-ok : (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → svm.sBPF.Sim.Same X.db0 X.db0
+-- the prologue: init, the walk over the accounts (one round each), the instruction-data pointers
+abbrev pub prologueB : ℕ → ℕ
+prologueB n = length Pinit + (1 + n * (length body6 + 2)) + length Ptr
+
+pub prologue-okB : (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → svm.sBPF.Sim.Same X.db0 X.db0
   → svm.sBPF.Hoare.In C 0 svm.sBPF.Compile.prologue → (s : St) → s.pc ≡ 0 → Start X s
-  → (t : St) × svm.sBPF.Hoare.Reach C s t × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
-prologue-ok X C wx co sm h s e z =
+  → (t : St) × svm.sBPF.CorrectP.RB C s t (prologueB (nAccs X.ix)) × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
+unfolding svm.sBPF.StepB.fwdC svm.sBPF.StepB.fwdI
+prologue-okB X C wx co sm h s e z =
   let h0 : svm.sBPF.Hoare.In C 0 (Pinit ++ (Pwalk ++ Ptr)) = rw prologue-shape at h in
   let hI = svm.sBPF.Hoare.in-l C 0 Pinit (Pwalk ++ Ptr) h0 in
   let hW : svm.sBPF.Hoare.In C 5 Pwalk = svm.sBPF.Hoare.in-l C 5 Pwalk Ptr (svm.sBPF.Hoare.in-r C 0 Pinit (Pwalk ++ Ptr) h0) in
   let hT : svm.sBPF.Hoare.In C 32 Ptr = svm.sBPF.Hoare.in-r C 5 Pwalk Ptr (svm.sBPF.Hoare.in-r C 0 Pinit (Pwalk ++ Ptr) h0) in
-  go1 hW hT (init-ok X C (λ q. ⊥) wx co hI s e z)
+  let i1 = svm.sBPF.StepB.specB-run C 0 Pinit (Start X) (Hd X 0) (λ q. ⊥) hI refl (λ s z. (z.0, z.1)) (λ t z. z.0.0) (λ t z. absurd z)
+    (init-ok X (record C { code = take (0 + length Pinit) C.code }) (λ q. ⊥) wx co (svm.sBPF.StepB.in-take C 0 Pinit hI)) s e z in
+  go1 hW hT i1.0 (i1.1, i1.2, i1.3) i1.4
   where
-    go1 : svm.sBPF.Hoare.In C 5 Pwalk → svm.sBPF.Hoare.In C 32 Ptr
-      → ((t : St) × svm.sBPF.Hoare.Reach C s t × (((t.pc ≡ 0 + length Pinit) × Hd X 0 t) ⊎ ⊥))
-      → (t : St) × svm.sBPF.Hoare.Reach C s t × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
-    go1 hW hT (t, rt, inr b) = absurd b
-    go1 hW hT (t, rt, inl (pt, hd)) = go2 (walk X C wx co hW (nAccs X.ix) 0 t (pt ∙ omega) hd omega)
+    go1 : svm.sBPF.Hoare.In C 5 Pwalk → svm.sBPF.Hoare.In C 32 Ptr → (t : St) → svm.sBPF.CorrectP.RB C s t (length Pinit)
+      → (((t.pc ≡ 0 + length Pinit) × Hd X 0 t) ⊎ ⊥)
+      → (t : St) × svm.sBPF.CorrectP.RB C s t (prologueB (nAccs X.ix)) × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
+    go1 hW hT t rt (inr b) = absurd b
+    go1 hW hT t rt (inl (pt, hd)) = go2 (walk X C wx co hW (nAccs X.ix) 0 t (pt ∙ omega) hd omega)
       where
-        go2 : WOut X C t → (v : St) × svm.sBPF.Hoare.Reach C s v × (v.pc ≡ 38) × Rep X X.db0 (λ m. 0) v
+        go2 : WOut X C t (1 + nAccs X.ix * (length body6 + 2)) → (v : St) × svm.sBPF.CorrectP.RB C s v (prologueB (nAccs X.ix)) × (v.pc ≡ 38) × Rep X X.db0 (λ m. 0) v
         go2 (u, ru, inr b) = absurd b
-        go2 (u, ru, inl (pu, q)) = go3 (tr-ok X C (λ q. ⊥) wx co sm hT u pu q)
-          where
-            go3 : ((v : St) × svm.sBPF.Hoare.Reach C u v × (((v.pc ≡ 32 + length Ptr) × Rep X X.db0 (λ m. 0) v) ⊎ ⊥))
-              → (v : St) × svm.sBPF.Hoare.Reach C s v × (v.pc ≡ 38) × Rep X X.db0 (λ m. 0) v
-            go3 (v, rv, inr b) = absurd b
-            go3 (v, rv, inl (pv, rp)) = (v, svm.sBPF.Hoare.reach-trans C s u v (svm.sBPF.Hoare.reach-trans C s t u rt ru) rv, pv ∙ omega, rp)
+        go2 (u, ru, inl (pu, q)) =
+          let w = svm.sBPF.StepB.specB-run C 32 Ptr _ (Rep X X.db0 (λ m. 0)) (λ q. ⊥) hT refl (λ s z. (z.0.0, z.0.1)) (λ t z. z.0) (λ t z. absurd z)
+            (tr-ok X (record C { code = take (32 + length Ptr) C.code }) (λ q. ⊥) wx co sm (svm.sBPF.StepB.in-take C 32 Ptr hT)) u pu q in
+          elim w.4
+            [ inr b ↦ absurd b
+            | inl (pv, rp) ↦ (w.0, svm.sBPF.CorrectP.rb-trans C s u w.0 _ _ (svm.sBPF.CorrectP.rb-trans C s t u _ _ rt ru) (w.1, w.2, w.3), pv ∙ omega, rp) ]
+
+pub prologue-ok : (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → svm.sBPF.Sim.Same X.db0 X.db0
+  → svm.sBPF.Hoare.In C 0 svm.sBPF.Compile.prologue → (s : St) → s.pc ≡ 0 → Start X s
+  → (t : St) × svm.sBPF.Hoare.Reach C s t × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
+prologue-ok X C wx co sm h s e z = let r = prologue-okB X C wx co sm h s e z in (r.0, (r.1.0, r.1.2), r.2, r.3)
 
 -- ==== M4: THE COMPILER IS CORRECT ====
 -- For every well-formed program p and well-formed input (Agave's limits), the sBPF machine running

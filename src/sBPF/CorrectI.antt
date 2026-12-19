@@ -641,15 +641,15 @@ pub out-rt : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime
 out-rt X p t (inl h) = inl h
 out-rt X p t (inr f) = inr f.0
 
-pub epi-ok : {sm : Bool} {K : ℕ} → (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (cp : CPT) (p : Prog) (s0 t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
-  → svm.sBPF.Hoare.Reach (CfgI S ro p) s0 t
+pub epi-ok : {sm : Bool} {K : ℕ} → (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (cp : CPT) (p : Prog) (b : ℕ) (s0 t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
+  → svm.sBPF.StepB.RBH (CfgI S ro p) s0 t b
   → (((t.pc ≡ 38 + length (svm.sBPF.Compile.cp p)) × PostI sm K X cp true p X.db0 (λ m. 0) t) ⊎ FailI sm X p X.db0 (λ m. 0) t)
   → svm.sBPF.Hoare.In (CfgI S ro p) (38 + length (svm.sBPF.Compile.cp p)) [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ]
-  → (u : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.Hoare.Reach (CfgI S ro p) s0 u × OutR sm X p u
+  → (u : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.StepB.RBH (CfgI S ro p) s0 u (b + 2) × OutR sm X p u
 unfolding svm.sBPF.Prog.runP svm.sBPF.Isa.fetch
-epi-ok {sm = sm} S ro X cp p s0 t rt (inr (inl fl)) hE = (t, rt, inl (fl.0, inr (rw fl.1 refl)))
-epi-ok {sm = sm} S ro X cp p s0 t rt (inr (inr f)) hE = (t, rt, inr (f.0, fr-map sm _ _ (λ z. (z.0, rw z.1 refl)) f.1))
-epi-ok {sm = sm} S ro X cp p s0 t rt (inl (pt, ps)) hE =
+epi-ok {sm = sm} S ro X cp p b s0 t rt (inr (inl fl)) hE = (t, (rt.0, omega rt.1, rt.2), inl (fl.0, inr (rw fl.1 refl)))
+epi-ok {sm = sm} S ro X cp p b s0 t rt (inr (inr f)) hE = (t, (rt.0, omega rt.1, rt.2), inr (f.0, fr-map sm _ _ (λ z. (z.0, rw z.1 refl)) f.1))
+epi-ok {sm = sm} S ro X cp p b s0 t rt (inl (pt, ps)) hE =
   let C = CfgI S ro p in
   let E : List svm.sBPF.Isa.Insn = [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ] in
   let f0 : svm.sBPF.Isa.fetch C.code t.pc ≡ std.Option.some (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0)) = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) E 0 t hE (pt ∙ omega) omega in
@@ -659,7 +659,7 @@ epi-ok {sm = sm} S ro X cp p s0 t rt (inl (pt, ps)) hE =
   let f1 : svm.sBPF.Isa.fetch C.code t1.pc ≡ std.Option.some svm.sBPF.Isa.exit = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) E 1 t1 hE (ap suc pt ∙ omega) omega in
   let t2 = record t1 { stat = svm.sBPF.Isa.halted } in
   let a2 : svm.sBPF.Isa.step C t1 ≡ t2 = svm.sBPF.Hoare.step-exec C t1 _ hE.1 ps.2.0 f1 ∙ svm.sBPF.Hoare.exec-exit C t1 ps.2.1 in
-  (t2, svm.sBPF.Hoare.reach-trans C _ t t2 rt (2, unfold svm.sBPF.Isa.run in rw (a1, a2) refl),
+  (t2, svm.sBPF.StepB.rbh-trans C _ t t2 b 2 rt (2, omega, unfold svm.sBPF.Isa.run in rw (a1, a2) refl),
    inl (refl, inl (ps.0.0, rw ps.1 refl, unfold svm.sBPF.Isa.setR in refl, ps.2.3)))
 
 pub compile-ok-I : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog)
@@ -700,9 +700,9 @@ compile-ok-I S call tx stack ro X p h0 wx lam nx hs ht cr ck okh i0 =
       let pre : PreI false 0 X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) true X.db0 (λ m. 0) u1 =
         (pr.3, r.2.0, r.2.1, (λ e. std.Path.subst (λ a. svm.sBPF.RtLift.AgB X.ix a X.db0) (sym r.2.2) (svm.sBPF.RtLift.agb-refl X.ix X.db0)), ff) in
       let body = cpI-ok S call tx stack ro X (svm.sBPF.Compile.compile p) p 38 true X.db0 (λ m. 0) wx nx hs ht cr ck okh hB u1 pr.2 pre in
-      let e = epi-ok S ro X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) p _ body.0
-        (svm.sBPF.Hoare.reach-trans (CfgI S ro p) _ u1 body.0 reach1 body.1) body.2 hE in
-      (e.0, e.1, out-rt X p e.0 e.2)
+      let rr = svm.sBPF.Hoare.reach-trans (CfgI S ro p) _ u1 body.0 reach1 body.1 in
+      let e = epi-ok S ro X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) p rr.0 _ body.0 (rr.0, omega, rr.1) body.2 hE in
+      (e.0, (e.1.0, e.1.2), out-rt X p e.0 e.2)
 
 -- ---- THE INSURANCE MODULE (all six ops, ops 0-2 with their CPIs) meets okI
 pub insFull-okI : okI true svm.sBPF.InsFull.insFull ≡ true

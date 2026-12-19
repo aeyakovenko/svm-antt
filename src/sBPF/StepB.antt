@@ -520,3 +520,10 @@ mod _ {H : Type 0} where
     → svm.sBPF.Hoare.Spec (record C { code = take (o + length c) C.code }) o c P Q R → SpecB C o c (length c) P Q R
   unfolding isRunS
   specB-run C o c P Q R h hc hp hq hr sp = specB-fwd C o c P Q R h hc hp (λ t q. rw (hq t q) refl) hr sp
+
+  -- a run of at most b steps
+  abbrev pub RBH : CfgH H → StH H → StH H → ℕ → Type 0
+  RBH C s t b = (m : ℕ) × (m ≤ b) × (run C m s ≡ t)
+
+  pub rbh-trans : (C : CfgH H) (s t u : StH H) (a b : ℕ) → RBH C s t a → RBH C t u b → RBH C s u (a + b)
+  rbh-trans C s t u a b x y = (x.0 + y.0, omega (x.1, y.1), svm.sBPF.Hoare.run-add C x.0 y.0 s ∙ ap (run C y.0) x.2 ∙ y.2)

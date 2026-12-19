@@ -10,4 +10,8 @@ r = subprocess.run([antt, "nf", "--whole", "src/sBPF/Meter.antt", "meterClose"],
 out = r.stdout.strip().splitlines()[-1]
 want = "(0 ∷ 0 ∷ []) ∷ (1 ∷ 446676598784 ∷ []) ∷ (1 ∷ 433791696896 ∷ []) ∷ []"
 print("model:", out)
-sys.exit(0 if out.replace(" ", "") == want.replace(" ", "") else 1)
+ok = out.replace(" ", "") == want.replace(" ", "")
+# the static worst-case counts: insnP insFull, the walk's body6, the prologue without accounts
+r2 = subprocess.run([antt, "nf", "--whole", "src/sBPF/Meter.antt", "insSteps"], cwd=root, capture_output=True, text=True)
+print("insnP insFull, |body6|, prologueB 0:", r2.stdout.strip().splitlines()[-1])
+sys.exit(0 if ok else 1)

@@ -64,8 +64,9 @@ pub deposit-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runt
   → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.CorrectS.RtOutS X svm.sBPF.InsFull.insFull t
     × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
 deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
-  svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
-    (insFull-okAt-dep X S tx stack op da X.db0 (λ m. 0)) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb)
+  let r = svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
+    (insFull-okAt-dep X S tx stack op da X.db0 (λ m. 0)) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb) in
+  (r.0, r.2, r.3, r.4)
 
 -- ==== THE SHIPPED MODULE IS THE PILOT ON OPS 3+: for an op byte past 2 the whole module's Prog runs as
 -- svm.sBPF.Ins.insProg (CloseReceipt / RequestWithdraw / CancelWithdraw / reject), whose result is the
