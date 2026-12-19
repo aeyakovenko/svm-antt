@@ -13,8 +13,12 @@
 --     the end-of-instruction deserialization then sets the length the program left in the header
 --     (`Runtime.Ixn.setLen`), so the growth is kept only if the program also raised data_len;
 --     after such a growth, loads up to the reserved space succeed.
--- Accesses reaching past the reserved space are not account data (they land in Serial's next
--- metadata range: `Sbf.Load`); they are reported as ProgramFailedToComplete here.
+-- An access that STRADDLES the end of the reserved space faults (no single region holds it; vm.rs
+-- leaves it a plain AccessViolation: ProgramFailedToComplete). An access wholly past it is NOT
+-- account data: it lands in the serialized metadata that follows (alignment padding, rent epoch,
+-- the next account's header: `Serial`, `Sbf.Load`), which is mapped and writable, so mainnet
+-- does not fault there (tested: pup-store-at-reserved-end); it is reported as `OUTSIDE_DATA`
+-- here, for the caller to resolve against the serialized input.
 from Prim.Native.Nat use ℕ, ◌+◌
 from native.Bool use leb, eqb, eqb-eq-true_iff
 from native.List use length
@@ -22,8 +26,16 @@ from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.Path use refl, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, wr
 from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind, upd, upd-same, upd-other, eqb-refl
-from svm.Runtime.Err use INVALID_REALLOC, ACCOUNT_DATA_TOO_SMALL, PROGRAM_FAILED_TO_COMPLETE
+from svm.Runtime.Err use INVALID_REALLOC, ACCOUNT_DATA_TOO_SMALL, PROGRAM_FAILED_TO_COMPLETE, rt
 from svm.Runtime.Ixn use MAX_INCREASE, MAX_LEN, canChange, resize, LiveOf
+
+-- model-internal marker: the access is not to account data (see above)
+abbrev pub OUTSIDE_DATA : ℕ
+OUTSIDE_DATA = rt 998
+
+-- past the reserved space: wholly (metadata) or straddling (fault)
+abbrev pub past : ℕ → ℕ → ℕ → ℕ
+past n0 off n = cond (leb (n0 + MAX_INCREASE) off) OUTSIDE_DATA PROGRAM_FAILED_TO_COMPLETE
 
 abbrev pub min2 : ℕ → ℕ → ℕ
 min2 a b = cond (leb a b) a b
@@ -33,7 +45,7 @@ unfoldable pub load : ℕ → Bool → ℕ → Account → ℕ → ℕ → Res �
 load p w n0 a off n = cond (leb (off + n) (length a.bytes)) (ok (rd n a.bytes off))
   (cond (leb (off + n) (n0 + MAX_INCREASE))
     (err (cond (w && eqb a.owner p) INVALID_REALLOC ACCOUNT_DATA_TOO_SMALL))
-    (err PROGRAM_FAILED_TO_COMPLETE))
+    (err (past n0 off n)))
 
 -- store the `n` little-endian bytes of `v` at data offset `off`
 unfoldable pub store : ℕ → Bool → ℕ → Account → ℕ → ℕ → ℕ → Res Account
@@ -43,7 +55,7 @@ store p w n0 a off n v = cond (leb (off + n) (n0 + MAX_INCREASE))
     (cond (leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN))
       (ok (record b { bytes = wr n (resize b.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off v }))
       (err INVALID_REALLOC))))
-  (err PROGRAM_FAILED_TO_COMPLETE)
+  (err (past n0 off n))
 
 -- a successful store: the program could change the account; only its data changed
 pub store-ok : (p : ℕ) (w : Bool) (n0 : ℕ) (a b : Account) (off n v : ℕ) → store p w n0 a off n v ≡ ok b

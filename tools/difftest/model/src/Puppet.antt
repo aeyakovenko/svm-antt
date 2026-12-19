@@ -1,14 +1,15 @@
 -- The model of the difftest puppet program (tools/difftest/puppet/src/lib.rs): it interprets the
 -- same instruction-data script, byte for byte, over the live account view (`svm.Runtime.Mem`) and
 -- the serialized header fields (`svm.Runtime.Ixn.Out`), then ends the instruction with Agave's
--- deserialization (`svm.Runtime.Ixn.postIx`). Op 6 is a CPI (sol_invoke_signed_c) passing every
+-- deserialization (`svm.Runtime.Ixn.postIx`). Stores and loads are byte by byte, as the program does
+-- them. Op 6 is a CPI (sol_invoke_signed_c) passing every
 -- distinct account as an info: the checks of `svm.Runtime.Invoke`, then (solana-program-runtime
 -- 4.3.2 cpi.rs) translation (a header data_len past original + 10240 is InvalidRealloc), the sync
 -- of the caller's pending header changes into the accounts with the CALLER's privileges
 -- (`update_callee_account`: lamports, data length, owner), push (reentrancy, balance, depth),
 -- the callee, and the copy-back of every account the callee got writable into the caller's header
 -- (`update_caller_account`).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
 from native.Bool use leb, ltb, eqb
 from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌, not
@@ -27,6 +28,23 @@ pub record PS : Type 0 where
 
 abbrev pub setH : (ℕ → Out) → ℕ → Out → ℕ → Out
 setH h k o j = cond (eqb j k) o (h j)
+
+-- ---- the puppet's accesses are byte by byte (`write_volatile` / `read_volatile` of u8)
+
+-- the serialized metadata right after an account's reserved space: alignment padding, rent epoch
+-- (writable, never read back by deserialization)
+abbrev pub inTail : ℕ → ℕ → Bool
+inTail n0k o = leb (n0k + MAX_INCREASE) o && ltb o (n0k + MAX_INCREASE + (8 - n0k % 8) % 8 + 8)
+
+unfoldable pub storeB : ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → ℕ → Res Db
+storeB zero ix n0 live k off v = ok live
+storeB (suc n) ix n0 live k off v = cond (inTail (n0 k) off) (storeB n ix n0 live k (off + 1) (v / 256))
+  (bind (storeAt ix n0 live k off 1 (v % 256)) (λ l. storeB n ix n0 l k (off + 1) (v / 256)))
+
+unfoldable pub loadB : ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → Res ℕ
+loadB zero ix n0 live k off = ok 0
+loadB (suc n) ix n0 live k off = cond (inTail (n0 k) off) (loadB n ix n0 live k (off + 1))
+  (bind (load ix.prog (mem k ix.writable) (n0 k) (live k) off 1) (λ x. loadB n ix n0 live k (off + 1)))
 
 -- ---- decoding op 6
 unfoldable pub metas : Ix → List ℕ → ℕ → ℕ → List Meta
@@ -95,9 +113,9 @@ exec S call tx stack zero ix n0 d pos s = ok s
 exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
   (let op = rd 1 d pos in let k = key ix (rd 1 d (pos + 1)) in let o = s.hdr k in
    cond (eqb op 1) (exec S call tx stack f ix n0 d (pos + 10) (record s { hdr = setH s.hdr k (record o { lam = rd 8 d (pos + 2) }) }))
-   (cond (eqb op 2) (bind (storeAt ix n0 s.live k (rd 4 d (pos + 2)) (rd 1 d (pos + 6)) (rd 8 d (pos + 7)))
+   (cond (eqb op 2) (bind (storeB (rd 1 d (pos + 6)) ix n0 s.live k (rd 4 d (pos + 2)) (rd 8 d (pos + 7)))
        (λ l. exec S call tx stack f ix n0 d (pos + 15) (record s { live = l })))
-   (cond (eqb op 3) (bind (load ix.prog (mem k ix.writable) (n0 k) (s.live k) (rd 4 d (pos + 2)) (rd 1 d (pos + 6)))
+   (cond (eqb op 3) (bind (loadB (rd 1 d (pos + 6)) ix n0 s.live k (rd 4 d (pos + 2)))
        (λ v. exec S call tx stack f ix n0 d (pos + 7) s))
    (cond (eqb op 4) (exec S call tx stack f ix n0 d (pos + 34) (record s { hdr = setH s.hdr k (record o { own = rd 32 d (pos + 2) }) }))
    (cond (eqb op 5) (exec S call tx stack f ix n0 d (pos + 10) (record s { hdr = setH s.hdr k (record o { len = rd 8 d (pos + 2) }) }))

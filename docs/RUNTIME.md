@@ -46,7 +46,7 @@ to a newer LiteSVM.
 |---|---|---|
 | `Runtime.Err` | `InstructionError` codes. A builtin `ProgramError` variant is `k << 32`; a runtime-only variant `d` is `(64 + d) << 32`. | — |
 | `Runtime.Ixn` | End-of-instruction deserialization (serialization.rs:612-698): per non-duplicate account, in order, `set_lamports`, then the 10 KiB growth limit against the length at serialization, then `set_data_length`, then `set_owner`. Then the `UnbalancedInstruction` check at pop (transaction.rs:461-493). Also the unguarded `BorrowedAccount` API that builtins call (instruction_accounts.rs:89-348). | For any sBPF instruction: read-only and unlisted accounts are unchanged (`post-readonly`). An account the program does not own keeps its data and owner and loses no lamports (`post-foreign`). The owner changes only if the program owned the account, got it writable and left its data zeroed (`post-assign`). Lamports are conserved over the instruction's accounts (`post-balance`). As a result `svm.Trace.Frame` (`post-frame`) and `svm.Trace.ForeignOk` (`post-foreignOk`) are derived for any non-registry program's instruction without CPIs. |
-| `Runtime.Mem` | SIMD-0460 account-data accesses (serialization.rs:146-208, transaction.rs:518-610, vm.rs:386-447). | A store succeeds only into an account the program can change (`store-ok`). Stores keep the live view lawful (`storeAt-live`), which discharges `Ixn.LiveOf`. |
+| `Runtime.Mem` | SIMD-0460 account-data accesses (serialization.rs:146-208, transaction.rs:518-610, vm.rs:386-447). An access straddling the end of the reserved space faults; one wholly past it is not account data (`OUTSIDE_DATA`: it lands in the writable serialized metadata, padding / rent epoch / next header, and does not fault on mainnet). | A store succeeds only into an account the program can change (`store-ok`). Stores keep the live view lawful (`storeAt-live`), which discharges `Ixn.LiveOf`. |
 | `Runtime.System` | CreateAccount, Assign, Transfer, Allocate (system_processor.rs). | — (tested) |
 | `Runtime.Tx` | A transaction's instructions run on uncommitted state. Then the rent-state rule over the message's writable accounts (LiteSVM lib.rs `check_accounts_rent`, utils/rent.rs, which follow Agave's svm rent_state.rs), then commit with deletion at 0 lamports. **One step removed:** transcribed from LiteSVM's copy, not from the Agave `svm` crate. | — (tested) |
 | `Runtime.Pda` | `create_program_address` and `try_find_program_address` (bumps 255 down to 1; 0 is never tried). | Unless SHA-256 collides on the two preimages, a PDA determines its program (`pda-prog`). |
@@ -117,17 +117,19 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **100 vectors. 95 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
+Latest run: **104 vectors. 99 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
 
 | group | vectors | covers |
 |---|---|---|
 | System | 26 | signatures, rent, insufficient funds, data on `from`, foreign-owned `from`, read-only, self-transfer, short data, too few accounts, create (in use, unsigned, too big, below rent), assign, allocate, multi-instruction atomicity |
-| deserialization and SIMD-0460 | 38 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space); loads (in, past for read-only, foreign, writable, empty); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
+| deserialization and SIMD-0460 | 42 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space, wholly past it into the serialized metadata, which does not fault); loads (in, past for read-only, foreign, writable, empty, past the reserved space); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
 | CPI | 20 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI |
 | SPL Token | 16 | Transfer and TransferChecked: ok, all, insufficient, wrong owner, unsigned, self, mint mismatch, frozen, uninitialized, read-only source, short data, too few accounts, decimals, wrong mint |
 
-Bug found by the harness and fixed: System's "too few accounts" is `MissingAccount`
-(instruction.rs:109-118), not `NotEnoughAccountKeys`.
+Bugs found by the harness and fixed: System's "too few accounts" is `MissingAccount`
+(instruction.rs:109-118), not `NotEnoughAccountKeys`; `Runtime.Mem` reported an access wholly
+past the reserved space as a fault, but on mainnet it reaches the serialized metadata that
+follows and succeeds.
 
 ## Reproduce
 

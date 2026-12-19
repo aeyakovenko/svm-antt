@@ -356,6 +356,10 @@ fn vectors(lpb: u64) -> Vec<Vector> {
     v.push(p("pup-setlen-readonly", vec![own(c, sol, 16)], Script::default().setlen(0, 5), vec![r(c, false)], vec![c]));
     v.push(p("pup-setlen-foreign", vec![foreign(c, sol, 16)], Script::default().setlen(0, 5), vec![w(c, false)], vec![c]));
     v.push(p("pup-store-past-reserved", vec![own(c, sol, 16)], Script::default().store(0, 16 + 10240 - 4, 4, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-store-at-reserved-end", vec![own(c, sol, 16)], Script::default().store(0, 16 + 10240, 1, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-store-straddle-reserved", vec![own(c, sol, 16)], Script::default().store(0, 16 + 10240 - 2, 4, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-load-at-reserved-end", vec![own(c, sol, 16)], Script::default().load(0, 16 + 10240, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-load-readonly-at-reserved-end", vec![own(c, sol, 16)], Script::default().load(0, 16 + 10240, 8), vec![r(c, false)], vec![c]));
     v.push(p("pup-assign-zeroed", vec![acc(c, sol, PUPPET, vec![0; 8])], Script::default().owner(0, other), vec![w(c, false)], vec![c]));
     v.push(p("pup-assign-nonzero", vec![own(c, sol, 8)], Script::default().owner(0, other), vec![w(c, false)], vec![c]));
     v.push(p("pup-assign-after-zeroing", vec![own(c, sol, 8)], Script::default().store(0, 0, 8, 0).owner(0, other), vec![w(c, false)], vec![c]));
