@@ -14,6 +14,7 @@ from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen, Res, ok, err, bi
 from svm.Serial use image, slotAddr, slotAt, slots, firstIdx, fullSlot, slotHdr, slotTail
 from svm.Sbf.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, st, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
 from svm.Sbf.Correct use lt-of
+from svm.Sbf.Sim use Rep
 
 -- ---- layout of the walk
 pub rd-count : (ix : Ix) (db : Db) → nAccs ix < 18446744073709551616 → rd 8 (image ix db) 0 ≡ nAccs ix
@@ -544,3 +545,87 @@ init-ok X C R wx co h =
        (svm.Sbf.Sim.MMI + 8, unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw g (svm.Sbf.Correct.alu-add-lt svm.Sbf.Sim.MMI 8 omega), refl)))
     (spec-wk-alu X C 0 (0 + 1 + 1 + 1 + 1) amov 4 (imm 0) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-r C (0 + 1 + 1 + 1) c3 c4 h3) (λ s w g.
        (0, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in refl, (rw (sa0 X) g, refl, omega)))))))
+
+-- ---- the trailer: the instruction-data length, its address, the program id's address
+abbrev pub W8 : svm.Sbf.Sim.Ctx → St → Type 0
+W8 X s = (s.stat ≡ running) × (s.frames ≡ []) × (s.regs 10 ≡ svm.Sbf.Sim.TOP) × (s.mem.input ≡ image X.ix X.db0)
+  × (length s.mem.stack ≡ svm.Sbf.Isa.STACK_SIZE)
+  × ((m : ℕ) → m < 192 → rd 8 s.mem.stack (8 * m) ≡ 0)
+  × (rd 8 s.mem.stack svm.Sbf.Compile.NACCB ≡ nAccs X.ix)
+  × ((i : ℕ) → i < 64 → i < nAccs X.ix → rd 8 s.mem.stack (svm.Sbf.Compile.TBLB + 8 * i) ≡ svm.Sbf.Sim.tblv X i)
+
+pub w8-reg : (X : svm.Sbf.Sim.Ctx) (s : St) (p r v : ℕ) → (r ≡ 10 → ⊥) → W8 X s → W8 X (record s { pc = p; regs = setR s.regs r v })
+w8-reg X s p r v n10 w = (w.0, w.1, svm.Sbf.Sim.setR-other s.regs r v 10 (λ e. n10 (sym e)) ∙ w.2, w.3, w.4, w.5, w.6, w.7)
+
+-- a store into the trailer slots (≥ IXLENB) keeps W8
+pub w8-st : (X : svm.Sbf.Sim.Ctx) (s : St) (p b v : ℕ) → svm.Sbf.Compile.IXLENB ≤ b → W8 X s
+  → W8 X (record s { pc = p; mem = record s.mem { stack = wr 8 s.mem.stack b v } })
+w8-st X s p b v h w =
+  (w.0, w.1, w.2, w.3, svm.Bytes.length-wr 8 s.mem.stack b v ∙ w.4,
+   (λ m ml. svm.Bytes.rd-wr_other 8 8 s.mem.stack b v (8 * m) (inl omega) ∙ w.5 m ml),
+   svm.Bytes.rd-wr_other 8 8 s.mem.stack b v svm.Sbf.Compile.NACCB (inl omega) ∙ w.6,
+   (λ i il ih. svm.Bytes.rd-wr_other 8 8 s.mem.stack b v _ (inl omega) ∙ w.7 i il ih))
+
+pub saN : (X : svm.Sbf.Sim.Ctx) (j : ℕ) → sa X j ≡ 8 + length (slots X.ix X.db0 0 j)
+unfolding slotAddr
+saN X j = refl
+
+pub tr-ok : (X : svm.Sbf.Sim.Ctx) (C : Cfg) (R : St → Type 0) → svm.Sbf.Correct.WfX X → svm.Sbf.Correct.CfgOk X C → svm.Sbf.Sim.Same X.db0 X.db0
+  → svm.Sbf.Hoare.In C 32 Ptr
+  → svm.Sbf.Hoare.Spec C 32 Ptr (λ s. Wk X (nAccs X.ix) s × (s.regs 3 ≡ svm.Sbf.Sim.MMI + sa X (nAccs X.ix))) (Rep X X.db0 (λ m. 0)) R
+unfolding setR
+tr-ok X C R wx co sm h =
+  let n = nAccs X.ix in let il = ixLen X.ix in
+  let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+  let io = svm.Sbf.Layout.ixdOff X.ix X.db0 in
+  let c0 : List Insn = [ ldx 8 2 3 0 ] in let c1 : List Insn = [ stx 8 10 2 (61440 + svm.Sbf.Compile.IXLENB) ] in
+  let c2 : List Insn = [ alu64 aadd 3 (imm 8) ] in let c3 : List Insn = [ stx 8 10 3 (61440 + svm.Sbf.Compile.IXDB) ] in
+  let c4 : List Insn = [ alu64 aadd 3 (reg 2) ] in let c5 : List Insn = [ stx 8 10 3 (61440 + svm.Sbf.Compile.PIDB) ] in
+  let r4 : List Insn = c4 ++ c5 in let r3 : List Insn = c3 ++ r4 in let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = c1 ++ r2 in
+  let h1 = svm.Sbf.Hoare.in-r C 32 c0 r1 h in let h2 = svm.Sbf.Hoare.in-r C (32 + 1) c1 r2 h1 in
+  let h3 = svm.Sbf.Hoare.in-r C (32 + 1 + 1) c2 r3 h2 in let h4 = svm.Sbf.Hoare.in-r C (32 + 1 + 1 + 1) c3 r4 h3 in
+  let A1 : St → Type 0 = λ t. W8 X t × (t.regs 3 ≡ svm.Sbf.Sim.MMI + sa X n) × (t.regs 2 ≡ il) in
+  let A2 : St → Type 0 = λ t. A1 t × (rd 8 t.mem.stack svm.Sbf.Compile.IXLENB ≡ il) in
+  let A3 : St → Type 0 = λ t. W8 X t × (t.regs 3 ≡ svm.Sbf.Sim.MMI + io) × (t.regs 2 ≡ il) × (rd 8 t.mem.stack svm.Sbf.Compile.IXLENB ≡ il) in
+  let A4 : St → Type 0 = λ t. A3 t × (rd 8 t.mem.stack svm.Sbf.Compile.IXDB ≡ svm.Sbf.Sim.MMI + io) in
+  let A5 : St → Type 0 = λ t. W8 X t × (t.regs 3 ≡ svm.Sbf.Sim.MMI + io + il) × (rd 8 t.mem.stack svm.Sbf.Compile.IXLENB ≡ il)
+    × (rd 8 t.mem.stack svm.Sbf.Compile.IXDB ≡ svm.Sbf.Sim.MMI + io) in
+  let ilb : il < 4294967296 = omega (li, wx.1) in
+  let iob : io + il < 4294967296 = omega (li, wx.1) in
+  svm.Sbf.Hoare.spec-seq C 32 c0 r1 _ A1 _ _
+    (svm.Sbf.Correct.spec-ldin C 32 8 2 3 0 _ _ _ (svm.Sbf.Hoare.in-l C 32 c0 r1 h) (λ s z.
+       let sn = saN X n in
+       (z.0.0, sa X n, z.1, omega, omega (sn, li, wx.1), rw z.0.3 (omega (sn, li)),
+        co _ 8 false ∙ rw sn (svm.Sbf.Layout.inOk-tr X.ix X.db0 X.ix.prog 0 8 false omega),
+        ((z.0.0, z.0.1, z.0.2, z.0.3, z.0.4, z.0.5, z.0.6, (λ i ia ib. z.0.7 i ia ib)), z.1,
+         rw (z.0.3, add-zero (sa X n), sn) (svm.Sbf.Layout.rd-ixlen X.ix X.db0 (omega ilb))))))
+  (svm.Sbf.Hoare.spec-seq C (32 + 1) c1 r2 _ A2 _ _
+    (spec-stw C (32 + 1) 2 svm.Sbf.Compile.IXLENB _ _ _ omega (svm.Sbf.Hoare.in-l C (32 + 1) c1 r2 h1) (λ s z.
+       (z.0.0, z.0.2, z.0.4, ((w8-st X s (suc s.pc) svm.Sbf.Compile.IXLENB (s.regs 2) omega z.0, z.1, z.2),
+         rw z.2 (svm.Bytes.rd-wr_same 8 s.mem.stack _ il (rw z.0.4 omega) (omega ilb))))))
+  (svm.Sbf.Hoare.spec-seq C (32 + 1 + 1) c2 r3 _ A3 _ _
+    (svm.Sbf.Correct.spec-alu C (32 + 1 + 1) aadd 3 (imm 8) _ _ _ (svm.Sbf.Hoare.in-l C (32 + 1 + 1) c2 r3 h2) (λ s z.
+       let sn = saN X n in
+       (z.0.0.0, svm.Sbf.Sim.MMI + io, unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw z.0.1 (svm.Sbf.Correct.alu-add-lt _ 8 (omega (sn, li, wx.1)) ∙ ap some (omega sn)),
+        (w8-reg X s (suc s.pc) 3 (svm.Sbf.Sim.MMI + io) (λ q. absurd omega) z.0.0, refl, z.0.2, z.1))))
+  (svm.Sbf.Hoare.spec-seq C (32 + 1 + 1 + 1) c3 r4 _ A4 _ _
+    (spec-stw C (32 + 1 + 1 + 1) 3 svm.Sbf.Compile.IXDB _ _ _ omega (svm.Sbf.Hoare.in-l C (32 + 1 + 1 + 1) c3 r4 h3) (λ s z.
+       (z.0.0, z.0.2, z.0.4, ((w8-st X s (suc s.pc) svm.Sbf.Compile.IXDB (s.regs 3) omega z.0, z.1, z.2,
+           svm.Bytes.rd-wr_other 8 8 s.mem.stack svm.Sbf.Compile.IXDB _ svm.Sbf.Compile.IXLENB (inl omega) ∙ z.3),
+         rw z.1 (svm.Bytes.rd-wr_same 8 s.mem.stack _ _ (rw z.0.4 omega) (omega (li, wx.1)))))))
+  (svm.Sbf.Hoare.spec-seq C (32 + 1 + 1 + 1 + 1) c4 c5 _ A5 _ _
+    (svm.Sbf.Correct.spec-alu C (32 + 1 + 1 + 1 + 1) aadd 3 (reg 2) _ _ _ (svm.Sbf.Hoare.in-l C (32 + 1 + 1 + 1 + 1) c4 c5 h4) (λ s z.
+       (z.0.0.0, svm.Sbf.Sim.MMI + io + il, unfold svm.Sbf.Isa.operand in rw (z.0.1, z.0.2) (svm.Sbf.Correct.alu-add-lt _ _ (omega iob)),
+        (w8-reg X s (suc s.pc) 3 (svm.Sbf.Sim.MMI + io + il) (λ q. absurd omega) z.0.0, refl, z.0.3, z.1))))
+    (spec-stw C (32 + 1 + 1 + 1 + 1 + 1) 3 svm.Sbf.Compile.PIDB _ _ _ omega (svm.Sbf.Hoare.in-r C (32 + 1 + 1 + 1 + 1) c4 c5 h4) (λ s z.
+       let st' = wr 8 s.mem.stack svm.Sbf.Compile.PIDB (s.regs 3) in
+       (z.0.0, z.0.2, z.0.4,
+        (z.0.0, z.0.1, z.0.2, z.0.3,
+         (svm.Bytes.length-wr 8 s.mem.stack _ _ ∙ z.0.4,
+          (λ m ml. svm.Bytes.rd-wr_other 8 8 s.mem.stack _ _ (8 * m) (inl omega) ∙ z.0.5 m ml),
+          (λ i ia ib. svm.Bytes.rd-wr_other 8 8 s.mem.stack _ _ _ (inl omega) ∙ z.0.7 i ia ib),
+          svm.Bytes.rd-wr_other 8 8 s.mem.stack _ _ svm.Sbf.Compile.NACCB (inl omega) ∙ z.0.6,
+          svm.Bytes.rd-wr_other 8 8 s.mem.stack _ _ svm.Sbf.Compile.IXLENB (inl omega) ∙ z.2,
+          svm.Bytes.rd-wr_other 8 8 s.mem.stack _ _ svm.Sbf.Compile.IXDB (inl omega) ∙ z.3,
+          rw z.1 (svm.Bytes.rd-wr_same 8 s.mem.stack _ _ (rw z.0.4 omega) (omega (li, wx.1)))),
+         sm, (λ m. omega)))))))))
