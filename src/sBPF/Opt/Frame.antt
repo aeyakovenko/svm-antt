@@ -137,3 +137,35 @@ exec-frame e K x (invoke pid ms ds sd) h s =
            sym (mapK-bind K x (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) s.0) _)))
          ∙ sym (mapK-bind K x (evData e s.0 s.1 ds) _)))
        ∙ sym (mapK-bind K x (svm.sBPF.Prog.metaKeys e.ix ms) _))))
+
+pub setL-self : (L : Loc) (K : ℕ) → setL L K (L K) ≡ L
+unfolding setL
+setL-self L K = fun_ext (λ j. go j (eqb j K) refl)
+  where
+    go : (j : ℕ) (b : Bool) → eqb j K ≡ b → cond b (L K) (L j) ≡ L j
+    go j true e = ap L (sym ((eqb-eq-true_iff j K).0 e))
+    go j false e = refl
+
+pub setL-at : (L : Loc) (K x : ℕ) → setL L K x K ≡ x
+unfolding setL
+setL-at L K x = rw ((eqb-eq-true_iff K K).1 refl) refl
+
+pub setL-setL : (L : Loc) (K x y : ℕ) → setL (setL L K x) K y ≡ setL L K y
+unfolding setL
+setL-setL L K x y = fun_ext (λ j. go j (eqb j K))
+  where
+    go : (j : ℕ) (b : Bool) → cond b y (cond b x (L j)) ≡ cond b y (L j)
+    go j true = refl
+    go j false = refl
+
+unfoldable pub locOf : Res PS → ℕ → ℕ → ℕ
+locOf (ok s) K d = s.1 K
+locOf (err c) K d = d
+
+-- an ok run of a program that never mentions K leaves K as it found it
+pub exec-keeps : (e : Env) (K : ℕ) (p : Prog) → mentP K p ≡ false → (s r : PS) → exec e p s ≡ ok r → r.1 K ≡ s.1 K
+unfolding mapK locOf
+exec-keeps e K p h s r ex =
+  let z : exec e p s ≡ mapK K (s.1 K) (exec e p s) = ap (λ l. exec e p (s.0, l)) (sym (setL-self s.1 K)) ∙ exec-frame e K (s.1 K) p h s in
+  let w : ok r ≡ ok (r.0, setL r.1 K (s.1 K)) = sym ex ∙ z ∙ ap (mapK K (s.1 K)) ex in
+  ap (λ q. locOf q K 0) w ∙ setL-at r.1 K (s.1 K)

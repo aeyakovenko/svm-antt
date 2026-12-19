@@ -16,32 +16,34 @@ from svm.Account use Db, Res, ok, err, bind
 from svm.sBPF.Isa use Cfg, St, Insn, running, halted, setR, U64, ldx, stx, st, jmp, ja, jne, imm, reg
 from svm.sBPF.Hoare use Spec, In, Reach, reach-trans, in-at, in-l, in-r, step-exec, exec-ja, jtgt-fwd, jtgt-bwd
 from svm.sBPF.Sim use Ctx, envOf, Rep, rep-reg, setR-same
-from svm.sBPF.Prog use Prog, Loc, PS, setL, exec
-from svm.sBPF.Opt.Frame use mentP, mapK, exec-frame
+from svm.sBPF.Prog use Prog, Loc, PS, Env, Val, setL, exec, ev, lit, skip, seq, set, ite
+from svm.sBPF.Opt.Frame use mentP, mentV, mapK, exec-frame, exec-keeps, setL-setL, setL-self
+from svm.sBPF.CorrectP use or-f-l, or-f-r
 
 abbrev pub KR : ℕ
 KR = 191
 
--- the dispatch entries from pc e: return to r if KR = r
-unfoldable pub entries : ℕ → List ℕ → List Insn
+-- the dispatch entries from pc e: for each (id, target), jump back to target if r1 = id
+unfoldable pub entries : ℕ → List (ℕ × ℕ) → List Insn
 entries e [] = []
-entries e (r ∷ rs) = jmp jne 1 (imm r) 1 ∷ (ja (65536 - (e + 2 - r)) ∷ entries (e + 2) rs)
+entries e ((r, t) ∷ rs) = jmp jne 1 (imm r) 1 ∷ (ja (65536 - (e + 2 - t)) ∷ entries (e + 2) rs)
 
-unfoldable pub entWf : ℕ → List ℕ → Bool
+unfoldable pub entWf : ℕ → List (ℕ × ℕ) → Bool
 entWf e [] = true
-entWf e (r ∷ rs) = ltb r 2147483648 && (leb r e && (leb (e + 2) (r + 32768) && entWf (e + 2) rs))
+entWf e ((r, t) ∷ rs) = ltb r 2147483648 && (leb t e && (leb (e + 2) (t + 32768) && entWf (e + 2) rs))
 
-unfoldable pub memN : ℕ → List ℕ → Bool
-memN r [] = false
-memN r (x ∷ xs) = eqb r x || memN r xs
+-- the target of id r (the first entry for it)
+unfoldable pub lookT : ℕ → List (ℕ × ℕ) → Option ℕ
+lookT r [] = none
+lookT r ((x, t) ∷ xs) = cond (eqb r x) (some t) (lookT r xs)
 
--- r1 := KR, then the entries
-abbrev pub dispC : ℕ → List ℕ → List Insn
-dispC d rs = ldx 8 1 10 (61440 + 8 * KR) ∷ entries (suc d) rs
+unfoldable pub getO : ℕ → Option ℕ → ℕ
+getO d (some x) = x
+getO d none = d
 
--- the call site at o for a block at b
-abbrev pub siteC : ℕ → ℕ → List Insn
-siteC o b = st 8 10 (61440 + 8 * KR) (o + 2) ∷ (ja (b - (o + 2)) ∷ (st 8 10 (61440 + 8 * KR) 0 ∷ []))
+pub some-inj : {a b : ℕ} → some a ≡ some b → a ≡ b
+unfolding getO
+some-inj {a = a} e = ap (getO a) e
 
 pub one-step : (C : Cfg) (s : St) (i : Insn) → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → Reach C s (svm.sBPF.Isa.exec C s i)
 one-step C s i r f = (1, unfold svm.sBPF.Isa.run in step-exec C s i r f)
@@ -50,38 +52,89 @@ pub step-to : (C : Cfg) (s t : St) (i : Insn) → s.stat ≡ running → svm.sBP
 step-to C s t i r f e = subst (λ x. Reach C s x) e (one-step C s i r f)
 
 -- the entries take the machine to r, changing nothing else
-pub ent-ok : (C : Cfg) (e : ℕ) (rs : List ℕ) (r : ℕ) (s : St) → In C e (entries e rs) → memN r rs ≡ true → entWf e rs ≡ true
-  → s.pc ≡ e → s.stat ≡ running → s.regs 1 ≡ r → Reach C s (record s { pc = r })
-unfolding entries memN entWf svm.sBPF.Isa.fetch
-ent-ok C e [] r s h m w pe rn r1 = absurd cc
-ent-ok C e (r2 ∷ rs) r s h m w pe rn r1 =
+pub ent-ok : (C : Cfg) (e : ℕ) (rs : List (ℕ × ℕ)) (r t : ℕ) (s : St) → In C e (entries e rs) → lookT r rs ≡ some t → entWf e rs ≡ true
+  → s.pc ≡ e → s.stat ≡ running → s.regs 1 ≡ r → Reach C s (record s { pc = t })
+unfolding entries lookT entWf svm.sBPF.Isa.fetch
+ent-ok C e [] r t s h m w pe rn r1 = absurd cc
+ent-ok C e ((r2, t2) ∷ rs) r t s h m w pe rn r1 =
   let w1 = svm.sBPF.Correct.and-r {a = ltb r2 2147483648} w in
-  let w2 = svm.sBPF.Correct.and-r {a = leb r2 e} w1 in
+  let w2 = svm.sBPF.Correct.and-r {a = leb t2 e} w1 in
   let rl : r2 < 2147483648 = svm.sBPF.Correct.lt-of (svm.sBPF.Correct.and-l w) in
-  let re : r2 ≤ e = (leb-eq-true_iff r2 e).0 (svm.sBPF.Correct.and-l w1) in
-  let rx : e + 2 ≤ r2 + 32768 = (leb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-l w2) in
-  let E2 : List Insn = jmp jne 1 (imm r2) 1 ∷ (ja (65536 - (e + 2 - r2)) ∷ []) in
-  let f0 : svm.sBPF.Isa.fetch C.code s.pc ≡ some (jmp jne 1 (imm r2) 1) = in-at C e (entries e (r2 ∷ rs)) 0 s h (pe ∙ omega) omega in
+  let re : t2 ≤ e = (leb-eq-true_iff t2 e).0 (svm.sBPF.Correct.and-l w1) in
+  let rx : e + 2 ≤ t2 + 32768 = (leb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-l w2) in
+  let E2 : List Insn = jmp jne 1 (imm r2) 1 ∷ (ja (65536 - (e + 2 - t2)) ∷ []) in
+  let f0 : svm.sBPF.Isa.fetch C.code s.pc ≡ some (jmp jne 1 (imm r2) 1) = in-at C e (entries e ((r2, t2) ∷ rs)) 0 s h (pe ∙ omega) omega in
   let ci : svm.sBPF.Isa.cnd jne (s.regs 1) (svm.sBPF.Isa.operand s.regs (imm r2)) ≡ not (eqb r r2) =
     unfold svm.sBPF.Isa.cnd svm.sBPF.Isa.operand in rw (r1, svm.sBPF.Correct.sext32-small r2 rl) refl in
-  let f1 : (t : St) → t.pc ≡ suc e → svm.sBPF.Isa.fetch C.code t.pc ≡ some (ja (65536 - (e + 2 - r2))) = λ t q. in-at C e (entries e (r2 ∷ rs)) 1 t h (q ∙ omega) omega in
-  go re rx (eqb r r2) refl ci f0 f1 (λ s2 m2 pe2 rn2 r12. ent-ok C (e + 2) rs r s2 (in-r C e E2 (entries (e + 2) rs) h) m2 (svm.sBPF.Correct.and-r {a = leb (e + 2) (r2 + 32768)} w2) pe2 rn2 r12)
+  let f1 : (t : St) → t.pc ≡ suc e → svm.sBPF.Isa.fetch C.code t.pc ≡ some (ja (65536 - (e + 2 - t2))) = λ t q. in-at C e (entries e ((r2, t2) ∷ rs)) 1 t h (q ∙ omega) omega in
+  go re rx (eqb r r2) refl ci f0 f1 (λ s2 m2 pe2 rn2 r12. ent-ok C (e + 2) rs r t s2 (in-r C e E2 (entries (e + 2) rs) h) m2 (svm.sBPF.Correct.and-r {a = leb (e + 2) (t2 + 32768)} w2) pe2 rn2 r12)
   where
-    go : r2 ≤ e → e + 2 ≤ r2 + 32768 → (b : Bool) → eqb r r2 ≡ b → svm.sBPF.Isa.cnd jne (s.regs 1) (svm.sBPF.Isa.operand s.regs (imm r2)) ≡ not b
+    go : t2 ≤ e → e + 2 ≤ t2 + 32768 → (b : Bool) → eqb r r2 ≡ b → svm.sBPF.Isa.cnd jne (s.regs 1) (svm.sBPF.Isa.operand s.regs (imm r2)) ≡ not b
       → svm.sBPF.Isa.fetch C.code s.pc ≡ some (jmp jne 1 (imm r2) 1)
-      → ((t : St) → t.pc ≡ suc e → svm.sBPF.Isa.fetch C.code t.pc ≡ some (ja (65536 - (e + 2 - r2))))
-      → ((s2 : St) → memN r rs ≡ true → s2.pc ≡ e + 2 → s2.stat ≡ running → s2.regs 1 ≡ r → Reach C s2 (record s2 { pc = r }))
-      → Reach C s (record s { pc = r })
+      → ((t : St) → t.pc ≡ suc e → svm.sBPF.Isa.fetch C.code t.pc ≡ some (ja (65536 - (e + 2 - t2))))
+      → ((s2 : St) → lookT r rs ≡ some t → s2.pc ≡ e + 2 → s2.stat ≡ running → s2.regs 1 ≡ r → Reach C s2 (record s2 { pc = t }))
+      → Reach C s (record s { pc = t })
     go re rx true eb ci f0 f1 ih =
-      let er : r ≡ r2 = (eqb-eq-true_iff r r2).0 eb in
+      let et : t2 ≡ t = some-inj (rw eb at m) in
       let s1 = record s { pc = suc s.pc } in
       let a1 : svm.sBPF.Isa.exec C s (jmp jne 1 (imm r2) 1) ≡ s1 = svm.sBPF.Hoare.exec-jmp-f C s jne 1 (imm r2) 1 ci in
-      let a2 : svm.sBPF.Isa.exec C s1 (ja (65536 - (e + 2 - r2))) ≡ record s1 { pc = r2 } =
-        exec-ja C s1 _ r2 (ap (λ q. svm.sBPF.Isa.jtgt q (65536 - (e + 2 - r2))) (ap suc pe) ∙ jtgt-bwd (suc e) (e + 2 - r2) (omega re) (omega rx) (omega re) ∙ ap some omega) in
-      reach-trans C s s1 (record s { pc = r }) (step-to C s s1 _ rn f0 a1)
-        (step-to C s1 (record s { pc = r }) _ rn (f1 s1 (ap suc pe)) (a2 ∙ ap (λ q. record s { pc = q }) (sym er)))
+      let a2 : svm.sBPF.Isa.exec C s1 (ja (65536 - (e + 2 - t2))) ≡ record s1 { pc = t2 } =
+        exec-ja C s1 _ t2 (ap (λ q. svm.sBPF.Isa.jtgt q (65536 - (e + 2 - t2))) (ap suc pe) ∙ jtgt-bwd (suc e) (e + 2 - t2) (omega re) (omega rx) (omega re) ∙ ap some (omega re)) in
+      reach-trans C s s1 (record s { pc = t }) (step-to C s s1 _ rn f0 a1)
+        (step-to C s1 (record s { pc = t }) _ rn (f1 s1 (ap suc pe)) (a2 ∙ ap (λ q. record s { pc = q }) et))
     go re rx false eb ci f0 f1 ih =
       let s1 = record s { pc = e + 2 } in
       let a1 : svm.sBPF.Isa.exec C s (jmp jne 1 (imm r2) 1) ≡ s1 =
         svm.sBPF.Hoare.exec-jmp-t C s jne 1 (imm r2) 1 (e + 2) ci (jtgt-fwd s.pc 1 omega ∙ ap some (rw pe omega)) in
-      reach-trans C s s1 (record s { pc = r }) (step-to C s s1 _ rn f0 a1) (ih s1 (rw eb at m) refl rn r1)
+      reach-trans C s s1 (record s { pc = t }) (step-to C s s1 _ rn f0 a1) (ih s1 (rw eb at m) refl rn r1)
+
+-- ---- the Prog-level marking: a site is `KR := id; stmt; KR := 0`
+abbrev pub wrapP : ℕ → Prog → Prog
+wrapP i p = seq (set KR (lit i)) (seq p (set KR (lit 0)))
+
+unfoldable pub ou : Option ℕ → Prog → Prog → Prog
+ou (some i) p d = wrapP i p
+ou none p d = d
+
+-- mark every subterm `sel` picks (not below a picked one, not inside loops)
+unfoldable pub outP : (Prog → Option ℕ) → Prog → Prog
+outP sel (seq p q) = ou (sel (seq p q)) (seq p q) (seq (outP sel p) (outP sel q))
+outP sel (ite v p q) = ou (sel (ite v p q)) (ite v p q) (ite v (outP sel p) (outP sel q))
+outP sel p = ou (sel p) p p
+
+pub bind-okx : {A : Type 0} (r : Res A) (f g : A → Res PS) → ((a : A) → r ≡ ok a → f a ≡ g a) → bind r f ≡ bind r g
+bind-okx (ok a) f g h = h a refl
+bind-okx (err c) f g h = refl
+
+pub wrap-ok : (e : Env) (i : ℕ) (p : Prog) → mentP KR p ≡ false → (s : PS) → s.1 KR ≡ 0 → exec e (wrapP i p) s ≡ exec e p s
+unfolding exec ev mapK
+wrap-ok e i p h s z =
+  rw (exec-frame e KR i p h s) (go (exec e p s) refl)
+  where
+    go : (r : Res PS) → exec e p s ≡ r → bind (mapK KR i r) (λ t. ok (t.0, setL t.1 KR 0)) ≡ r
+    go (ok r) ex = ap (λ l. ok (r.0, l)) (setL-setL r.1 KR i 0 ∙ ap (setL r.1 KR) (sym (exec-keeps e KR p h s r ex ∙ z)) ∙ setL-self r.1 KR)
+    go (err c) ex = refl
+
+pub ou-ok : (e : Env) (o : Option ℕ) (p d : Prog) → mentP KR p ≡ false → (s : PS) → s.1 KR ≡ 0 → exec e d s ≡ exec e p s
+  → exec e (ou o p d) s ≡ exec e p s
+unfolding ou
+ou-ok e (some i) p d h s z hd = wrap-ok e i p h s z
+ou-ok e none p d h s z hd = hd
+
+-- THE MARKING IS INVISIBLE: from a state with KR = 0
+pub outP-ok : (e : Env) (sel : Prog → Option ℕ) (p : Prog) → mentP KR p ≡ false → (s : PS) → s.1 KR ≡ 0 → exec e (outP sel p) s ≡ exec e p s
+unfolding outP mentP exec
+outP-ok e sel (seq p q) h s z =
+  ou-ok e (sel (seq p q)) (seq p q) _ h s z
+    (rw (outP-ok e sel p (or-f-l h) s z)
+      (bind-okx (exec e p s) _ _ (λ t ex. outP-ok e sel q (or-f-r {a = mentP KR p} h) t (exec-keeps e KR p (or-f-l h) s t ex ∙ z))))
+outP-ok e sel (ite v p q) h s z =
+  let r = or-f-r {a = mentV KR v} h in
+  ou-ok e (sel (ite v p q)) (ite v p q) _ h s z
+    (rw (outP-ok e sel p (or-f-l r) s z, outP-ok e sel q (or-f-r {a = mentP KR p} r) s z) refl)
+outP-ok e sel p h s z = ou-ok e (sel p) p p h s z refl
+
+pub runP-outP : (e : Env) (sel : Prog → Option ℕ) (p : Prog) → mentP KR p ≡ false → (db : svm.Account.Db)
+  → svm.sBPF.Prog.runP e (outP sel p) db ≡ svm.sBPF.Prog.runP e p db
+unfolding svm.sBPF.Prog.runP
+runP-outP e sel p h db = rw (outP-ok e sel p h (db, λ j. 0) refl) refl
