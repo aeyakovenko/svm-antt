@@ -409,3 +409,23 @@ pub wit-tests : (e : Env) (db : Db) → (semB svm.sBPF.ProgSpecN.F0 e wit (db, �
     ∷ (svm.sBPF.Prog.canChange e db 0 (svm.Account.key e.ix 0), svm.sBPF.Prog.E_IMMUTABLE) ∷ []
 unfolding blk semB semS elabS elab svm.sBPF.ProgSpecN.SPECN cv
 wit-tests e db = refl
+
+-- ---- a fork's tests as guarded tests (for matching a flat stated test list): `cond b X Y` = X under b, then Y under ¬b
+unfoldable pub grd : Bool → List (Bool × ℕ) → List (Bool × ℕ)
+grd g [] = []
+grd g ((t, c) ∷ cs) = (g || t, c) ∷ grd g cs
+
+pub grd-f : (X : List (Bool × ℕ)) → grd false X ≡ X
+unfolding grd
+grd-f [] = refl
+grd-f ((t, c) ∷ cs) = ap (λ z. (t, c) ∷ z) (grd-f cs)
+
+pub grd-t : {A : Type 0} (X : List (Bool × ℕ)) (r : Res A) → gthen (grd true X) r ≡ r
+unfolding grd gthen
+grd-t [] r = refl
+grd-t ((t, c) ∷ cs) r = grd-t cs r
+
+pub fork-tests : {A : Type 0} (b : Bool) (X Y : List (Bool × ℕ)) (r : Res A) → gthen (cond b X Y) r ≡ gthen (grd (not b) X ++ grd b Y) r
+fork-tests b X Y r = svm.sBPF.StepB.bcase b
+  (λ t. rw t (sym (svm.sBPF.ProgSpec.gthen-app (grd false X) (grd true Y) r ∙ ap (λ z. gthen z (gthen (grd true Y) r)) (grd-f X) ∙ ap (gthen X) (grd-t Y r))))
+  (λ t. rw t (sym (svm.sBPF.ProgSpec.gthen-app (grd true X) (grd false Y) r ∙ grd-t X _ ∙ ap (λ z. gthen z r) (grd-f Y))))
