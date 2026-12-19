@@ -199,3 +199,111 @@ dec-enc (call q) r h = dec-raw _ 0 1 0 q r omega omega (lt q _ h)
 dec-enc (syscall q) r h = dec-raw _ 0 0 0 q r omega omega (lt q _ h)
 dec-enc (callx d) r h = dec-raw _ d 0 0 0 r (lt d 16 h) omega omega
 dec-enc exit r h = dec-raw _ 0 0 0 0 r omega omega omega
+
+-- ---- the slots decode to the code, lddw pairs recombined
+unfoldable pub allI : List Insn → Bool
+allI [] = true
+allI (i ∷ is) = okI i && allI is
+
+pub dec-text : (c : List Insn) → allI c ≡ true → decT (text c) ≡ some (std.List.map pre c)
+unfolding allI text decT
+dec-text [] h = refl
+dec-text (i ∷ is) h = dec-enc i (text is) (and-l h) ∙ ap (std.Option.map (λ xs. pre i ∷ xs)) (dec-text is (and-r2 h))
+
+-- every lddw is followed by its lddw2 (the high half of a 64-bit value), no lddw2 stands alone
+unfoldable pub pairOk : List Insn → Bool
+pairOk (lddw d v ∷ lddw2 h ∷ r) = ltb v 18446744073709551616 && eqb h (v / 4294967296) && pairOk r
+pairOk (lddw d v ∷ r) = false
+pairOk (lddw2 h ∷ r) = false
+pairOk (i ∷ r) = pairOk r
+pairOk [] = true
+
+pub fix-pre : (c : List Insn) → pairOk c ≡ true → fixL (std.List.map pre c) ≡ c
+unfolding pairOk fixL pre
+fix-pre [] h = refl
+fix-pre (lddw d v ∷ lddw2 q ∷ r) h =
+  let hv = lt v _ (and-l (and-l h)) in let hq : q ≡ v / 4294967296 = (native.Bool.eqb-eq-true_iff _ _).0 (and-r2 (and-l h)) in
+  rw ((let e : v % 4294967296 + q % 4294967296 * 4294967296 ≡ v = omega (hv, hq) in e), (let e : q % 4294967296 ≡ q = omega (hv, hq) in e), fix-pre r (and-r2 h)) refl
+fix-pre (alu64 op d s ∷ r) h = ap (λ t. alu64 op d s ∷ t) (fix-pre r h)
+fix-pre (alu32 op d s ∷ r) h = ap (λ t. alu32 op d s ∷ t) (fix-pre r h)
+fix-pre (lddw d v ∷ alu64 op2 d2 s2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ alu32 op2 d2 s2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ lddw d2 v2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ ldx w2 d2 s2 o2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ stx w2 d2 s2 o2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ st w2 d2 o2 i2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ ja o2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ jmp k2 d2 s2 o2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ jmp32 k2 d2 s2 o2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ call i2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ syscall i2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ callx d2 ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ exit ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw d v ∷ []) h = svm.sBPF.CorrectI.ff h
+fix-pre (lddw2 q ∷ r) h = svm.sBPF.CorrectI.ff h
+fix-pre (ldx w d s off ∷ r) h = ap (λ t. ldx w d s off ∷ t) (fix-pre r h)
+fix-pre (stx w d s off ∷ r) h = ap (λ t. stx w d s off ∷ t) (fix-pre r h)
+fix-pre (st w d off i ∷ r) h = ap (λ t. st w d off i ∷ t) (fix-pre r h)
+fix-pre (ja off ∷ r) h = ap (λ t. ja off ∷ t) (fix-pre r h)
+fix-pre (jmp k d s off ∷ r) h = ap (λ t. jmp k d s off ∷ t) (fix-pre r h)
+fix-pre (jmp32 k d s off ∷ r) h = ap (λ t. jmp32 k d s off ∷ t) (fix-pre r h)
+fix-pre (call i ∷ r) h = ap (λ t. call i ∷ t) (fix-pre r h)
+fix-pre (syscall i ∷ r) h = ap (λ t. syscall i ∷ t) (fix-pre r h)
+fix-pre (callx d ∷ r) h = ap (λ t. callx d ∷ t) (fix-pre r h)
+fix-pre (exit ∷ r) h = ap (λ t. exit ∷ t) (fix-pre r h)
+
+-- ---- the file: the PT_LOAD segment is `.text`, the entry its first slot
+pub len-ehdr : (s : ℕ) → length (svm.sBPF.Elf.ehdr s) ≡ 64
+unfolding svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set
+len-ehdr s = refl
+
+pub len-phdr : (t : ℕ) → length (svm.sBPF.Elf.phdr t) ≡ 56
+unfolding svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set
+len-phdr t = refl
+
+pub ph-off : (t : ℕ) → svm.Bytes.rd 8 (svm.sBPF.Elf.phdr t) 8 ≡ 120
+unfolding svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set svm.Bytes.rd svm.Bytes.byte
+ph-off t = refl
+
+pub ph-size : (t : ℕ) → t < 18446744073709551616 → svm.Bytes.rd 8 (svm.sBPF.Elf.phdr t) 32 ≡ t
+unfolding svm.Bytes.le svm.Bytes.wr native.List.replicate
+ph-size t h = svm.Bytes.rd-app-r 8 (svm.Bytes.le 4 1 ++ (svm.Bytes.le 4 1 ++ (svm.Bytes.le 8 120 ++ (svm.Bytes.le 8 4294967296 ++ svm.Bytes.le 8 4294967296)))) _ 0
+  ∙ svm.Bytes.rd-app-l 8 (svm.Bytes.le 8 t) _ 0 (rw (svm.Bytes.length-le 8 t) omega) ∙ svm.Bytes.rd-le 8 t h
+
+pub elf-text : (c : List Insn) → length (text c) < 18446744073709551616 → textOf (elf c) ≡ text c
+unfolding elf
+elf-text c h =
+  let t = text c in let T = length t in
+  let S = svm.sBPF.Elf.pad8 (svm.sBPF.Elf.pad8 (120 + T) + 17) in
+  let W = t ++ (native.List.replicate (svm.sBPF.Elf.pad8 (120 + T) - (120 + T)) 0 ++ (svm.sBPF.Elf.shstrtab ++ (native.List.replicate (S - (svm.sBPF.Elf.pad8 (120 + T) + 17)) 0
+    ++ (native.List.replicate 64 0 ++ (svm.sBPF.Elf.shdr 1 1 6 4294967296 120 T 8 ++ svm.sBPF.Elf.shdr 7 3 0 0 (svm.sBPF.Elf.pad8 (120 + T)) 17 1))))) in
+  let Y = svm.sBPF.Elf.phdr T ++ W in
+  let ro : svm.Bytes.rd 8 (svm.sBPF.Elf.ehdr S ++ Y) 72 ≡ 120 =
+    ap (λ n. svm.Bytes.rd 8 (svm.sBPF.Elf.ehdr S ++ Y) (n + 8)) (sym (len-ehdr S)) ∙ svm.Bytes.rd-app-r 8 (svm.sBPF.Elf.ehdr S) Y 8
+      ∙ svm.Bytes.rd-app-l 8 (svm.sBPF.Elf.phdr T) W 8 (rw (len-phdr T) omega) ∙ ph-off T in
+  let rs : svm.Bytes.rd 8 (svm.sBPF.Elf.ehdr S ++ Y) 96 ≡ T =
+    ap (λ n. svm.Bytes.rd 8 (svm.sBPF.Elf.ehdr S ++ Y) (n + 32)) (sym (len-ehdr S)) ∙ svm.Bytes.rd-app-r 8 (svm.sBPF.Elf.ehdr S) Y 32
+      ∙ svm.Bytes.rd-app-l 8 (svm.sBPF.Elf.phdr T) W 32 (rw (len-phdr T) omega) ∙ ph-size T h in
+  let dr : drop 120 (svm.sBPF.Elf.ehdr S ++ Y) ≡ W =
+    ap (λ n. drop n (svm.sBPF.Elf.ehdr S ++ Y)) (let e : 120 ≡ 64 + (56 + 0) = omega in e ∙ ap (λ a. a + (56 + 0)) (sym (len-ehdr S)) ∙ ap (λ b. length (svm.sBPF.Elf.ehdr S) + (b + 0)) (sym (len-phdr T)))
+      ∙ svm.Bytes.drop-app (svm.sBPF.Elf.ehdr S) Y (length (svm.sBPF.Elf.phdr T) + 0) ∙ svm.Bytes.drop-app (svm.sBPF.Elf.phdr T) W 0 in
+  rw (ro, rs, dr) (native.List.take-append_of_le T t _ omega ∙ native.List.take-length t)
+
+pub elf-entry : (c : List Insn) → entryOf (elf c) ≡ 0
+unfolding elf svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set svm.Bytes.rd svm.Bytes.byte
+elf-entry c = refl
+
+-- ---- THE ROUND TRIP: the code the loader rule reads from `elf c` is c, entered at pc 0
+abbrev pub encOk : List Insn → Bool
+encOk c = allI c && pairOk c && ltb (length (text c)) 18446744073709551616
+
+pub elf-ok : (c : List Insn) → encOk c ≡ true → (decText (textOf (elf c)) ≡ some c) × (entryOf (elf c) ≡ 0)
+elf-ok c h = (ap (std.Option.map fixL) (ap decT (elf-text c (lt _ _ (and-r2 h))) ∙ dec-text c (and-l (and-l h))) ∙ ap some (fix-pre c (and-r2 (and-l h))),
+  elf-entry c)
+
+-- so a theorem about the code c (compile-ok, compileOpt-ok, runCodeM-S) is about the program loaded from `elf c`
+pub loaded : (c code : List Insn) → encOk c ≡ true → decText (textOf (elf c)) ≡ some code → code ≡ c
+loaded c code h e = some-inj (sym e ∙ (elf-ok c h).0)
+  where
+    some-inj : {x y : List Insn} → some x ≡ some y → x ≡ y
+    some-inj {x} {y} q = ap (λ o. elim o [ some z ↦ z | none ↦ x ]) q

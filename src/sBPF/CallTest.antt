@@ -93,9 +93,7 @@ site0Elf = elf site0
 pub site9Elf : List ℕ
 site9Elf = elf site9
 
-pub zt : std.Path.Path _ (svm.sBPF.Elf.decText (svm.sBPF.Elf.textOf (elf site0))) (std.Option.some site0)
-unfolding svm.Bytes.rd svm.Bytes.byte elf svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set native.List.take native.List.drop svm.sBPF.Elf.text svm.sBPF.Elf.enc svm.sBPF.Elf.decT svm.sBPF.Elf.decS svm.sBPF.Elf.aluOf svm.sBPF.Elf.cndOf svm.sBPF.Elf.wOf svm.sBPF.Elf.fixL svm.sBPF.Elf.aluBase svm.sBPF.Elf.jmpBase svm.sBPF.Elf.szBits svm.sBPF.Elf.srcReg svm.sBPF.Elf.srcImm svm.sBPF.Elf.isReg std.Option.bind
+-- non-vacuity of the ELF round trip (svm.sBPF.ElfRt.elf-ok): the site program's fields fit
+pub zt : std.Path.Path _ (svm.sBPF.ElfRt.encOk site0) std.Bool.true
+unfolding svm.sBPF.ElfRt.allI svm.sBPF.ElfRt.okI svm.sBPF.ElfRt.negOk svm.sBPF.ElfRt.pairOk svm.sBPF.Elf.text svm.sBPF.Elf.enc svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set svm.sBPF.Elf.aluBase svm.sBPF.Elf.jmpBase svm.sBPF.Elf.szBits svm.sBPF.Elf.srcReg svm.sBPF.Elf.srcImm svm.sBPF.Elf.isReg
 zt = std.Path.refl
-pub zt2 : std.Path.Path _ (svm.sBPF.Elf.entryOf (elf site0)) 0
-unfolding svm.Bytes.rd svm.Bytes.byte elf svm.Bytes.le svm.Bytes.wr native.List.replicate native.List.set native.List.take native.List.drop svm.sBPF.Elf.text svm.sBPF.Elf.enc svm.sBPF.Elf.decT svm.sBPF.Elf.decS svm.sBPF.Elf.aluOf svm.sBPF.Elf.cndOf svm.sBPF.Elf.wOf svm.sBPF.Elf.fixL svm.sBPF.Elf.aluBase svm.sBPF.Elf.jmpBase svm.sBPF.Elf.szBits svm.sBPF.Elf.srcReg svm.sBPF.Elf.srcImm svm.sBPF.Elf.isReg std.Option.bind
-zt2 = std.Path.refl
