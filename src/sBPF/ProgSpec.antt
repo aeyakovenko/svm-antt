@@ -573,3 +573,15 @@ pub run-C : (e : Env) (p : Prog) (db post : Db) → svm.sBPF.Prog.runP e p db �
 unfolding svm.sBPF.Prog.runP
 run-C e p db post h = let b = svm.Account.bind-ok _ _ post h in let r = ex-ok e p (db, λ j. 0) b.0 b.1 in
   db-exC e p (db, λ j. 0) r.0 ∙ ap (λ z. ok z.0) r.1 ∙ b.2
+
+-- reading applyC: writes only are apply; one call splits the run at it
+pub applyC-ef : (e : Env) (es : List svm.Contract.Eff) (db : Db) → applyC e (std.List.map ef es) db ≡ ok (svm.Contract.apply es db)
+unfolding applyC svm.Contract.apply
+applyC-ef e [] db = refl
+applyC-ef e (x ∷ es) db = applyC-ef e es (svm.Contract.apply1 x db)
+
+pub applyC-split : (e : Env) (xs ys : List CEff) (c : Ix) (db post : Db) → applyC e (xs ++ (cpi c ∷ ys)) db ≡ ok post
+  → (d1 : Db) × (d2 : Db) × (applyC e xs db ≡ ok d1) × (svm.Cpi.invoke e.callee e.ix.prog c d1 ≡ ok d2) × (applyC e ys d2 ≡ ok post)
+unfolding applyC
+applyC-split e xs ys c db post h = let a = svm.Account.bind-ok _ _ post (sym (applyC-app e xs (cpi c ∷ ys) db) ∙ h) in
+  let b = svm.Account.bind-ok _ _ post a.2 in (a.0, b.0, a.1, b.1, b.2)
