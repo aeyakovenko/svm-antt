@@ -1,9 +1,9 @@
 -- THE INSTRUCTION METER (RUNTIME.md D15) on the shipped module: svm.Runtime.Machine.runCodeM charges 1 CU
 -- per executed instruction on the same meter as the syscalls.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌, ◌^◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.List use List, [], ◌∷◌
-from svm.Account use Db, Ix, Res, ok, err
+from svm.Account use Db, Ix, Res, ok, err, nAccs
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 
 abbrev pub cuOf : Res (Db × ℕ × List ℕ × ℕ) → List ℕ
@@ -78,3 +78,91 @@ runCodeM-S S clk c call tx stack cu X p ec ee ek wx lam nx hs ht ck okh kb cl sa
         fr cc0 (inl (hl, inl w)) = elim cc0 [ inl lt ↦ absurd (omega (lt, su w.0 w.1, nl)) | inr fl ↦ absurd (svm.sBPF.StepB.fhA {H = svm.Runtime.sBPFHost.RtH} (sym fl ∙ hl)) ]
         fr cc0 (inl (hl, inr e)) = (t.regs 0, e)
         fr cc0 (inr f) = f.1
+
+-- ==== THE SHIPPED MODULE'S BUDGET: K = 30100 (syscall charges, CPI budget included) + 19468 (insnP insFull)
+-- + 12 + 27 per account (the prologue) + 2 (the epilogue)
+pub insnP-insFull : svm.sBPF.CorrectP.insnP svm.sBPF.InsFull.insFull ≡ 19468
+unfolding svm.sBPF.CorrectP.insnP svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen svm.sBPF.InsFull.insFull svm.sBPF.InsFull.initP svm.sBPF.InsFull.depositP svm.sBPF.InsFull.withdrawP svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs
+insnP-insFull = refl
+
+pub stepsS-ins : (X : svm.sBPF.Sim.Ctx) → svm.sBPF.CorrectS.stepsS X svm.sBPF.InsFull.insFull ≡ 19482 + 27 * nAccs X.ix
+stepsS-ins X = rw insnP-insFull omega
+
+abbrev pub KIns : svm.sBPF.Sim.Ctx → ℕ
+KIns X = 49582 + 27 * nAccs X.ix
+
+-- the shipped module on the metered machine, with KIns X compute units
+pub insFull-M : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → svm.sBPF.CorrectS.OkAt X S call tx stack svm.sBPF.InsFull.insFull X.db0 (λ m. 0) → KIns X ≤ cu → svm.sBPF.MeterSim.CallLaw call
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.CorrectS.RtOutS X svm.sBPF.InsFull.insFull t
+    × ((m : ℕ) → svm.Runtime.Machine.runCodeM S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+insFull-M S clk c call tx stack cu X ec ee ek wx lam nx hs ht oa kb cl =
+  let r = runCodeM-S S clk c call tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht oa svm.sBPF.CorrectS.insFull-okS
+    (rw (svm.sBPF.CorrectS.insFull-cost, stepsS-ins X) (omega kb)) cl insFull-sys in
+  (r.0, r.2, r.3, r.4)
+
+-- ==== OPS 3+ (CloseReceipt / RequestWithdraw / CancelWithdraw / reject) ON THE METERED MACHINE: with KIns X CU
+-- the bytes halt with the model's result (InsSpec via InsBridge) or its error; an abort only where it errs
+pub ins345-bytesM : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → 2 < svm.Bytes.rd 1 X.ix.ixd 0 → KIns X ≤ cu → svm.sBPF.MeterSim.CallLaw call
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.InsS.OutG X (svm.sBPF.InsBridge.insModel X.ix X.db0) t
+    × ((m : ℕ) → svm.Runtime.Machine.runCodeM S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+ins345-bytesM S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb cl =
+  let eq : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.InsFull.insFull X.db0 ≡ svm.sBPF.InsBridge.insModel X.ix X.db0 =
+    svm.sBPF.InsS.insFull-is-ins (svm.sBPF.Sim.envOf X) X.db0 op ∙ svm.sBPF.InsBridge.ins-bridge (svm.sBPF.Sim.envOf X) X.db0 nx lam in
+  let r = insFull-M S clk c call tx stack cu X ec ee ek wx lam nx hs ht
+    (svm.sBPF.CorrectS.insFull-noInv X S call tx stack (svm.Bytes.rd 1 X.ix.ixd 0) refl op X.db0 (λ m. 0)) kb cl in
+  (r.0, r.1, svm.sBPF.InsS.out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
+
+-- ==== OP 1 DEPOSIT ON THE METERED MACHINE: with KIns X CU, the CPI's stages passing (the callee's CU within
+-- the CPI budget, DepAcc), the bytes halt with InsSpec.deposit's result or its error; an abort only where it errs
+pub deposit-bytesM : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → KIns X ≤ cu → svm.sBPF.InsS.DepAcc X S tx stack
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.InsS.OutG X (svm.sBPF.InsSpec.deposit X.callee X.ix X.db0) t
+    × ((m : ℕ) → svm.Runtime.Machine.runCodeM S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+deposit-bytesM S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
+  let eq = svm.sBPF.InsBridgeD.insFull-deposit (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (svm.sBPF.InsS.ixLen-op1 X.ix op) op in
+  let r = insFull-M S clk c (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X ec ee ek wx lam nx hs ht
+    (svm.sBPF.InsS.insFull-okAt-dep X S tx stack op da X.db0 (λ m. 0)) kb (svm.sBPF.MeterSim.liftC-law X.cuse X.callee) in
+  (r.0, r.1, svm.sBPF.InsS.out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
+
+-- ==== OP 2 WITHDRAW ON THE METERED MACHINE: with KIns X CU, the payout CPI's stages passing (its PDA under
+-- S, privileges, transaction, stack, sizes, the callee's CU within the CPI budget): the bytes halt with
+-- InsSpec.withdraw's result (the burn, the queue, the pool-signed Core payout) or its error
+pub withdraw-bytesM : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 2 → KIns X ≤ cu
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack → svm.sBPF.WdStrict.WdAcc X S tx stack
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.InsS.OutG X (svm.sBPF.InsSpec.withdraw X.callee X.ix X.db0) t
+    × ((m : ℕ) → svm.Runtime.Machine.runCodeM S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+withdraw-bytesM S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb wc wa =
+  let r = insFull-M S clk c (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X ec ee ek wx lam nx hs ht
+    (svm.sBPF.WdStrict.insFull-okAt-wd X S tx stack op wc wa (λ m. 0) refl) kb (svm.sBPF.MeterSim.liftC-law X.cuse X.callee) in
+  let eq = svm.sBPF.InsBridgeW.insFull-withdraw (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (svm.sBPF.WdStrict.ixLen-op X.ix 2 op omega) op in
+  (r.0, r.1, svm.sBPF.InsS.out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
+
+-- ==== NON-VACUITY: the CloseReceipt fixture (svm.sBPF.CorrectS.wX3, 2 accounts) on the metered machine with
+-- KIns = 49,636 CU: the bytes HALT with r0 = 0 and exactly g3 imaged (LiteSVM consumes 1192 here, meter-check)
+pub close-witnessM : (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image svm.sBPF.CorrectS.wIx3 svm.sBPF.CorrectS.g3)
+    × ((m : ℕ) → svm.Runtime.Machine.runCodeM S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
+         (svm.Runtime.CpiStep.liftC svm.sBPF.CorrectS.wX3.cuse svm.sBPF.CorrectS.wX3.callee) tx stack 49636 svm.sBPF.CorrectS.wIx3 svm.sBPF.CorrectS.wDb ≡ svm.Runtime.Machine.endM svm.sBPF.CorrectS.wIx3 svm.sBPF.CorrectS.wDb t)
+unfolding svm.Bytes.rd svm.Bytes.byte nAccs
+close-witnessM S tx stack =
+  let X = svm.sBPF.CorrectS.wX3 in
+  let call = svm.Runtime.CpiStep.liftC X.cuse X.callee in
+  let r = insFull-M S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 })
+    call tx stack 49636 X refl refl refl svm.sBPF.CorrectS.wf3 (λ k. svm.sBPF.CorrectS.cnd (λ a. a.lamports < svm.sBPF.Isa.U64) k omega omega omega)
+    (λ k e. svm.sBPF.CorrectS.cnd (λ a. a.executable ≡ std.Bool.false) k refl refl refl) omega omega
+    (svm.sBPF.CorrectS.insFull-noInv X S call tx stack 3 refl omega X.db0 (λ m. 0)) omega (svm.sBPF.MeterSim.liftC-law X.cuse X.callee) in
+  let z = svm.sBPF.CorrectS.outS-ok X svm.sBPF.InsFull.insFull r.1 svm.sBPF.CorrectS.g3 r.2 svm.sBPF.CorrectS.w3-reach in
+  (r.0, r.1, z.0, z.1, z.2, r.3)

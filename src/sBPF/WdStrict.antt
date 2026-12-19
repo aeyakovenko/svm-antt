@@ -534,23 +534,6 @@ ixLen-op ix n h hn = go ix.ixd h
     go [] q = absurd (omega (q, hn))
     go (x ∷ xs) q = omega
 
--- ==== WITHDRAW ON THE SHIPPED BYTES, NO ABORT: on antt-rt's machine, a Withdraw instruction with 30,100
--- compute units, the payout CPI's stages passing (its PDA under S, privileges, transaction, stack, sizes):
--- the bytes HALT with InsSpec.withdraw's result (the burn, the queue, the pool-signed Core payout) or its
--- error, aborting only where it errs
-pub withdraw-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
-  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 2 → 30100 ≤ cu
-  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack → WdAcc X S tx stack
-  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.InsS.OutG X (svm.sBPF.InsSpec.withdraw X.callee X.ix X.db0) t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-withdraw-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb wc wa =
-  let r = svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
-    (insFull-okAt-wd X S tx stack op wc wa (λ m. 0) refl) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb) in
-  let eq = svm.sBPF.InsBridgeW.insFull-withdraw (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (ixLen-op X.ix 2 op omega) op in
-  (r.0, r.2, svm.sBPF.InsS.out-to X svm.sBPF.InsFull.insFull _ r.2 eq r.3, r.4)
-
 -- the payout's stages from facts at the start: the pool is the PDA of its own seeds under S (the PDA tie),
 -- the transaction holds the CPI's accounts, the instruction grants the privileges, Core is not re-entered,
 -- the accounts are short enough for the charges

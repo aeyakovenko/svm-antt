@@ -55,19 +55,6 @@ insFull-okAt-dep X S tx stack op da db L =
            (depositP-okAt X S tx stack da r2.0 r2.1)),
       λ r3 e3. svm.sBPF.Isa.u0)))
 
--- ==== ON antt-rt's MACHINE, A DEPOSIT INSTRUCTION with 30,100 compute units, the CPI's stages passing:
--- the shipped bytes HALT with the handlers' result or error, aborting only where the handlers err
-pub deposit-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
-  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → 30100 ≤ cu → DepAcc X S tx stack
-  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.CorrectS.RtOutS X svm.sBPF.InsFull.insFull t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
-  let r = svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
-    (insFull-okAt-dep X S tx stack op da X.db0 (λ m. 0)) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb) in
-  (r.0, r.2, r.3, r.4)
-
 -- ==== THE SHIPPED MODULE IS THE PILOT ON OPS 3+: for an op byte past 2 the whole module's Prog runs as
 -- svm.sBPF.Ins.insProg (CloseReceipt / RequestWithdraw / CancelWithdraw / reject), whose result is the
 -- model's (svm.sBPF.InsBridge.ins-bridge)
@@ -116,22 +103,6 @@ pub out-to : (X : svm.sBPF.Sim.Ctx) (p : Prog) (r : Res Db) (t : svm.sBPF.Isa.St
 out-to X p r t eq (inl h) = inl (h.0, halt-to X _ r t eq h.1)
 out-to X p r t eq (inr f) = inr (f.0, f.1.0, sym eq ∙ f.1.1)
 
--- ==== OPS 3+ ON THE SHIPPED BYTES, NO ABORT, IN THE MODEL'S TERMS: with 30,100 CU the bytes halt with
--- the model's result (percolator-antt's handlers, via InsSpec) or its error; an abort only where the
--- model errs (no CPI on these paths, so in fact never)
-pub ins345-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
-  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
-  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → 2 < svm.Bytes.rd 1 X.ix.ixd 0 → 30100 ≤ cu
-  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × OutG X (svm.sBPF.InsBridge.insModel X.ix X.db0) t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-ins345-runCode-S S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb =
-  let eq : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.InsFull.insFull X.db0 ≡ svm.sBPF.InsBridge.insModel X.ix X.db0 =
-    insFull-is-ins (svm.sBPF.Sim.envOf X) X.db0 op ∙ svm.sBPF.InsBridge.ins-bridge (svm.sBPF.Sim.envOf X) X.db0 nx lam in
-  let r = svm.sBPF.CorrectS.insFull-runCode-S S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb in
-  (r.0, r.1, out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
-
 pub ixLen-op1 : (ix : Ix) → svm.Bytes.rd 1 ix.ixd 0 ≡ 1 → 1 ≤ svm.Account.ixLen ix
 unfolding svm.Bytes.rd svm.Bytes.byte
 ixLen-op1 ix h = go ix.ixd h
@@ -139,19 +110,6 @@ ixLen-op1 ix h = go ix.ixd h
     go : (d : List ℕ) → svm.Bytes.rd 1 d 0 ≡ 1 → 1 ≤ native.List.length d
     go [] q = absurd (omega q)
     go (x ∷ xs) q = omega
-
--- ==== OP 1 DEPOSIT ON THE SHIPPED BYTES, NO ABORT, IN THE MODEL'S TERMS: the bytes halt with
--- InsSpec.deposit's result (the Core CPI to the environment's callee) or its error; an abort only where it errs
-pub deposit-bytes : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
-  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 1 → 30100 ≤ cu → DepAcc X S tx stack
-  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × OutG X (svm.sBPF.InsSpec.deposit X.callee X.ix X.db0) t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.cuse X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-deposit-bytes S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
-  let eq = svm.sBPF.InsBridgeD.insFull-deposit (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (ixLen-op1 X.ix op) op in
-  let r = deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da in
-  (r.0, r.1, out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
 
 -- the same outcome without the strict fault side (an abort is not excluded): for the paths whose
 -- host acceptance is not proved yet (Withdraw: the PDA-signed CPI)
