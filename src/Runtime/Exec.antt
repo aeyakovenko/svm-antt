@@ -39,7 +39,7 @@ syncIn p ws h (k ∷ ks) db = let w = mem k ws in
 
 pub data Run (R : ℕ → Db → Db → Type 0) (ix : Ix) : Db → Db → Type 0 where
   fin : {live db' : Db} (n0 : ℕ → ℕ) (o : ℕ → Out) → postIx ix n0 o live ≡ ok db' → Run R ix live db'
-  st : {live live' db' : Db} (n0 : ℕ → ℕ) (k off n v : ℕ) → storeAt ix n0 live k off n v ≡ ok live' → Run R ix live' db' → Run R ix live db'
+  st : {live live' db' : Db} (n0 : ℕ → ℕ) (k off : ℕ) (bs : List ℕ) → storeAt ix n0 live k off bs ≡ ok live' → Run R ix live' db' → Run R ix live db'
   call : {live db1 db2 db' : Db} (h : ℕ → Out) (ks : List ℕ) (c : ℕ) → syncIn ix.prog ix.writable h ks live ≡ ok db1 → R c db1 db2
     → Run R ix db2 db' → Run R ix live db'
 
@@ -189,20 +189,20 @@ syncIn-foreignOk w p ws h (k ∷ ks) db db1 np e = go (λ d d'. syncIn-foreignOk
         (ih (upd db k s3.0) db1 s3.2)
 
 -- a store by a program outside the registry keeps ForeignOk
-pub store-foreignOk : (w : World) (ix : Ix) (n0 : ℕ → ℕ) (live live' : Db) (k off n v : ℕ) → mem ix.prog w.regIds ≡ false
-  → storeAt ix n0 live k off n v ≡ ok live' → ForeignOk w live live'
+pub store-foreignOk : (w : World) (ix : Ix) (n0 : ℕ → ℕ) (live live' : Db) (k off : ℕ) (bs : List ℕ) → mem ix.prog w.regIds ≡ false
+  → storeAt ix n0 live k off bs ≡ ok live' → ForeignOk w live live'
 unfolding storeAt
-store-foreignOk w ix n0 live live' k off n v np e =
-  let s = svm.Account.bind-ok (svm.Runtime.Mem.store ix.prog (mem k ix.writable) (n0 k) (live k) off n v) _ live' e in
-  let r = store-ok ix.prog (mem k ix.writable) (n0 k) (live k) s.0 off n v s.1 in
+store-foreignOk w ix n0 live live' k off bs np e =
+  let s = svm.Account.bind-ok (svm.Runtime.Mem.store ix.prog (mem k ix.writable) (n0 k) (live k) off bs) _ live' e in
+  let r = store-ok ix.prog (mem k ix.writable) (n0 k) (live k) s.0 off bs s.1 in
   rw (let q : upd live k s.0 ≡ live' = cc s.2 in q) at (upd-foreignOk w live k s.0 (ownedStep-kept w ix.prog (live k) s.0 np r.1 r.3))
 
 -- ANY RUN OF A PROGRAM OUTSIDE THE REGISTRY KEEPS ForeignOk, given that its callees' runs do
 pub run-foreignOk : (w : World) (R : ℕ → Db → Db → Type 0) → ((c : ℕ) (d d' : Db) → R c d d' → ForeignOk w d d')
   → (ix : Ix) → mem ix.prog w.regIds ≡ false → (d d' : Db) → Run R ix d d' → ForeignOk w d d'
 run-foreignOk w R hr ix np d d' (fin n0 o e) = post-foreignOk w ix n0 o d d d' np (liveOf-refl ix d) e
-run-foreignOk w R hr ix np d d' (st n0 k off n v e r) =
-  foreignOk-trans w d _ d' (store-foreignOk w ix n0 d _ k off n v np e) (run-foreignOk w R hr ix np _ d' r)
+run-foreignOk w R hr ix np d d' (st n0 k off bs e r) =
+  foreignOk-trans w d _ d' (store-foreignOk w ix n0 d _ k off bs np e) (run-foreignOk w R hr ix np _ d' r)
 run-foreignOk w R hr ix np d d' (call h ks c e rc r) =
   foreignOk-trans w d _ d' (syncIn-foreignOk w ix.prog ix.writable h ks d _ np e)
     (foreignOk-trans w _ _ d' (hr c _ _ rc) (run-foreignOk w R hr ix np _ d' r))

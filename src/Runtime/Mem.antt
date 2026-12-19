@@ -21,8 +21,9 @@
 -- here, for the caller to resolve against the serialized input.
 from Prim.Native.Nat use ℕ, ◌+◌
 from native.Bool use leb, eqb, eqb-eq-true_iff
-from native.List use length
+from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, ◌++◌
 from std.Path use refl, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, wr
 from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind, upd, upd-same, upd-other, eqb-refl
@@ -47,25 +48,29 @@ load p w n0 a off n = cond (leb (off + n) (length a.bytes)) (ok (rd n a.bytes of
     (err (cond (w && eqb a.owner p) INVALID_REALLOC ACCOUNT_DATA_TOO_SMALL))
     (err (past n0 off n)))
 
--- store the `n` little-endian bytes of `v` at data offset `off`
-unfoldable pub store : ℕ → Bool → ℕ → Account → ℕ → ℕ → ℕ → Res Account
-store p w n0 a off n v = cond (leb (off + n) (n0 + MAX_INCREASE))
-  (bind (canChange p w a) (λ b. cond (leb (off + n) (length b.bytes))
-    (ok (record b { bytes = wr n b.bytes off v }))
-    (cond (leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN))
-      (ok (record b { bytes = wr n (resize b.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off v }))
+-- write the bytes `bs` over a list at `off` (the list is long enough where it is used)
+abbrev pub putB : List ℕ → ℕ → List ℕ → List ℕ
+putB d off bs = take off d ++ (bs ++ drop (off + length bs) d)
+
+-- store the bytes `bs` at data offset `off` (one access of `length bs` bytes)
+unfoldable pub store : ℕ → Bool → ℕ → Account → ℕ → List ℕ → Res Account
+store p w n0 a off bs = let n = length bs in cond (leb (off + length bs) (n0 + MAX_INCREASE))
+  (bind (canChange p w a) (λ b. cond (leb (off + length bs) (length b.bytes))
+    (ok (record b { bytes = putB b.bytes off bs }))
+    (cond (leb (off + length bs) (min2 (n0 + MAX_INCREASE) MAX_LEN))
+      (ok (record b { bytes = putB (resize b.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off bs }))
       (err INVALID_REALLOC))))
   (err (past n0 off n))
 
 -- a successful store: the program could change the account; only its data changed
-pub store-ok : (p : ℕ) (w : Bool) (n0 : ℕ) (a b : Account) (off n v : ℕ) → store p w n0 a off n v ≡ ok b
+pub store-ok : (p : ℕ) (w : Bool) (n0 : ℕ) (a b : Account) (off : ℕ) (bs : List ℕ) → store p w n0 a off bs ≡ ok b
   → (w ≡ true) × (eqb a.owner p ≡ true) × (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable)
 unfolding store canChange
-store-ok p w n0 a b off n v h = go1 (leb (off + n) (n0 + MAX_INCREASE)) refl
+store-ok p w n0 a b off bs h = go1 (leb (off + length bs) (n0 + MAX_INCREASE)) refl
   where
     T : Type 0
     T = (w ≡ true) × (eqb a.owner p ≡ true) × (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable)
-    go1 : (t : Bool) → leb (off + n) (n0 + MAX_INCREASE) ≡ t → T
+    go1 : (t : Bool) → leb (off + length bs) (n0 + MAX_INCREASE) ≡ t → T
     go1 false e = absurd (let h2 = rw e at h in cc)
     go1 true e = go2 w refl
       where
@@ -75,35 +80,35 @@ store-ok p w n0 a b off n v h = go1 (leb (off + n) (n0 + MAX_INCREASE)) refl
           where
             go3 : (y : Bool) → eqb a.owner p ≡ y → T
             go3 false y = absurd (let h2 = rw (e, x, y) at h in cc)
-            go3 true y = go4 (leb (off + n) (length a.bytes)) refl
+            go3 true y = go4 (leb (off + length bs) (length a.bytes)) refl
               where
-                go4 : (z : Bool) → leb (off + n) (length a.bytes) ≡ z → T
-                go4 true z = let q : record a { bytes = wr n a.bytes off v } ≡ b = cc (rw (e, x, y, z) at h) in rw (← q) (x, y, refl, refl, refl)
-                go4 false z = go5 (leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN)) refl
+                go4 : (z : Bool) → leb (off + length bs) (length a.bytes) ≡ z → T
+                go4 true z = let q : record a { bytes = putB a.bytes off bs } ≡ b = cc (rw (e, x, y, z) at h) in rw (← q) (x, y, refl, refl, refl)
+                go4 false z = go5 (leb (off + length bs) (min2 (n0 + MAX_INCREASE) MAX_LEN)) refl
                   where
-                    go5 : (u : Bool) → leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN) ≡ u → T
-                    go5 true u = let q : record a { bytes = wr n (resize a.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off v } ≡ b = cc (rw (e, x, y, z, u) at h) in rw (← q) (x, y, refl, refl, refl)
+                    go5 : (u : Bool) → leb (off + length bs) (min2 (n0 + MAX_INCREASE) MAX_LEN) ≡ u → T
+                    go5 true u = let q : record a { bytes = putB (resize a.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off bs } ≡ b = cc (rw (e, x, y, z, u) at h) in rw (← q) (x, y, refl, refl, refl)
                     go5 false u = absurd (let h2 = rw (e, x, y, z, u) at h in cc)
 
 -- a store into the data of instruction account `k`
-unfoldable pub storeAt : Ix → (ℕ → ℕ) → Db → ℕ → ℕ → ℕ → ℕ → Res Db
-storeAt ix n0 live k off n v = bind (store ix.prog (mem k ix.writable) (n0 k) (live k) off n v) (λ b. ok (upd live k b))
+unfoldable pub storeAt : Ix → (ℕ → ℕ) → Db → ℕ → ℕ → List ℕ → Res Db
+storeAt ix n0 live k off bs = bind (store ix.prog (mem k ix.writable) (n0 k) (live k) off bs) (λ b. ok (upd live k b))
 
 -- STORES KEEP THE LIVE VIEW LAWFUL: whatever a program stores, the accounts it cannot change keep
 -- their data (this discharges `Runtime.Ixn.LiveOf` for the deserialization rules)
-pub storeAt-live : (ix : Ix) (n0 : ℕ → ℕ) (pre live live' : Db) (k off n v : ℕ) → LiveOf ix pre live → mem k ix.accs ≡ true
-  → storeAt ix n0 live k off n v ≡ ok live' → LiveOf ix pre live'
+pub storeAt-live : (ix : Ix) (n0 : ℕ → ℕ) (pre live live' : Db) (k off : ℕ) (bs : List ℕ) → LiveOf ix pre live → mem k ix.accs ≡ true
+  → storeAt ix n0 live k off bs ≡ ok live' → LiveOf ix pre live'
 unfolding storeAt
-storeAt-live ix n0 pre live live' k off n v L acc h = record
+storeAt-live ix n0 pre live live' k off bs L acc h = record
   { lam = λ j. at j (λ b. b.lamports) (λ e. e.2) (L.lam j)
   ; own = λ j. at j (λ b. b.owner) (λ e. e.3) (L.own j)
   ; exec = λ j. at j (λ b. b.executable) (λ e. e.4) (L.exec j)
   ; dat = λ j c. go j (eqb j k) refl c }
   where
-    s : (b : Account) × (store ix.prog (mem k ix.writable) (n0 k) (live k) off n v ≡ ok b) × (ok (upd live k b) ≡ ok live')
-    s = svm.Account.bind-ok (store ix.prog (mem k ix.writable) (n0 k) (live k) off n v) _ live' h
+    s : (b : Account) × (store ix.prog (mem k ix.writable) (n0 k) (live k) off bs ≡ ok b) × (ok (upd live k b) ≡ ok live')
+    s = svm.Account.bind-ok (store ix.prog (mem k ix.writable) (n0 k) (live k) off bs) _ live' h
     sk : (mem k ix.writable ≡ true) × (eqb (live k).owner ix.prog ≡ true) × (s.0.lamports ≡ (live k).lamports) × (s.0.owner ≡ (live k).owner) × (s.0.executable ≡ (live k).executable)
-    sk = store-ok ix.prog (mem k ix.writable) (n0 k) (live k) s.0 off n v s.1
+    sk = store-ok ix.prog (mem k ix.writable) (n0 k) (live k) s.0 off bs s.1
     e' : upd live k s.0 ≡ live'
     e' = cc s.2
     at : {X : Type 0} (j : ℕ) (f : Account → X) → (((mem k ix.writable ≡ true) × (eqb (live k).owner ix.prog ≡ true) × (s.0.lamports ≡ (live k).lamports) × (s.0.owner ≡ (live k).owner) × (s.0.executable ≡ (live k).executable)) → f s.0 ≡ f (live k))

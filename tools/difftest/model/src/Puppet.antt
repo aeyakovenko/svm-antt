@@ -51,7 +51,7 @@ wrP ix n0 s a bs = cond (ltb a 4294967296)
   (cond (leb (a + length bs) 256) (ok (record s { scr = putL s.scr a bs })) (err PFC))
   (cond (leb 17179869184 a)
     (let k = key ix (a / 4294967296 - 4) in
-     bind (storeAt ix n0 s.live k (a % 4294967296) (length bs) (rd (length bs) bs 0)) (λ l. ok (record s { live = l })))
+     bind (storeAt ix n0 s.live k (a % 4294967296) bs) (λ l. ok (record s { live = l })))
     (err PFC))
 
 abbrev pub memP : Ix → (ℕ → ℕ) → MemI PS
@@ -90,7 +90,7 @@ inTail n0k o = leb (n0k + MAX_INCREASE) o && ltb o (n0k + MAX_INCREASE + (8 - n0
 unfoldable pub storeB : ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → ℕ → Res Db
 storeB zero ix n0 live k off v = ok live
 storeB (suc n) ix n0 live k off v = cond (inTail (n0 k) off) (storeB n ix n0 live k (off + 1) (v / 256))
-  (bind (storeAt ix n0 live k off 1 (v % 256)) (λ l. storeB n ix n0 l k (off + 1) (v / 256)))
+  (bind (storeAt ix n0 live k off ((v % 256) ∷ [])) (λ l. storeB n ix n0 l k (off + 1) (v / 256)))
 
 unfoldable pub loadB : ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → Res ℕ
 loadB zero ix n0 live k off = ok 0
@@ -104,7 +104,7 @@ loadBytes (suc n) ix n0 live k off = bind (load ix.prog (mem k ix.writable) (n0 
 
 unfoldable pub storeBytes : List ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → Res Db
 storeBytes [] ix n0 live k off = ok live
-storeBytes (b ∷ bs) ix n0 live k off = bind (storeAt ix n0 live k off 1 b) (λ l. storeBytes bs ix n0 l k (off + 1))
+storeBytes (b ∷ bs) ix n0 live k off = bind (storeAt ix n0 live k off (b ∷ [])) (λ l. storeBytes bs ix n0 l k (off + 1))
 
 -- ---- decoding op 6
 unfoldable pub metas : Ix → List ℕ → ℕ → ℕ → List Meta
@@ -200,3 +200,14 @@ runP S clock call tx stack ix db = let n0 : ℕ → ℕ = λ k. length (db k).by
                  ; scr = replicate 256 0
                  ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
     (λ s. bind (postIx ix n0 s.hdr s.live) (λ db'. ok (db', s.hs.retProg, s.hs.ret)))
+
+-- the CU the puppet's syscalls charge in one instruction without CPIs (`Runtime.Budget` costs; the
+-- per-sBPF-instruction cost is not modeled, so the harness compares DIFFERENCES between two
+-- vectors whose scripts run the same instructions)
+unfoldable pub cuP : Sha → List ℕ → Ix → Db → ℕ
+cuP S clock ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
+  elim (exec S (λ st cix d. err 0) [] (ix.prog ∷ []) (length ix.ixd) ix n0 ix.ixd 0
+         (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
+                 ; scr = replicate 256 0
+                 ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
+    [ ok s ↦ 1400000 - s.hs.cu | err e ↦ 0 ]

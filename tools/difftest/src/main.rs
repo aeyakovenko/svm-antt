@@ -638,13 +638,42 @@ fn syscall_vectors() -> Vec<Vector> {
     v.push(y("sca-get-return-into-account", Script::default().sets(0, &[5, 6, 7]).sys(6, 1, [0, 3, 0, 0, 0]).sysg(7, 4, 1, [a1(2), 3, 128, 0, 0]), dd(16), w(d, false), vec![]));
     v.push(y("sca-sha256-account-slice", out_hi(Script::default().aptr(0, 1, 4).sets(8, &6u64.to_le_bytes()).sys(8, 5, [0, 1, 128, 0, 0])), dd(16), r(d, false), vec![vec![0xab; 6]]));
     v.push(y("sca-sha256-slice-past-len", out_hi(Script::default().aptr(0, 1, 12).sets(8, &6u64.to_le_bytes()).sys(8, 5, [0, 1, 128, 0, 0])), dd(16), r(d, false), vec![]));
+    // ---- CU: pairs "cu-X-a" / "cu-X-b" run the same sBPF instructions and differ only in a size;
+    // the difference of LiteSVM's compute_units_consumed must equal the model's syscall charges
+    let big = || acc(d, 10 * sol, PUPPET, vec![0x11; 10240]);
+    v.push(y("cu-memcpy-a", Script::default().sysg(3, 0, 3, [a1(0), a1(16), 5000, 0, 0]), big(), w(d, false), vec![]));
+    v.push(y("cu-memcpy-b", Script::default().sysg(3, 0, 3, [a1(0), a1(16), 10000, 0, 0]), big(), w(d, false), vec![]));
+    v.push(y("cu-memset-a", Script::default().sysg(4, 0, 1, [a1(0), 1, 100, 0, 0]), big(), w(d, false), vec![]));
+    v.push(y("cu-memset-b", Script::default().sysg(4, 0, 1, [a1(0), 1, 9000, 0, 0]), big(), w(d, false), vec![]));
+    let shacu = |n: u64| Script::default().aptr(0, 1, 0).sets(8, &n.to_le_bytes()).sys(8, 5, [0, 1, 128, 0, 0]);
+    v.push(y("cu-sha256-a", shacu(100), big(), r(d, false), vec![vec![0x11; 100]]));
+    v.push(y("cu-sha256-b", shacu(1000), big(), r(d, false), vec![vec![0x11; 1000]]));
+    v.push(y("cu-setret-a", Script::default().sysg(6, 0, 1, [a1(0), 10, 0, 0, 0]), big(), r(d, false), vec![]));
+    v.push(y("cu-setret-b", Script::default().sysg(6, 0, 1, [a1(0), 1000, 0, 0, 0]), big(), r(d, false), vec![]));
+    v.push(y("cu-getret-a", Script::default().sysg(6, 0, 1, [a1(0), 1000, 0, 0, 0]).sysg(7, 4, 1, [a1(2000), 10, 128, 0, 0]), big(), w(d, false), vec![]));
+    v.push(y("cu-getret-b", Script::default().sysg(6, 0, 1, [a1(0), 1000, 0, 0, 0]).sysg(7, 4, 1, [a1(2000), 900, 128, 0, 0]), big(), w(d, false), vec![]));
+    v.push(y("cu-memcmp-a", Script::default().sysg(5, 8, 3, [a1(0), a1(100), 300, 40, 0]), big(), r(d, false), vec![]));
+    v.push(y("cu-memcmp-b", Script::default().sysg(5, 8, 3, [a1(0), a1(100), 9000, 40, 0]), big(), r(d, false), vec![]));
+    // find-PDA: one seed byte differs; bump counts differ
+    let mut seeds_ab = vec![];
+    for ch in b'a'..=b'z' {
+        let (_, bmp) = Address::find_program_address(&[&[ch]], &PUPPET);
+        seeds_ab.push((ch, bmp));
+    }
+    seeds_ab.sort_by_key(|x| std::cmp::Reverse(x.1));
+    let (ca, ba) = seeds_ab[0];
+    let (cb, bb) = *seeds_ab.last().unwrap();
+    let findcu = |ch: u8| Script::default().slice(0, 64, 1).sets(64, &[ch]).sets(96, PUPPET.as_ref()).sys(10, 29, [0, 1, 96, 128, 160]);
+    let derivs = |ch: u8, b: u8| (b..=255u8).map(|x| (vec![vec![ch], vec![x]], PUPPET)).collect::<Vec<_>>();
+    let mut va = y("cu-findpda-a", findcu(ca), big(), r(d, false), vec![]); va.pdas = derivs(ca, ba); v.push(va);
+    let mut vb = y("cu-findpda-b", findcu(cb), big(), r(d, false), vec![]); vb.pdas = derivs(cb, bb); v.push(vb);
     v.push(y("sca-clock-into-account", Script::default().sysg(1, 0, 1, [a1(0), 0, 0, 0, 0]), dd(48), w(d, false), vec![]));
     v
 }
 
 // ---------------------------------------------------------------- LiteSVM side
 
-fn run_litesvm(live: &Live, v: &Vector) -> Vec<String> {
+fn run_litesvm(live: &Live, v: &Vector) -> (Vec<String>, u64) {
     let mut svm = new_svm(live);
     for a in &v.accounts {
         svm.set_account(a.key, Account { lamports: a.lamports, data: a.data.clone(), owner: a.owner, executable: a.executable, rent_epoch: u64::MAX })
@@ -657,7 +686,8 @@ fn run_litesvm(live: &Live, v: &Vector) -> Vec<String> {
     signers.extend(v.signers.iter());
     let tx = Transaction::new(&signers, msg, svm.latest_blockhash());
     let res = svm.send_transaction(tx);
-    match res {
+    let cu = match &res { Ok(m) => m.compute_units_consumed, Err(f) => f.meta.compute_units_consumed };
+    let out = match res {
         Ok(_) => {
             let mut out = vec!["0".to_string()];
             for k in &v.report {
@@ -677,7 +707,8 @@ fn run_litesvm(live: &Live, v: &Vector) -> Vec<String> {
             }
             other => vec![format!("unexpected:{other:?}")],
         },
-    }
+    };
+    (out, cu)
 }
 
 // ---------------------------------------------------------------- model side
@@ -726,8 +757,12 @@ fn model_vector(i: usize, v: &Vector, payer: &Address, out: &mut String) {
     }).collect();
     writeln!(out, "-- {}", v.name).unwrap();
     writeln!(out, "abbrev db{i} : Db\ndb{i} = {db}\n").unwrap();
-    writeln!(out, "abbrev ixs{i} : List Ix\nixs{i} = {}\n", antt_list(ixs)).unwrap();
+    writeln!(out, "abbrev ixs{i} : List Ix\nixs{i} = {}\n", antt_list(ixs.clone())).unwrap();
     let tx_l = antt_list(keys.iter().map(key_num));
+    if v.name.starts_with("cu-") {
+        writeln!(out, "abbrev fx{i} : Ix\nfx{i} = {}\n", ixs[0]).unwrap();
+        writeln!(out, "u{i} : ℕ\nu{i} = difftest.Puppet.cuP SHA CLOCK fx{i} db{i}\n").unwrap();
+    }
     writeln!(out, "v{i} : List ℕ\nv{i} = report {} (run LPB (handler {tx_l}) {ws_l} ixs{i} db{i})\n", antt_list(v.report.iter().map(key_num))).unwrap();
 }
 
@@ -821,8 +856,10 @@ fn main() {
         ("tok-transfer-two-accounts", "svm.Spl: InvalidInstructionData instead of NotEnoughAccountKeys"),
     ];
     let (mut pass, mut fail, mut known) = (0, 0, 0);
+    let mut lite_cu = vec![];
     for (i, v) in vs.iter().enumerate() {
-        let lite = run_litesvm(&live, v);
+        let (lite, cu) = run_litesvm(&live, v);
+        lite_cu.push(cu);
         let t = std::time::Instant::now();
         let out = Command::new(&antt).current_dir(&model_dir).args(["nf", "src/Vectors.antt", &format!("v{i}")]).output().expect("antt nf");
         let ms = t.elapsed().as_millis();
@@ -841,6 +878,26 @@ fn main() {
             }
         }
     }
-    println!("{pass} agree, {known} known divergences (docs/RUNTIME.md), {fail} unexpected differences");
+    // CU pairs
+    let mut cu_ok = 0;
+    for (i, a) in vs.iter().enumerate() {
+        let Some(stem) = a.name.strip_suffix("-a") else { continue };
+        if !stem.starts_with("cu-") { continue }
+        let Some(j) = vs.iter().position(|b| b.name == format!("{stem}-b")) else { continue };
+        let mu = |k: usize| {
+            let o = Command::new(&antt).current_dir(&model_dir).args(["nf", "src/Vectors.antt", &format!("u{k}")]).output().expect("antt nf");
+            parse_nf(&String::from_utf8_lossy(&o.stdout)).last().cloned().unwrap_or_default().parse::<i64>().unwrap_or(-1)
+        };
+        let (ma, mb) = (mu(i), mu(j));
+        let (la, lb) = (lite_cu[i] as i64, lite_cu[j] as i64);
+        if lb - la == mb - ma {
+            cu_ok += 1;
+            println!("ok    {stem:32} CU difference {} (litesvm {la} → {lb}; model syscall charges {ma} → {mb})", lb - la);
+        } else {
+            fail += 1;
+            println!("DIFF  {stem:32} CU difference litesvm {} ({la} → {lb}), model {} ({ma} → {mb})", lb - la, mb - ma);
+        }
+    }
+    println!("{pass} agree, {known} known divergences (docs/RUNTIME.md), {cu_ok} CU pairs agree, {fail} unexpected differences");
     std::process::exit(if fail == 0 { 0 } else { 1 });
 }
