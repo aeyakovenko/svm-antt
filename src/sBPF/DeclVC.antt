@@ -487,3 +487,11 @@ linv-kill-declL L N e h1 h2 db ir rp w nc D on pa lr mk A =
   rw post (linv-eqb L _ _ E (linv-step L db (svm.Contract.apply es' db)
     (pools-back L es' db Kr (λ k. false) rp (λ k a b. fr k a) lr (λ k b. absurd (let c : false ≡ true = b in cc)))
     (ledger-kill L es' db Kr rp fr lr mg) A))
+
+-- the bounded locals after the CPI-free prefix of a declared handler (from no facts and zero locals)
+pub bnd-pre : (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → svm.sBPF.Decl.BndL (svm.sBPF.Decl.bB (λ j. true) h1) (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.1
+bnd-pre e h1 h2 db w pa =
+  (svm.sBPF.Decl.dB-ok svm.sBPF.ProgSpecN.F0 (λ j. true) e h1 (db, λ j. 0) (svm.sBPF.Correct.and-l (sym (svm.sBPF.Decl.wB-app (λ j. true) h1 h2) ∙ w))
+    (λ i il bi. omega) (svm.sBPF.ProgSpecN.holds0 e db)).1 pa
