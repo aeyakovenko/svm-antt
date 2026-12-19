@@ -395,3 +395,81 @@ inv-okAt X S tx stack wc wa tag dl db L k h19 n10 l168 eq =
   (si.0, si.1, refl, wc db L h19,
    std.Path.subst (λ sd. svm.sBPF.CorrectS.AccS X S tx stack 9 (svm.sBPF.InsFull.coreMetas 0) [ svm.sBPF.Prog.dv 1 (svm.sBPF.Prog.loc 19), svm.sBPF.Prog.dv 8 (svm.sBPF.Prog.loc 13) ] sd db L)
      (sym eq) (wa db L k h19))
+
+-- the delay picks the seed list: the one the pool's delay calls for
+pub iteD-okAt : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.callee) tx stack → WdAcc X S tx stack
+  → (tag : ℕ) (d : Db) (L : Loc) → KeepS X d → (L 19 ≡ 9) ⊎ (L 19 ≡ 25) → L 9 ≡ svm.Account.fld 8 X.db0 (key X.ix 0) 152
+  → 10 ≤ nAccs X.ix → 168 ≤ length (X.db0 (key X.ix 0)).bytes → tag ≡ tagK (svm.sBPF.InsSpec.kindOf X.ix X.db0)
+  → svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack
+      (ite (svm.sBPF.Ins.vne (svm.sBPF.Prog.loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke tag true) (svm.sBPF.InsFull.wInvoke tag false)) d L
+unfolding svm.sBPF.CorrectS.OkAt svm.sBPF.Prog.b2n
+iteD-okAt X S tx stack wc wa tag d L k h19 l9 n10 l168 ht = λ x ex.
+  let xv : x ≡ svm.sBPF.Prog.b2n (ltb 0 (L 9)) =
+    svm.sBPF.CpiDec.ok-inj _ _ (sym ex ∙ svm.sBPF.InsBridge.ev-ne0 (svm.sBPF.Sim.envOf X) d L (svm.sBPF.Prog.loc 9) (L 9) (unfold svm.sBPF.Prog.ev in refl)) in
+  let G = λ (dl : Bool). svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack (svm.sBPF.InsFull.wInvoke tag dl) d L in
+  let eqd : (dl : Bool) → ltb 0 (L 9) ≡ dl → wdSd tag dl ≡ wdSdX X = λ dl q. rw (ht, sym q, l9) refl in
+  rw xv (svm.sBPF.Tail.by-cases (ltb 0 (L 9))
+    (λ q. rw q (inv-okAt X S tx stack wc wa tag true d L k h19 n10 l168 (eqd true q)))
+    (λ q. rw q (inv-okAt X S tx stack wc wa tag false d L k h19 n10 l168 (eqd false q))))
+
+pub kind-okAt : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.callee) tx stack → WdAcc X S tx stack
+  → (tag op : ℕ) (d : Db) (L : Loc) → KeepS X d → (op ≡ 9) ⊎ (op ≡ 25) → L 9 ≡ svm.Account.fld 8 X.db0 (key X.ix 0) 152
+  → 10 ≤ nAccs X.ix → 168 ≤ length (X.db0 (key X.ix 0)).bytes → tag ≡ tagK (svm.sBPF.InsSpec.kindOf X.ix X.db0)
+  → svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack
+      (svm.sBPF.Examples.seqs [ set 19 (lit op), ite (svm.sBPF.Ins.vne (svm.sBPF.Prog.loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke tag true) (svm.sBPF.InsFull.wInvoke tag false) ]) d L
+unfolding svm.sBPF.CorrectS.OkAt svm.sBPF.Examples.seqs exec
+kind-okAt X S tx stack wc wa tag op d L k hop l9 n10 l168 ht =
+  (svm.sBPF.Isa.u0, λ r e.
+    let rv : r ≡ (d, svm.sBPF.Prog.setL L 19 op) = sym (svm.sBPF.CpiDec.ok-inj _ _ (unfold svm.sBPF.Prog.ev in e)) in
+    std.Path.subst (λ s. svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack
+        (seq (ite (svm.sBPF.Ins.vne (svm.sBPF.Prog.loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke tag true) (svm.sBPF.InsFull.wInvoke tag false)) skip) s.0 s.1) (sym rv)
+      (iteD-okAt X S tx stack wc wa tag d (svm.sBPF.Prog.setL L 19 op) k (rw (svm.sBPF.Opt.Frame.setL-at L 19 op) hop)
+         (svm.sBPF.InsBridgeD.setL-ne L 19 op 9 (λ z. absurd omega) ∙ l9) n10 l168 ht,
+       λ r2 e2. svm.sBPF.Isa.u0))
+
+-- what holds at the payout (from wd-*)
+abbrev pub WInv : svm.sBPF.Sim.Ctx → Db → Loc → Type 0
+WInv X d L = KeepS X d × (L 1 ≡ svm.sBPF.InsSpec.kindOf X.ix X.db0) × (L 9 ≡ svm.Account.fld 8 X.db0 (key X.ix 0) 152)
+  × (10 ≤ nAccs X.ix) × (168 ≤ length (X.db0 (key X.ix 0)).bytes)
+
+pub okAt-req : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  (v : Val) (c : ℕ) (R : Prog) (d : Db) (L : Loc) → svm.sBPF.CorrectS.OkAt X S call tx stack R d L
+  → svm.sBPF.CorrectS.OkAt X S call tx stack (seq (svm.sBPF.Examples.req v c) R) d L
+unfolding svm.sBPF.CorrectS.OkAt svm.sBPF.Opt.Fast.noInv
+okAt-req X S call tx stack v c R d L k =
+  (svm.sBPF.CorrectS.noInv-at X S call tx stack (svm.sBPF.Examples.req v c) refl d L,
+   λ r e. std.Path.subst (λ s. svm.sBPF.CorrectS.OkAt X S call tx stack R s.0 s.1) (sym (req-pass (svm.sBPF.Sim.envOf X) v c (d, L) r e).3) k)
+
+pub wdInv-okAt : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.callee) tx stack → WdAcc X S tx stack
+  → (d : Db) (L : Loc) → WInv X d L
+  → svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawInv) d L
+unfolding svm.sBPF.CorrectS.OkAt svm.sBPF.Examples.seqs svm.sBPF.Prog.b2n svm.sBPF.Opt.Fast.noInv
+wdInv-okAt X S tx stack wc wa d L w =
+  let C = svm.Runtime.CpiStep.liftC X.callee in
+  let k0 = svm.sBPF.InsSpec.kindOf X.ix X.db0 in
+  let OK = λ (p : Prog). svm.sBPF.CorrectS.OkAt X S C tx stack p d L in
+  let As : Prog = svm.sBPF.Examples.seqs [ set 19 (lit 9), ite (svm.sBPF.Ins.vne (svm.sBPF.Prog.loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_INS true) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_INS false) ] in
+  let Bs : Prog = svm.sBPF.Examples.seqs [ set 19 (lit 25), ite (svm.sBPF.Ins.vne (svm.sBPF.Prog.loc 9) (lit 0)) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_BUF true) (svm.sBPF.InsFull.wInvoke svm.sBPF.InsFull.TAG_BUF false) ] in
+  let Kp : Prog = ite (svm.sBPF.Ins.veq (svm.sBPF.Prog.loc 1) (lit 0)) As Bs in
+  let okK : OK Kp = λ x ex.
+    let xv : x ≡ svm.sBPF.Prog.b2n (eqb k0 0) =
+      svm.sBPF.CpiDec.ok-inj _ _ (sym ex ∙ svm.sBPF.InsBridge.ev-eqlit (svm.sBPF.Sim.envOf X) d L (svm.sBPF.Prog.loc 1) (L 1) 0 (unfold svm.sBPF.Prog.ev in refl) ∙ ap (λ v. ok (svm.sBPF.Prog.b2n (eqb v 0))) w.1) in
+    rw xv (svm.sBPF.Tail.by-cases (eqb k0 0)
+      (λ q. rw q (kind-okAt X S tx stack wc wa svm.sBPF.InsFull.TAG_INS 9 d L w.0 (inl refl) w.2 w.3 w.4 (rw q refl)))
+      (λ q. rw q (kind-okAt X S tx stack wc wa svm.sBPF.InsFull.TAG_BUF 25 d L w.0 (inr refl) w.2 w.3 w.4 (rw q refl)))) in
+  let okP : OK (svm.sBPF.Examples.seqs [ svm.sBPF.Examples.req (svm.sBPF.Prog.writable 3) svm.sBPF.Ins.E_ACCDATA, svm.sBPF.Examples.req (svm.sBPF.Prog.writable 4) svm.sBPF.Ins.E_ACCDATA
+      , svm.sBPF.Examples.req (svm.sBPF.Prog.writable 5) svm.sBPF.Ins.E_ACCDATA, svm.sBPF.Examples.req (svm.sBPF.Prog.writable 7) svm.sBPF.Ins.E_ACCDATA
+      , svm.sBPF.Examples.req (svm.sBPF.Ins.vor (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN) (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN22)) 120, Kp ]) =
+    let T : Val = svm.sBPF.Ins.vor (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN) (svm.sBPF.InsFull.keyIs 8 svm.sBPF.InsFull.TOKEN22) in
+    let W = λ (i : ℕ). svm.sBPF.Examples.req (svm.sBPF.Prog.writable i) svm.sBPF.Ins.E_ACCDATA in
+    let okKs : OK (seq Kp skip) = (okK, λ r e. svm.sBPF.Isa.u0) in
+    okAt-req X S C tx stack (svm.sBPF.Prog.writable 3) svm.sBPF.Ins.E_ACCDATA (seq (W 4) (seq (W 5) (seq (W 7) (seq (svm.sBPF.Examples.req T 120) (seq Kp skip))))) d L
+      (okAt-req X S C tx stack (svm.sBPF.Prog.writable 4) svm.sBPF.Ins.E_ACCDATA (seq (W 5) (seq (W 7) (seq (svm.sBPF.Examples.req T 120) (seq Kp skip)))) d L
+        (okAt-req X S C tx stack (svm.sBPF.Prog.writable 5) svm.sBPF.Ins.E_ACCDATA (seq (W 7) (seq (svm.sBPF.Examples.req T 120) (seq Kp skip))) d L
+          (okAt-req X S C tx stack (svm.sBPF.Prog.writable 7) svm.sBPF.Ins.E_ACCDATA (seq (svm.sBPF.Examples.req T 120) (seq Kp skip)) d L
+            (okAt-req X S C tx stack T 120 (seq Kp skip) d L okKs)))) in
+  (λ x ex. svm.sBPF.Tail.by-cases (eqb x 0) (λ q. rw q svm.sBPF.Isa.u0) (λ q. rw q okP),
+   λ r e. svm.sBPF.CorrectS.noInv-at X S C tx stack (seq (svm.sBPF.Prog.log5 (lit 53) (svm.sBPF.Prog.loc 4) (svm.sBPF.Prog.loc 13) (svm.sBPF.Prog.loc 15) (svm.sBPF.Prog.loc 11)) skip) refl r.0 r.1)
