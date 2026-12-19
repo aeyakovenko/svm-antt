@@ -8,7 +8,7 @@ from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Db, Ix, Res, ok, err
-from svm.sBPF.Prog use Prog, PS, exec, seq, set, ite, invoke, loc, lit, dv
+from svm.sBPF.Prog use Prog, PS, exec, seq, set, ite, invoke, loc, lit, dv, skip
 from svm.sBPF.CorrectS use OkAt, AccS, noInv-at
 
 pub okAt-seqs-app : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
@@ -66,3 +66,69 @@ pub deposit-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runt
 deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
   svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
     (insFull-okAt-dep X S tx stack op da X.db0 (λ m. 0)) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb)
+
+-- ==== THE SHIPPED MODULE IS THE PILOT ON OPS 3+: for an op byte past 2 the whole module's Prog runs as
+-- svm.sBPF.Ins.insProg (CloseReceipt / RequestWithdraw / CancelWithdraw / reject), whose result is the
+-- model's (svm.sBPF.InsBridge.ins-bridge)
+pub insFull-is-ins : (e : svm.sBPF.Prog.Env) (db : Db) → 2 < svm.Bytes.rd 1 e.ix.ixd 0
+  → svm.sBPF.Prog.runP e svm.sBPF.InsFull.insFull db ≡ svm.sBPF.Prog.runP e svm.sBPF.Ins.insProg db
+unfolding svm.sBPF.Prog.runP svm.sBPF.InsFull.insFull svm.sBPF.Ins.insProg svm.sBPF.Examples.seqs
+insFull-is-ins e db gt =
+  let op = svm.Bytes.rd 1 e.ix.ixd 0 in
+  let L0 : svm.sBPF.Prog.Loc = λ j. 0 in
+  let L1 = svm.sBPF.Prog.setL L0 0 op in
+  let E = svm.sBPF.Ins.veq (loc 0) in
+  let ev0 : (n : ℕ) → n < op → svm.sBPF.Prog.ev e db L1 (E (lit n)) ≡ ok (svm.sBPF.Prog.b2n false) = λ n l.
+    svm.sBPF.InsBridge.ev-eqlit e db L1 (loc 0) op n (unfold svm.sBPF.Prog.ev svm.sBPF.Prog.setL in refl) ∙ rw ((native.Bool.eqb-eq-false_iff op n).1 (λ q. absurd (omega (l, q)))) refl in
+  let D3 : Prog = ite (E (lit 3)) svm.sBPF.Ins.closeP (ite (E (lit 4)) svm.sBPF.Ins.requestP (ite (E (lit 5)) svm.sBPF.Ins.cancelP (svm.sBPF.Prog.fail svm.sBPF.Ins.E_INSTR))) in
+  let D2 : Prog = ite (E (lit 2)) svm.sBPF.InsFull.withdrawP D3 in
+  let D1 : Prog = ite (E (lit 1)) svm.sBPF.InsFull.depositP D2 in
+  let D0 : Prog = ite (E (lit 0)) svm.sBPF.InsFull.initP D1 in
+  let RP = svm.sBPF.InsBridge.resDb (exec e (seq (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) (seq D3 skip)) (db, L0)) in
+  let vreq = svm.sBPF.Prog.bin svm.sBPF.Prog.cle (lit 1) svm.sBPF.Prog.ixlen in
+  let evq : svm.sBPF.Prog.ev e db L0 vreq ≡ ok (svm.sBPF.Prog.b2n (native.Bool.leb 1 (svm.Account.ixLen e.ix))) = unfold svm.sBPF.Prog.ev svm.sBPF.Prog.binop in refl in
+  svm.sBPF.InsBridge.ex-reqc e vreq svm.sBPF.Ins.E_IXDATA (seq (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) (seq D0 skip)) db L0 _ RP evq (λ h1.
+    let ex : svm.sBPF.Prog.ev e db L0 (svm.sBPF.Prog.ixd 1 (lit 0)) ≡ ok op = svm.sBPF.InsBridge.ev-ixd e db L0 1 0 (omega ((native.Bool.leb-eq-true_iff _ _).0 h1)) in
+    ap svm.sBPF.InsBridge.resDb
+      (svm.sBPF.InsBridge.ex-set1 e db L0 0 _ op (seq D0 skip) ex
+       ∙ unfold exec in rw (svm.sBPF.MulDiv.ex-ite e (E (lit 0)) svm.sBPF.InsFull.initP D1 db L1 false (ev0 0 (omega gt)),
+                            svm.sBPF.MulDiv.ex-ite e (E (lit 1)) svm.sBPF.InsFull.depositP D2 db L1 false (ev0 1 (omega gt)),
+                            svm.sBPF.MulDiv.ex-ite e (E (lit 2)) svm.sBPF.InsFull.withdrawP D3 db L1 false (ev0 2 gt)) refl
+       ∙ sym (svm.sBPF.InsBridge.ex-set1 e db L0 0 _ op (seq D3 skip) ex)))
+  ∙ sym (svm.sBPF.InsBridge.ex-reqc e vreq svm.sBPF.Ins.E_IXDATA (seq (set 0 (svm.sBPF.Prog.ixd 1 (lit 0))) (seq D3 skip)) db L0 _ RP evq (λ h1. refl))
+
+-- ==== OPS 3+ ON THE SHIPPED BYTES, NO ABORT, IN THE MODEL'S TERMS: with 30,100 CU the bytes halt with
+-- the model's result (percolator-antt's handlers, via InsSpec) or its error; an abort only where the
+-- model errs (no CPI on these paths, so in fact never)
+abbrev pub OutM : svm.sBPF.Sim.Ctx → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
+OutM X t = ((t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (svm.sBPF.InsBridge.insModel X.ix X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.InsBridge.insModel X.ix X.db0 ≡ err (t.regs 0))))
+  ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × (c : ℕ) × (svm.sBPF.InsBridge.insModel X.ix X.db0 ≡ err c))
+
+pub ins345-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → 2 < svm.Bytes.rd 1 X.ix.ixd 0 → 30100 ≤ cu
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × OutM X t
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+ins345-runCode-S S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb =
+  let eq : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.InsFull.insFull X.db0 ≡ svm.sBPF.InsBridge.insModel X.ix X.db0 =
+    insFull-is-ins (svm.sBPF.Sim.envOf X) X.db0 op ∙ svm.sBPF.InsBridge.ins-bridge (svm.sBPF.Sim.envOf X) X.db0 nx lam in
+  go eq (svm.sBPF.CorrectS.insFull-runCode-S S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb)
+  where
+    go : svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.InsFull.insFull X.db0 ≡ svm.sBPF.InsBridge.insModel X.ix X.db0
+      → ((N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.CorrectS.RtOutS X svm.sBPF.InsFull.insFull t
+          × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t))
+      → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × OutM X t
+        × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+    go eq (N, t, inl h, r) = (N, t, inl (h.0, or-m h.1), r)
+      where
+        or-m : (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.InsFull.insFull X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+              ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.InsFull.insFull X.db0 ≡ err (t.regs 0)))
+          → (((db' : Db) × (svm.sBPF.InsBridge.insModel X.ix X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+              ⊎ (svm.sBPF.InsBridge.insModel X.ix X.db0 ≡ err (t.regs 0)))
+        or-m (inl d) = inl (d.0, sym eq ∙ d.1, d.2, d.3)
+        or-m (inr r2) = inr (sym eq ∙ r2)
+    go eq (N, t, inr f, r) = (N, t, inr (f.0, f.1.0, sym eq ∙ f.1.1), r)
