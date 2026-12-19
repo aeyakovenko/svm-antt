@@ -770,13 +770,14 @@ unfolding svm.sBPF.Prog.canChange
 canChange-apply e es db i k = rw (svm.Contract.apply-owner es db k, apply-exec es db k) refl
 
 -- the fresh-receipt writes leave the shares (8) and min-shares (128) fields zero
-pub e5-rd : (ix : Ix) (db : Db) (o : ℕ) → (o ≡ 8) ⊎ (o ≡ 128)
+pub e5-rd : (ix : Ix) (db : Db) (o : ℕ) → 4 ≤ o → (leb (o + 8) 16 || leb 80 o) ≡ true
   → fld 8 (svm.Contract.apply (E5 ix db) db) (key ix 1) o ≡ cond (freshR ix db) 0 (fld 8 db (key ix 1) o)
 unfolding svm.Contract.apply svm.Contract.missesAll svm.Contract.misses
-e5-rd ix db o ho = svm.sBPF.Tail.by-cases (freshR ix db)
+e5-rd ix db o h4 ho = svm.sBPF.Tail.by-cases (freshR ix db)
   (λ q. let r = key ix 1 in
-    rw q (svm.Contract.fld-apply-miss _ (svm.Contract.apply1 (svm.Contract.wzero r) db) r o 8
-            (rw (svm.Account.eqb-refl r) (case ho of { inl a → rw a refl ; inr a → rw a refl }))
+    let W : List svm.Contract.Eff = [ svm.Contract.wfield 4 r 0 svm.sBPF.InsSpec.MAGIC_INS_RECPT, svm.Contract.wfield 32 r 16 (key ix 0), svm.Contract.wfield 32 r 48 (key ix 2) ] in
+    let mW : svm.Contract.missesAll W r o 8 ≡ true = rw (svm.Account.eqb-refl r) (grind_qf (h4, ho)) in
+    rw q (svm.Contract.fld-apply-miss W (svm.Contract.apply1 (svm.Contract.wzero r) db) r o 8 mW
           ∙ svm.Contract.fld-apply1-wzero 8 r r o db ∙ rw (svm.Account.eqb-refl r) refl))
   (λ q. rw q refl)
 
