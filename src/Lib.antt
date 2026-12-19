@@ -6,6 +6,7 @@ pub mod Spl
 pub mod Queue
 pub mod Serial
 pub mod Trace
+pub mod Ledger
 pub mod sBPF
 pub mod Runtime
 pub mod Shape

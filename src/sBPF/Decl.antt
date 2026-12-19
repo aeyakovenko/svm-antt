@@ -891,3 +891,190 @@ fld-last es w k o v d wp m l b =
 -- what a reader of a concrete declaration unfolds (with svm.sBPF.ProgSpecN.SPECN)
 pub unfolding DECL = (blk, bapp, semS, semB, effS, effB, elabS, elab, cv, dups, jn, asgS, asgB, svm.sBPF.CorrectP.assigns, svm.sBPF.MulDiv.mulDivP,
   svm.sBPF.Examples.seqs, svm.sBPF.Examples.orK, svm.Account.allOk)
+
+-- ==== READING A FIELD OFF THE DECLARATION (for verification conditions): the value of field (account index i, offset o,
+-- width w) after a CPI-free block, computed on the declaration: the last exact write's value, the start's value where
+-- nothing writes it. Hits and misses are decided on ACCOUNT INDICES and literal offsets: distinct indices below N stand
+-- for distinct keys (Dist, from the alias checks).
+abbrev pub Dist : Env → ℕ → Type 0
+Dist e N = (a b : ℕ) → (a ≡ b → ⊥) → a < N → b < N → eqb (svm.Account.key e.ix a) (svm.Account.key e.ix b) ≡ false
+
+-- may a write of account a at [o', o' + w') touch (i, [o, o + w))?
+abbrev pub hitW : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+hitW N a o' w' i o w = not ((not (eqb a i) && ltb a N && ltb i N) || leb (o + w) o' || leb (o' + w') o)
+
+unfoldable mutual
+  pub tS : ℕ → S → ℕ → ℕ → ℕ → Bool
+  tS N (put f v) i o w = hitW N f.a f.o f.w i o w
+  tS N (zero a n t) i o w = hitW N a 0 (8 * n) i o w
+  tS N (when v p q) i o w = tB N p i o w || tB N q i o w
+  tS N (prog (svm.sBPF.Prog.wkey a o' r)) i o w = hitW N a o' 32 i o w
+  tS N (prog p) i o w = not (noWrite p)
+  tS N st i o w = false
+
+  pub tB : ℕ → B → ℕ → ℕ → ℕ → Bool
+  tB N bnil i o w = false
+  tB N (bcons st h) i o w = tS N st i o w || tB N h i o w
+
+-- the value after a statement / block
+unfoldable mutual
+  pub rdS : ℕ → Fs → Env → S → PS → ℕ → ℕ → ℕ → ℕ
+  rdS N F e (put f v) s i o w =
+    cond (eqb f.a i && eqb f.o o && eqb f.w w && ltb 0 w && ltb (svm.sBPF.ProgSpec.evL e s.0 s.1 v).1 (256 ^ w)) (svm.sBPF.ProgSpec.evL e s.0 s.1 v).1
+      (cond (tS N (put f v) i o w) (svm.Account.fld w (semS F e (put f v) s).1.0 (svm.Account.key e.ix i) o) (svm.Account.fld w s.0 (svm.Account.key e.ix i) o))
+  rdS N F e (prog (svm.sBPF.Prog.wkey a o' r)) s i o w =
+    cond (eqb a i && eqb o' o && eqb 32 w && ltb (svm.sBPF.ProgSpec.kL e s.0 r).1 (256 ^ 32)) (svm.sBPF.ProgSpec.kL e s.0 r).1
+      (cond (tS N (prog (svm.sBPF.Prog.wkey a o' r)) i o w) (svm.Account.fld w (semS F e (prog (svm.sBPF.Prog.wkey a o' r)) s).1.0 (svm.Account.key e.ix i) o)
+        (svm.Account.fld w s.0 (svm.Account.key e.ix i) o))
+  rdS N F e (when v p q) s i o w = cond (bval e s.0 s.1 v) (rdB N (learnC (evN F e s.0 s.1 v).1 v) e p s i o w) (rdB N (evN F e s.0 s.1 v).1 e q s i o w)
+  rdS N F e st s i o w = cond (tS N st i o w) (svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o) (svm.Account.fld w s.0 (svm.Account.key e.ix i) o)
+
+  pub rdB : ℕ → Fs → Env → B → PS → ℕ → ℕ → ℕ → ℕ
+  rdB N F e bnil s i o w = svm.Account.fld w s.0 (svm.Account.key e.ix i) o
+  rdB N F e (bcons st h) s i o w = cond (tB N h i o w) (rdB N (semS F e st s).2 e h (semS F e st s).1 i o w) (rdS N F e st s i o w)
+
+pub missesAll-app : (xs ys : List svm.Contract.Eff) (k o w : ℕ) → svm.Contract.missesAll (xs ++ ys) k o w ≡ (svm.Contract.missesAll xs k o w && svm.Contract.missesAll ys k o w)
+unfolding svm.Contract.missesAll
+missesAll-app [] ys k o w = refl
+missesAll-app (x ∷ xs) ys k o w = rw (missesAll-app xs ys k o w) (and-assoc (svm.Contract.misses x k o w) _ _)
+
+-- a write the indices say misses does miss
+pub hit-miss : (e : Env) (N a o' w' i o w : ℕ) (x : ℕ) → Dist e N → hitW N a o' w' i o w ≡ false
+  → svm.Contract.misses (svm.Contract.wfield w' (svm.Account.key e.ix a) o' x) (svm.Account.key e.ix i) o w ≡ true
+unfolding svm.Contract.misses
+hit-miss e N a o' w' i o w x D h = svm.sBPF.StepB.bcase (not (eqb a i) && ltb a N && ltb i N)
+  (λ q. let ne : (i ≡ a → ⊥) = λ z. absurd (grind_qf (q, z, svm.Account.eqb-refl a)) in
+    rw (D i a ne ((ltb-eq-true_iff i N).0 (grind_qf q)) ((ltb-eq-true_iff a N).0 (grind_qf q))) refl)
+  (λ q. grind_qf (q, h))
+
+-- what the indices say a block does not touch, its declared effects miss
+mutual
+  unfolding tS tB effS effB elabS elab svm.sBPF.ProgSpec.exE svm.Contract.missesAll svm.sBPF.ProgSpec.failOf svm.sBPF.ProgSpec.evL
+  pub missS-ok : (N : ℕ) (F : Fs) (e : Env) (st : S) (s : PS) (i o w : ℕ) → Dist e N → tS N st i o w ≡ false
+    → svm.Contract.missesAll (effS F e st s) (svm.Account.key e.ix i) o w ≡ true
+  missS-ok N F e (chk c k) s i o w D h = refl
+  missS-ok N F e (def x v) s i o w D h = refl
+  missS-ok N F e (get x f) s i o w D h = refl
+  missS-ok N F e (mulDiv x a b d k) s i o w D h = refl
+  missS-ok N F e (put f v) s i o w D h = rw (hit-miss e N f.a f.o f.w i o w (svm.sBPF.ProgSpec.evL e s.0 s.1 v).1 D h) refl
+  missS-ok N F e (zero a n t) s i o w D h = rw (hit-miss e N a 0 (8 * n) i o w 0 D h) refl
+  missS-ok N F e (prog (svm.sBPF.Prog.wkey a o' r)) s i o w D h = rw (hit-miss e N a o' 32 i o w (svm.sBPF.ProgSpec.kL e s.0 r).1 D h) refl
+  missS-ok N F e (prog p) s i o w D h =
+    std.Path.subst (λ (l : List svm.Contract.Eff). svm.Contract.missesAll l (svm.Account.key e.ix i) o w ≡ true)
+      (sym (svm.sBPF.ProgSpecN.exE-nil e p s (sym (svm.sBPF.ProgSpecN.not-not (noWrite p)) ∙ ap not h))) refl
+  missS-ok N F e (when v p q) s i o w D h = svm.sBPF.StepB.bcase (bval e s.0 s.1 v)
+    (λ t. rw t (missB-ok N (learnC (evN F e s.0 s.1 v).1 v) e p s i o w D (svm.sBPF.CorrectP.or-f-l h)))
+    (λ t. rw t (missB-ok N (evN F e s.0 s.1 v).1 e q s i o w D (svm.sBPF.CorrectP.or-f-r h)))
+
+  pub missB-ok : (N : ℕ) (F : Fs) (e : Env) (h : B) (s : PS) (i o w : ℕ) → Dist e N → tB N h i o w ≡ false
+    → svm.Contract.missesAll (effB F e h s) (svm.Account.key e.ix i) o w ≡ true
+  missB-ok N F e bnil s i o w D h = refl
+  missB-ok N F e (bcons st hh) s i o w D h =
+    missesAll-app (effS F e st s) _ (svm.Account.key e.ix i) o w
+      ∙ rw (missS-ok N F e st s i o w D (svm.sBPF.CorrectP.or-f-l h), missB-ok N (semS F e st s).2 e hh (semS F e st s).1 i o w D (svm.sBPF.CorrectP.or-f-r h)) refl
+
+-- a run of a write that passed: it fit
+pub wdata-fits : (e : Env) (db : Db) (a w o x : ℕ) (L : Loc) (t : PS) → svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e db a w o x) ≡ ok t
+  → leb (o + w) (native.List.length (db (svm.Account.key e.ix a)).bytes) ≡ true
+unfolding svm.sBPF.Prog.withDb svm.sBPF.Prog.wdata svm.sBPF.Prog.accChk svm.sBPF.Prog.fits
+wdata-fits e db a w o x L t r = svm.sBPF.StepB.bcase (ltb a (svm.Account.nAccs e.ix))
+  (λ q. let r1 = rw q at r in svm.sBPF.StepB.bcase (svm.sBPF.Prog.canChange e db a (svm.Account.key e.ix a))
+    (λ c. let r2 = rw c at r1 in svm.sBPF.StepB.bcase (leb (o + w) (native.List.length (db (svm.Account.key e.ix a)).bytes)) (λ f. f) (λ f. absurd (let r3 = rw f at r2 in cc)))
+    (λ c. absurd (let r2 = rw c at r1 in cc)))
+  (λ q. absurd (let r1 = rw q at r in cc))
+
+pub put-fits : (e : Env) (a w o : ℕ) (v : Val) (s t : PS) → exec e (svm.sBPF.Prog.wfld a w (svm.sBPF.Prog.lit o) v) s ≡ ok t
+  → leb (o + w) (native.List.length (s.0 (svm.Account.key e.ix a)).bytes) ≡ true
+unfolding exec ev
+put-fits e a w o v s t r = let b = bind-ok (ev e s.0 s.1 v) _ t r in wdata-fits e s.0 a w o b.0 s.1 t b.2
+
+pub key-fits : (e : Env) (a o : ℕ) (r : svm.sBPF.Prog.KRef) (s t : PS) → exec e (svm.sBPF.Prog.wkey a o r) s ≡ ok t
+  → leb (o + 32) (native.List.length (s.0 (svm.Account.key e.ix a)).bytes) ≡ true
+unfolding exec
+key-fits e a o r s t q = let b = bind-ok (svm.sBPF.Prog.kref e s.0 r) _ t q in wdata-fits e s.0 a 32 o b.0 s.1 t b.2
+
+-- the exact read of a write that fit
+pub fld-wr : (w : ℕ) (d : Db) (k o x : ℕ) → 0 < w → leb (o + w) (native.List.length (d k).bytes) ≡ true → x < 256 ^ w
+  → svm.Account.fld w (svm.Account.put w d k o x) k o ≡ x
+fld-wr w d k o x wp l b = svm.Account.fld-put w w d k o x k o
+  ∙ rw (svm.Account.eqb-refl k, svm.Account.eqb-refl o, svm.Account.eqb-refl w, l, (ltb-eq-true_iff x _).1 b, (native.Bool.leb-eq-false_iff (o + w) o).1 (omega wp)) refl
+
+-- a read that the indices say a statement does not touch is the start's
+pub rd-miss : (F : Fs) (e : Env) (st : S) (s : PS) (N i o w : ℕ) → Dist e N → tS N st i o w ≡ false
+  → (semS F e st s).1.0 ≡ svm.Contract.apply (effS F e st s) s.0
+  → svm.Account.fld w s.0 (svm.Account.key e.ix i) o ≡ svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o
+rd-miss F e st s N i o w D t P = sym (ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) P ∙ svm.Contract.fld-apply-miss _ s.0 _ o w (missS-ok N F e st s i o w D t))
+
+pub rd-gen : (F : Fs) (e : Env) (st : S) (s : PS) (N i o w : ℕ) → Dist e N
+  → (semS F e st s).1.0 ≡ svm.Contract.apply (effS F e st s) s.0
+  → cond (tS N st i o w) (svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o) (svm.Account.fld w s.0 (svm.Account.key e.ix i) o)
+    ≡ svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o
+rd-gen F e st s N i o w D P = svm.sBPF.StepB.bcase (tS N st i o w) (λ t. rw t refl) (λ t. rw t (rd-miss F e st s N i o w D t P))
+
+-- THE READ-OFF THEOREM: once a CPI-free block's declared tests pass (keys of distinct indices below N distinct), the field
+-- (i, o, w) of its declared accounts is rdB
+mutual
+  unfolding rdS rdB tS tB semS semB effS effB elabS elab wS wB bS bB svm.sBPF.ProgSpec.noCpi jn
+  pub rdS-ok : (N : ℕ) (F : Fs) (bn : ℕ → Bool) (e : Env) (st : S) (s : PS) (i o w : ℕ) → wS bn st ≡ true → BndL bn s.1 → Holds F e s.0
+    → svm.sBPF.ProgSpec.noCpi (elabS st) ≡ true → Dist e N → allOk (semS F e st s).0 ≡ true
+    → rdS N F e st s i o w ≡ svm.Account.fld w (semS F e st s).1.0 (svm.Account.key e.ix i) o
+  rdS-ok N F bn e (put f v) s i o w wf BL h nc D pa =
+    let P = eS-ok F bn e (put f v) s wf BL h nc pa in
+    let x = (svm.sBPF.ProgSpec.evL e s.0 s.1 v).1 in
+    let r = svm.sBPF.ProgSpecN.spec-run e (elabS (put f v)) s (semS F e (put f v) s) (dS-ok F bn e (put f v) s wf BL h).0.0 pa in
+    let fi = put-fits e f.a f.w f.o v s _ r in
+    svm.sBPF.StepB.bcase (eqb f.a i && eqb f.o o && eqb f.w w && ltb 0 w && ltb x (256 ^ w))
+      (λ c. let ea : f.a ≡ i = (eqb-eq-true_iff _ _).0 (grind_qf c) in let eo : f.o ≡ o = (eqb-eq-true_iff _ _).0 (grind_qf c) in
+        let ew : f.w ≡ w = (eqb-eq-true_iff _ _).0 (grind_qf c) in
+        let wp : 0 < w = (ltb-eq-true_iff 0 w).0 (grind_qf c) in let xb : x < 256 ^ w = (ltb-eq-true_iff x _).0 (grind_qf c) in
+        rw c (sym (ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) P
+          ∙ (unfold svm.Contract.apply svm.Contract.apply1 svm.sBPF.ProgSpec.exE svm.sBPF.ProgSpec.evL in rw (ea, eo, ew) (fld-wr w s.0 (svm.Account.key e.ix i) o x wp (rw (ea, eo, ew) at fi) xb)))))
+      (λ c. rw c (rd-gen F e (put f v) s N i o w D P))
+  rdS-ok N F bn e (prog (svm.sBPF.Prog.wkey a o' r)) s i o w wf BL h nc D pa =
+    let P = eS-ok F bn e (prog (svm.sBPF.Prog.wkey a o' r)) s wf BL h nc pa in
+    let x = (svm.sBPF.ProgSpec.kL e s.0 r).1 in
+    let q = svm.sBPF.ProgSpecN.spec-run e (svm.sBPF.Prog.wkey a o' r) s (semS F e (prog (svm.sBPF.Prog.wkey a o' r)) s) (dS-ok F bn e (prog (svm.sBPF.Prog.wkey a o' r)) s wf BL h).0.0 pa in
+    let fi = key-fits e a o' r s _ q in
+    svm.sBPF.StepB.bcase (eqb a i && eqb o' o && eqb 32 w && ltb x (256 ^ 32))
+      (λ c. let ea : a ≡ i = (eqb-eq-true_iff _ _).0 (grind_qf c) in let eo : o' ≡ o = (eqb-eq-true_iff _ _).0 (grind_qf c) in
+        let ew : 32 ≡ w = (eqb-eq-true_iff _ _).0 (grind_qf c) in let xb : x < 256 ^ 32 = (ltb-eq-true_iff x _).0 (grind_qf c) in
+        rw c (sym (ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) P
+          ∙ (unfold svm.Contract.apply svm.Contract.apply1 svm.sBPF.ProgSpec.exE in rw (← ew, ea, eo) (fld-wr 32 s.0 (svm.Account.key e.ix i) o x omega (rw (ea, eo) at fi) xb)))))
+      (λ c. rw c (rd-gen F e (prog (svm.sBPF.Prog.wkey a o' r)) s N i o w D P))
+  rdS-ok N F bn e (when v p q) s i o w wf BL h nc D pa =
+    let x = evN F e s.0 s.1 v in let bv = bval e s.0 s.1 v in
+    let wp : wB bn p ≡ true = svm.sBPF.Correct.and-l wf in let wq : wB bn q ≡ true = svm.sBPF.Correct.and-r {a = wB bn p} wf in
+    let cp : svm.sBPF.ProgSpec.noCpi (elab p) ≡ true = svm.sBPF.Correct.and-l nc in
+    let cq : svm.sBPF.ProgSpec.noCpi (elab q) ≡ true = svm.sBPF.Correct.and-r {a = svm.sBPF.ProgSpec.noCpi (elab p)} nc in
+    let X = semB (learnC x.1 v) e p s in let Y = semB x.1 e q s in
+    let hx : allOk x.0 ≡ true → Holds x.1 e s.0 = λ pa. svm.sBPF.ProgSpecN.eqt-ok F _ e s.0 _ _ (svm.sBPF.ProgSpecN.evN-eqt F e s.0 s.1 v) h pa in
+    let px = svm.sBPF.ProgSpecN.allOk-l x.0 _ pa in let pr : allOk (cond bv X.0 Y.0) ≡ true = svm.sBPF.ProgSpecN.allOk-r x.0 _ pa in
+    svm.sBPF.StepB.bcase bv
+      (λ t. let hl = svm.sBPF.ProgSpecN.learn-ok _ e s.0 s.1 v (hx px) t in let pX : allOk X.0 ≡ true = rw t at pr in
+        let IH = rdB-ok N (learnC x.1 v) bn e p s i o w wp BL hl cp D pX in
+        rw t (svm.sBPF.StepB.bcase (noWrite (elab p) && noWrite (elab q))
+          (λ u. let ex = svm.sBPF.ProgSpecN.spec-run e (elab p) s X (dB-ok (learnC x.1 v) bn e p s wp BL hl).0.0 pX in
+            rw u (IH ∙ ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) (svm.sBPF.ProgSpecN.nw-db e (elab p) s X.1 (svm.sBPF.Correct.and-l u) ex)))
+          (λ u. rw u IH)))
+      (λ t. let hq = hx px in let pY : allOk Y.0 ≡ true = rw t at pr in
+        let IH = rdB-ok N x.1 bn e q s i o w wq BL hq cq D pY in
+        rw t (svm.sBPF.StepB.bcase (noWrite (elab p) && noWrite (elab q))
+          (λ u. let ex = svm.sBPF.ProgSpecN.spec-run e (elab q) s Y (dB-ok x.1 bn e q s wq BL hq).0.0 pY in
+            rw u (IH ∙ ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) (svm.sBPF.ProgSpecN.nw-db e (elab q) s Y.1 (svm.sBPF.CorrectS.and-r2 u) ex)))
+          (λ u. rw u IH)))
+  rdS-ok N F bn e st s i o w wf BL h nc D pa = rd-gen F e st s N i o w D (eS-ok F bn e st s wf BL h nc pa)
+
+  pub rdB-ok : (N : ℕ) (F : Fs) (bn : ℕ → Bool) (e : Env) (h : B) (s : PS) (i o w : ℕ) → wB bn h ≡ true → BndL bn s.1 → Holds F e s.0
+    → svm.sBPF.ProgSpec.noCpi (elab h) ≡ true → Dist e N → allOk (semB F e h s).0 ≡ true
+    → rdB N F e h s i o w ≡ svm.Account.fld w (semB F e h s).1.0 (svm.Account.key e.ix i) o
+  rdB-ok N F bn e bnil s i o w wf BL hh nc D pa = refl
+  rdB-ok N F bn e (bcons st h) s i o w wf BL hh nc D pa =
+    let X = semS F e st s in let IS = dS-ok F bn e st s (svm.sBPF.Correct.and-l wf) BL hh in
+    let wh : wB (bS bn st) h ≡ true = svm.sBPF.Correct.and-r {a = wS bn st} wf in
+    let ch : svm.sBPF.ProgSpec.noCpi (elab h) ≡ true = svm.sBPF.Correct.and-r {a = svm.sBPF.ProgSpec.noCpi (elabS st)} nc in
+    let pl = svm.sBPF.ProgSpecN.allOk-l X.0 _ pa in let pr = svm.sBPF.ProgSpecN.allOk-r X.0 _ pa in
+    svm.sBPF.StepB.bcase (tB N h i o w)
+      (λ t. rw t (rdB-ok N X.2 (bS bn st) e h X.1 i o w wh (IS.1 pl) (IS.0.1 pl) ch D pr))
+      (λ t. rw t (rdS-ok N F bn e st s i o w (svm.sBPF.Correct.and-l wf) BL hh (svm.sBPF.Correct.and-l nc) D pl
+        ∙ sym (ap (λ d. svm.Account.fld w d (svm.Account.key e.ix i) o) (eB-ok X.2 (bS bn st) e h X.1 wh (IS.1 pl) (IS.0.1 pl) ch pr)
+          ∙ svm.Contract.fld-apply-miss _ X.1.0 _ o w (missB-ok N X.2 e h X.1 i o w D t))))

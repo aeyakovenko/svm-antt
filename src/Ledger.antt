@@ -1,0 +1,91 @@
+-- A PER-POOL LEDGER (lifted verbatim from percolator-antt Prog/Ledger): for every "pool" account p, the values of the items bound to p, over
+-- ANY duplicate-free set of them, sum to at most p's total. `ledger-one`: a step that changes one item r (bound to
+-- pool p0 afterwards) keeps the ledger when no other item gains a binding or value, no other pool's total drops,
+-- and p0's total grows by at least r's growth.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, true, false, cond
+from std.Path use refl, sym, ◌≡◌, ◌∙◌
+from std.List use List, [], ◌∷◌
+from svm.Account use Account, Db, mem, eqb-refl
+from svm.Trace use sumV, nodupL
+from svm.Contract use bc
+
+abbrev pub Ledger : (Account → Bool) → (ℕ → Account → Bool) → (Db → ℕ → ℕ) → (Db → ℕ → ℕ) → Db → Type 0
+Ledger isP bnd v T d = (p : ℕ) → isP (d p) ≡ true
+  → (S : List ℕ) → nodupL S ≡ true → ((r : ℕ) → mem r S ≡ true → bnd p (d r) ≡ true) → sumV v d S ≤ T d p
+
+pub sumv-le : (v : Db → ℕ → ℕ) (d e : Db) (S : List ℕ) → ((s : ℕ) → mem s S ≡ true → v e s ≤ v d s) → sumV v e S ≤ sumV v d S
+unfolding sumV mem
+sumv-le v d e [] h = omega
+sumv-le v d e (s ∷ ss) h = omega (h s (grind_qf (eqb-refl s)), sumv-le v d e ss (λ x m. h x (grind_qf m)))
+
+-- ---- a set without one element
+unfoldable pub drop1 : ℕ → List ℕ → List ℕ
+drop1 r [] = []
+drop1 r (s ∷ ss) = cond (eqb s r) ss (s ∷ drop1 r ss)
+
+pub drop1-mem : (r k : ℕ) (S : List ℕ) → mem k (drop1 r S) ≡ true → mem k S ≡ true
+unfolding drop1 mem
+drop1-mem r k [] h = h
+drop1-mem r k (s ∷ ss) h = bc (eqb s r) (λ z. let h2 = rw z at h in grind_qf h2) (λ z. let h2 = rw z at h in
+  bc (eqb k s) (λ y. grind_qf y) (λ y. let h3 : mem k (drop1 r ss) ≡ true = grind_qf (h2, y) in grind_qf (drop1-mem r k ss h3)))
+
+pub drop1-ne : (r k : ℕ) (S : List ℕ) → nodupL S ≡ true → mem k (drop1 r S) ≡ true → eqb k r ≡ false
+unfolding drop1 mem nodupL
+drop1-ne r k [] nd h = absurd (let x : false ≡ true = h in cc)
+drop1-ne r k (s ∷ ss) nd h = bc (eqb s r)
+  (λ z. let h2 : mem k ss ≡ true = rw z at h in let sr = (eqb-eq-true_iff _ _).0 z in
+    let nm : mem s ss ≡ false = grind_qf nd in (eqb-eq-false_iff _ _).1 (λ e. let y : mem s ss ≡ true = rw (sr, ← e) h2 in let q : true ≡ false = sym y ∙ nm in cc))
+  (λ z. let h2 = rw z at h in bc (eqb k s) (λ y. rw ((eqb-eq-true_iff _ _).0 y) z)
+    (λ y. drop1-ne r k ss (grind_qf nd) (grind_qf (h2, y))))
+
+pub drop1-nd : (r : ℕ) (S : List ℕ) → nodupL S ≡ true → nodupL (drop1 r S) ≡ true
+unfolding drop1 nodupL
+drop1-nd r [] nd = refl
+drop1-nd r (s ∷ ss) nd = bc (eqb s r) (λ z. rw z (grind_qf nd))
+  (λ z. rw z (let nm : mem s ss ≡ false = grind_qf nd in
+    let n2 : mem s (drop1 r ss) ≡ false = bc (mem s (drop1 r ss)) (λ y. absurd (let q = drop1-mem r s ss y in let w : true ≡ false = sym q ∙ nm in cc)) (λ y. y) in
+    grind_qf (n2, drop1-nd r ss (grind_qf nd))))
+
+pub drop1-sum : (v : Db → ℕ → ℕ) (d : Db) (r : ℕ) (S : List ℕ) → nodupL S ≡ true
+  → sumV v d S ≡ cond (mem r S) (v d r) 0 + sumV v d (drop1 r S)
+unfolding drop1 sumV mem nodupL
+drop1-sum v d r [] nd = refl
+drop1-sum v d r (s ∷ ss) nd = bc (eqb s r)
+  (λ z. let sr = (eqb-eq-true_iff _ _).0 z in rw (z, sr, eqb-refl r) refl)
+  (λ z. let rs : eqb r s ≡ false = (eqb-eq-false_iff _ _).1 (λ x. let q : eqb s r ≡ true = rw x (eqb-refl s) in let c : true ≡ false = sym q ∙ z in cc) in
+    rw (z, rs, drop1-sum v d r ss (grind_qf nd)) omega)
+
+-- ==== ONE ITEM MOVES
+pub ledger-one : (isP : Account → Bool) (bnd : ℕ → Account → Bool) (v T : Db → ℕ → ℕ) (d e : Db) (r p0 : ℕ)
+  → ((p : ℕ) → isP (e p) ≡ true → isP (d p) ≡ true)
+  → ((p k : ℕ) → eqb k r ≡ false → bnd p (e k) ≡ true → (bnd p (d k) ≡ true) × (v e k ≤ v d k))
+  → ((p : ℕ) → eqb p p0 ≡ false → isP (e p) ≡ true → T d p ≤ T e p)
+  → ((p : ℕ) → bnd p (e r) ≡ true → p ≡ p0)
+  → v e r + T d p0 ≤ cond (bnd p0 (d r)) (v d r) 0 + T e p0
+  → Ledger isP bnd v T d → Ledger isP bnd v T e
+unfolding nodupL mem sumV
+ledger-one isP bnd v T d e r p0 hp hb hT hr hd A p pe S nd mm = bc (eqb p p0)
+  (λ y. let pp = (eqb-eq-true_iff _ _).0 y in
+    let hd2 : v e r + T d p ≤ cond (bnd p (d r)) (v d r) 0 + T e p = rw pp hd in
+    let Ds = drop1 r S in
+    let inD : (k : ℕ) → mem k Ds ≡ true → (mem k S ≡ true) × (eqb k r ≡ false) = λ k m. (drop1-mem r k S m, drop1-ne r k S nd m) in
+    let bD : (k : ℕ) → mem k Ds ≡ true → (bnd p (d k) ≡ true) × (v e k ≤ v d k) = λ k m. let q = inD k m in hb p k q.1 (mm k q.0) in
+    let le = sumv-le v d e Ds (λ k m. (bD k m).1) in
+    let spl = drop1-sum v e r S nd in
+    let cl : cond (mem r S) (v e r) 0 ≤ v e r = bc (mem r S) (λ z. rw z omega) (λ z. rw z omega) in
+    bc (bnd p (d r))
+      (λ b. let rD : mem r Ds ≡ false = bc (mem r Ds) (λ z. absurd (let q = (inD r z).1 in let w : true ≡ false = sym (eqb-refl r) ∙ q in cc)) (λ z. z) in
+        let a = A p (hp p pe) (r ∷ Ds) (grind_qf (rD, drop1-nd r S nd))
+            (λ k mk. bc (eqb k r) (λ z. rw ((eqb-eq-true_iff _ _).0 z) b) (λ z. (bD k (grind_qf (mk, z))).0)) in
+        let h3 : v e r + T d p ≤ v d r + T e p = rw b at hd2 in
+        omega (spl, cl, le, a, h3))
+      (λ b. let a = A p (hp p pe) Ds (drop1-nd r S nd) (λ k m. (bD k m).0) in
+        let h3 : v e r + T d p ≤ 0 + T e p = rw b at hd2 in
+        omega (spl, cl, le, a, h3)))
+  (λ y. let nr : (k : ℕ) → mem k S ≡ true → eqb k r ≡ false = λ k mk. bc (eqb k r)
+        (λ z. absurd (let b : bnd p (e r) ≡ true = rw ((eqb-eq-true_iff _ _).0 z) at (mm k mk) in
+          let w : eqb p p0 ≡ true = (eqb-eq-true_iff _ _).1 (hr p b) in let c : true ≡ false = sym w ∙ y in cc)) (λ z. z) in
+    let a = A p (hp p pe) S nd (λ k mk. (hb p k (nr k mk) (mm k mk)).0) in
+    omega (a, sumv-le v d e S (λ k mk. (hb p k (nr k mk) (mm k mk)).1), hT p y pe))
