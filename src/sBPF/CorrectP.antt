@@ -1128,51 +1128,51 @@ lp-head X C n k B o db L s kl nl bl h e r =
           (u, rb-trans C s t u 1 1 (m, ml, rt) (rb-one C t u su),
            inr (refl, z.0, (native.Bool.ltb-eq-true_iff (L k) n).1 (omega (svm.sBPF.Correct.leb-f eb))))
 
-pub loop-run : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (bb o : ℕ) → k < 192 → n < 2147483648 → length (cp body) + 6 < 32768
-  → assigns body k ≡ false → In C o (lpCode n k (cp body))
-  → ((db : Db) (L : Loc) → SpecB C (o + 3) (cp body) bb (Rep X db L) (PostS X body db L) (FailS X body db L))
+pub loop-run : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (B : List Insn) (bb o : ℕ) → k < 192 → n < 2147483648 → length B + 6 < 32768
+  → assigns body k ≡ false → In C o (lpCode n k B)
+  → ((db : Db) (L : Loc) → SpecB C (o + 3) B bb (Rep X db L) (PostS X body db L) (FailS X body db L))
   → (f : ℕ) (db : Db) (L : Loc) (s : St) → s.pc ≡ o + 1 → Rep X db L s → n ≤ L k + f
-  → OutB C s (o + 7 + length (cp body)) (2 + f * (bb + 6))
+  → OutB C s (o + 7 + length B) (2 + f * (bb + 6))
       (λ t. (r : PS) × (svm.sBPF.Prog.iterL (λ u. exec (envOf X) body u) n k f (db, L) ≡ ok r) × Rep X r.0 r.1 t)
       (λ t. (t.stat ≡ halted) × (svm.sBPF.Prog.iterL (λ u. exec (envOf X) body u) n k f (db, L) ≡ err (t.regs 0)))
 unfolding setR svm.sBPF.Isa.fetch
-loop-run X C n k body bb o kl nl bl ak h hb zero db L s e r lb =
-  let hd = lp-head X C n k (cp body) o db L s kl nl bl h e r in
+loop-run X C n k body B bb o kl nl bl ak h hb zero db L s e r lb =
+  let hd = lp-head X C n k B o db L s kl nl bl h e r in
   go hd.0 hd.1 hd.2
   where
     go : (t : St) → RB C s t 2
-      → (((t.pc ≡ o + 7 + length (cp body)) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
-      → OutB C s (o + 7 + length (cp body)) (2 + zero * (bb + 6))
+      → (((t.pc ≡ o + 7 + length B) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
+      → OutB C s (o + 7 + length B) (2 + zero * (bb + 6))
           (λ t. (r : PS) × (svm.sBPF.Prog.iterL (λ u. exec (envOf X) body u) n k zero (db, L) ≡ ok r) × Rep X r.0 r.1 t)
           (λ t. (t.stat ≡ halted) × (svm.sBPF.Prog.iterL (λ u. exec (envOf X) body u) n k zero (db, L) ≡ err (t.regs 0)))
     go t rt (inl (pc, rp, lb2)) = (t, (rt.0, rw (native.Nat.zero-mul (bb + 6)) rt.1, rt.2), inl (pc, ((db, L), unfold svm.sBPF.Prog.iterL in refl, rp)))
     go t rt (inr (pc, rp, lt)) = absurd (omega (lb, lt-of lt))
-loop-run X C n k body bb o kl nl bl ak h hb (suc f) db L s e r lb =
-  let hd = lp-head X C n k (cp body) o db L s kl nl bl h e r in
-  go hd.0 hd.1 hd.2 (λ db' L' s' e' r' lb'. loop-run X C n k body bb o kl nl bl ak h hb f db' L' s' e' r' lb')
+loop-run X C n k body B bb o kl nl bl ak h hb (suc f) db L s e r lb =
+  let hd = lp-head X C n k B o db L s kl nl bl h e r in
+  go hd.0 hd.1 hd.2 (λ db' L' s' e' r' lb'. loop-run X C n k body B bb o kl nl bl ak h hb f db' L' s' e' r' lb')
   where
     Bd : PS → Res PS
     Bd u = exec (envOf X) body u
     go : (t : St) → RB C s t 2
-      → (((t.pc ≡ o + 7 + length (cp body)) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
+      → (((t.pc ≡ o + 7 + length B) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
       → ((db' : Db) (L' : Loc) (s' : St) → s'.pc ≡ o + 1 → Rep X db' L' s' → n ≤ L' k + f
-          → OutB C s' (o + 7 + length (cp body)) (2 + f * (bb + 6)) (λ t. (r : PS) × (svm.sBPF.Prog.iterL Bd n k f (db', L') ≡ ok r) × Rep X r.0 r.1 t)
+          → OutB C s' (o + 7 + length B) (2 + f * (bb + 6)) (λ t. (r : PS) × (svm.sBPF.Prog.iterL Bd n k f (db', L') ≡ ok r) × Rep X r.0 r.1 t)
               (λ t. (t.stat ≡ halted) × (svm.sBPF.Prog.iterL Bd n k f (db', L') ≡ err (t.regs 0))))
-      → OutB C s (o + 7 + length (cp body)) (2 + suc f * (bb + 6))
+      → OutB C s (o + 7 + length B) (2 + suc f * (bb + 6))
           (λ t. (r : PS) × (svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
           (λ t. (t.stat ≡ halted) × (svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
     go t rt (inl (pc, rp, lb2)) ih = (t, (rt.0, omega rt.1, rt.2), inl (pc, ((db, L), iterL-stop Bd n k (suc f) (db, L) lb2, rp)))
     go t rt (inr (pc, rp, lt)) ih =
-      let nb = length (cp body) in
-      let R2 : List Insn = cp body ++ lpT k nb in
+      let nb = length B in
+      let R2 : List Insn = B ++ lpT k nb in
       let hR2 : In C (o + 3) R2 = in-eq C _ (o + 3) R2 (in-r C o [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp svm.sBPF.Isa.jge 1 (imm n) (nb + 4) ] R2 h) omega in
-      let hT : In C (o + 3 + nb) (lpT k nb) = in-r C (o + 3) (cp body) (lpT k nb) hR2 in
+      let hT : In C (o + 3 + nb) (lpT k nb) = in-r C (o + 3) B (lpT k nb) hR2 in
       let bs = hb db L t pc rp in
       go2 bs.0 (rb-trans C s t bs.0 2 bb rt (bs.1, bs.2, bs.3)) bs.4 hT
       where
-        go2 : (u : St) → RB C s u (2 + bb) → (((u.pc ≡ o + 3 + length (cp body)) × PostS X body db L u) ⊎ FailS X body db L u)
-          → In C (o + 3 + length (cp body)) (lpT k (length (cp body)))
-          → OutB C s (o + 7 + length (cp body)) (2 + suc f * (bb + 6))
+        go2 : (u : St) → RB C s u (2 + bb) → (((u.pc ≡ o + 3 + length B) × PostS X body db L u) ⊎ FailS X body db L u)
+          → In C (o + 3 + length B) (lpT k (length B))
+          → OutB C s (o + 7 + length B) (2 + suc f * (bb + 6))
               (λ t. (r : PS) × (svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
               (λ t. (t.stat ≡ halted) × (svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
         go2 u ru (inr fl) hT = (u, (ru.0, omega ru.1, ru.2), inr (fl.0, iterL-step Bd n k f (db, L) lt ∙ rw fl.1 refl))
@@ -1180,7 +1180,7 @@ loop-run X C n k body bb o kl nl bl ak h hb (suc f) db L s e r lb =
           let rr = ps.0 in
           let kk : rr.1 k ≡ L k = exec-keeps (envOf X) body k ak (db, L) rr ps.1 in
           let lt2 = lt-of lt in
-          let tl = lp-tail X C rr.0 rr.1 k (length (cp body)) o (L k) u kl bl (omega (lt2, nl)) hT pu ps.2 kk in
+          let tl = lp-tail X C rr.0 rr.1 k (length B) o (L k) u kl bl (omega (lt2, nl)) hT pu ps.2 kk in
           let L2 = svm.sBPF.Prog.setL rr.1 k (L k + 1) in
           let ihr = ih rr.0 L2 tl.0 tl.2 tl.3 (rw (svm.sBPF.Sim.setL-at rr.1 k (L k + 1) k, svm.Account.eqb-refl k) (omega lb)) in
           let wk : svm.sBPF.Isa.wadd (rr.1 k) 1 ≡ L k + 1 = unfold svm.sBPF.Isa.wadd in rw kk (native.Nat.mod-eq_of_lt (omega (lt2, nl))) in
@@ -1191,10 +1191,10 @@ loop-run X C n k body bb o kl nl bl ak h hb (suc f) db L s e r lb =
           go3 (svm.sBPF.Prog.iterL Bd n k f (rr.0, L2)) ihr.0 (rv.0, rw sm (omega rv.1), rv.2) ihr.2 it
           where
             go3 : (W : Res PS) (v : St) → RB C s v (2 + suc f * (bb + 6))
-              → (((v.pc ≡ o + 7 + length (cp body)) × ((r : PS) × (W ≡ ok r) × Rep X r.0 r.1 v))
+              → (((v.pc ≡ o + 7 + length B) × ((r : PS) × (W ≡ ok r) × Rep X r.0 r.1 v))
                   ⊎ ((v.stat ≡ halted) × (W ≡ err (v.regs 0))))
               → svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ W
-              → OutB C s (o + 7 + length (cp body)) (2 + suc f * (bb + 6))
+              → OutB C s (o + 7 + length B) (2 + suc f * (bb + 6))
                   (λ t. (r : PS) × (svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
                   (λ t. (t.stat ≡ halted) × (svm.sBPF.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
             go3 W v rv (inl (pv, q)) it2 = (v, rv, inl (pv, (q.0, it2 ∙ q.1, q.2)))
@@ -1215,13 +1215,12 @@ pub wf-loop : (n k : ℕ) (b : Prog) → wfP (loop n k b) ≡ true
 unfolding wfP
 wf-loop n k b h = grind_qf (h, lt-of {a = n} {b = 2147483648}, lt-of {a = k} {b = 192}, lt-of {a = length (cp b) + 6} {b = 32768})
 
-pub cp-loop : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (bb o : ℕ) → wfP (loop n k body) ≡ true → In C o (cp (loop n k body))
-  → ((db : Db) (L : Loc) → SpecB C (o + 3) (cp body) bb (Rep X db L) (PostS X body db L) (FailS X body db L))
-  → (db : Db) (L : Loc) → SpecB C o (cp (loop n k body)) (1 + (2 + n * (bb + 6))) (Rep X db L) (PostS X (loop n k body) db L) (FailS X (loop n k body) db L)
-unfolding cp
-cp-loop X C n k body bb o wf h hb db L =
-  let ws = wf-loop n k body wf in
-  let B = cp body in let nb = length B in
+pub cpG-loop : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (B : List Insn) (bb o : ℕ) → n < 2147483648 → k < 192 → assigns body k ≡ false → length B + 6 < 32768
+  → In C o (lpCode n k B)
+  → ((db : Db) (L : Loc) → SpecB C (o + 3) B bb (Rep X db L) (PostS X body db L) (FailS X body db L))
+  → (db : Db) (L : Loc) → SpecB C o (lpCode n k B) (1 + (2 + n * (bb + 6))) (Rep X db L) (PostS X (loop n k body) db L) (FailS X (loop n k body) db L)
+cpG-loop X C n k body B bb o w0 w1 w2 w3 h hb db L =
+  let nb = length B in
   let c0 : List Insn = [ st 8 10 (61440 + 8 * k) 0 ] in
   let rest : List Insn = ldx 8 1 10 (61440 + 8 * k) ∷ (jmp svm.sBPF.Isa.jge 1 (imm n) (nb + 4) ∷ (B ++ lpT k nb)) in
   let L0 = svm.sBPF.Prog.setL L k 0 in
@@ -1229,10 +1228,10 @@ cp-loop X C n k body bb o wf h hb db L =
   svm.sBPF.StepB.specB-seq C o c0 rest 1 (2 + n * (bb + 6)) _ (Rep X db L0) _ _
     (specB-rep X C o c0 db L (Rep X db L0) _ h0 (fwd-st1 k) (λ t z. z.0) (λ t z. z.0)
       (spec-one (record C { code = take (o + length c0) C.code }) o c0 (st 8 10 (61440 + 8 * k) 0) _ _ _ (svm.sBPF.StepB.in-take C o c0 h0) omega (unfold svm.sBPF.Isa.fetch in refl) (λ s e r.
-         let ex = svm.sBPF.Sim.stimm-frame X (record C { code = take (o + length c0) C.code }) db L s (8 * k) (omega ws.1) r in
-         (r.0, rw ex (ap suc e ∙ omega), rw ex (rep-loc X db L s (suc s.pc) k 0 ws.1 omega r)))))
+         let ex = svm.sBPF.Sim.stimm-frame X (record C { code = take (o + length c0) C.code }) db L s (8 * k) (omega w1) r in
+         (r.0, rw ex (ap suc e ∙ omega), rw ex (rep-loc X db L s (suc s.pc) k 0 w1 omega r)))))
     (λ s e r.
-       let lr = loop-run X C n k body bb o ws.1 ws.0 ws.3 ws.2 h hb n db L0 s e r
+       let lr = loop-run X C n k body B bb o w1 w0 w3 w2 h hb n db L0 s e r
                   (rw (svm.sBPF.Sim.setL-at L k 0 k, svm.Account.eqb-refl k) omega) in
        out-map C s _ _ _ _ _ _ _ (rw (length-append B (lpT k nb)) omega)
          (λ t z. (z.0, exec-loop X db L n k body ∙ z.1, z.2)) (λ t z. (z.0, exec-loop X db L n k body ∙ z.1)) lr)
@@ -1240,6 +1239,12 @@ cp-loop X C n k body bb o wf h hb db L =
 pub wf-seq : (p q : Prog) → wfP (seq p q) ≡ true → (wfP p ≡ true) × (wfP q ≡ true)
 unfolding wfP
 wf-seq p q h = (and-l h, and-r {a = wfP p} h)
+
+pub cp-loop : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (bb o : ℕ) → wfP (loop n k body) ≡ true → In C o (cp (loop n k body))
+  → ((db : Db) (L : Loc) → SpecB C (o + 3) (cp body) bb (Rep X db L) (PostS X body db L) (FailS X body db L))
+  → (db : Db) (L : Loc) → SpecB C o (cp (loop n k body)) (1 + (2 + n * (bb + 6))) (Rep X db L) (PostS X (loop n k body) db L) (FailS X (loop n k body) db L)
+unfolding cp
+cp-loop X C n k body bb o wf h hb = let ws = wf-loop n k body wf in cpG-loop X C n k body (cp body) bb o ws.0 ws.1 ws.2 ws.3 h hb
 
 pub wf-ite : (v : Val) (p q : Prog) → wfP (ite v p q) ≡ true → (wfP p ≡ true) × (wfP q ≡ true)
 unfolding wfP
@@ -1389,15 +1394,16 @@ cp-seq X C p q o bp bq db L hp hq =
          (svm.sBPF.StepB.specB-pure C _ (cp q) bq _ _ _ (exec (envOf X) p (db, L) ≡ ok r) (hq r)))))
 
 -- ---- if-then-else
-pub cp-ite : (X : Ctx) (C : Cfg) (v : Val) (p q : Prog) (o bp bq : ℕ) → WfX X → CfgOk X C → wfP (ite v p q) ≡ true → In C o (cp (ite v p q))
+pub cpG-ite : (X : Ctx) (C : Cfg) (v : Val) (p q : Prog) (cP cQ : List Insn) (o bp bq : ℕ) → WfX X → CfgOk X C → wfV v 0 ≡ true
+  → ltb (suc (length cP)) 32768 ≡ true → ltb (length cQ) 32768 ≡ true
+  → In C o (cv v 0 ++ (jmp svm.sBPF.Isa.jeq 1 (imm 0) (suc (length cP)) ∷ (cP ++ (ja (length cQ) ∷ cQ))))
   → (db : Db) (L : Loc)
-  → SpecB C (o + length (cv v 0) + 1) (cp p) bp (Rep X db L) (PostS X p db L) (FailS X p db L)
-  → SpecB C (o + length (cv v 0) + 1 + length (cp p) + 1) (cp q) bq (Rep X db L) (PostS X q db L) (FailS X q db L)
-  → SpecB C o (cp (ite v p q)) (length (cv v 0) + (2 + Prim.Native.Nat.max bp bq)) (Rep X db L) (PostS X (ite v p q) db L) (FailS X (ite v p q) db L)
-unfolding cp wfP
-cp-ite X C v p q o bp bq wx co wf h db L hp hq =
+  → SpecB C (o + length (cv v 0) + 1) cP bp (Rep X db L) (PostS X p db L) (FailS X p db L)
+  → SpecB C (o + length (cv v 0) + 1 + length cP + 1) cQ bq (Rep X db L) (PostS X q db L) (FailS X q db L)
+  → SpecB C o (cv v 0 ++ (jmp svm.sBPF.Isa.jeq 1 (imm 0) (suc (length cP)) ∷ (cP ++ (ja (length cQ) ∷ cQ)))) (length (cv v 0) + (2 + Prim.Native.Nat.max bp bq)) (Rep X db L) (PostS X (ite v p q) db L) (FailS X (ite v p q) db L)
+cpG-ite X C v p q cP cQ o bp bq wx co wv l1 l2 h db L hp hq =
   let A : List Insn = cv v 0 in
-  let B : List Insn = iteB svm.sBPF.Isa.jeq 1 (imm 0) (cp p) (cp q) in
+  let B : List Insn = iteB svm.sBPF.Isa.jeq 1 (imm 0) cP cQ in
   let F : Bool → Type 0 = λ b. (x : ℕ) × (ev (envOf X) db L v ≡ ok x) × (eqb x 0 ≡ b) in
   let ex : (b : Bool) → F b → exec (envOf X) (ite v p q) (db, L) ≡ cond b (exec (envOf X) q (db, L)) (exec (envOf X) p (db, L)) =
     λ b f. unfold exec in ev-ok-bind X db L v _ f.0 f.1 ∙ rw f.2 refl in
@@ -1406,19 +1412,27 @@ cp-ite X C v p q o bp bq wx co wf h db L hp hq =
     (specB-rep X C o A db L _ _ hA (fwd-cv v 0) (λ t z. z.0.0) (λ t z. z.0)
       (spec-mono _ o A (Pre X db L T0 0) _ _ _ (FailV X db L v) _ (λ s z. pre0 X db L s z) (λ t z. z)
         (λ t z. (z.0, unfold exec in ev-err-bind X db L v _ (t.regs 0) z.1))
-        (cv-ok X (record C { code = take (o + length A) C.code }) v 0 o wx co (and-l wf) (svm.sBPF.StepB.in-take C o A hA) db L T0)))
-    (svm.sBPF.StepB.specB-ite C (o + length A) svm.sBPF.Isa.jeq 1 (imm 0) (cp p) (cp q) bp bq _ (λ s. Rep X db L s × F false) (λ s. Rep X db L s × F true)
+        (cv-ok X (record C { code = take (o + length A) C.code }) v 0 o wx co wv (svm.sBPF.StepB.in-take C o A hA) db L T0)))
+    (svm.sBPF.StepB.specB-ite C (o + length A) svm.sBPF.Isa.jeq 1 (imm 0) cP cQ bp bq _ (λ s. Rep X db L s × F false) (λ s. Rep X db L s × F true)
        (PostS X (ite v p q) db L) (FailS X (ite v p q) db L)
-       (lt-of (and-l (and-r wf))) (lt-of (and-l (and-r (and-r wf)))) (in-r C o A B h)
-       (svm.sBPF.StepB.specB-mono C _ (cp p) bp bp (λ s. Rep X db L s × F false) (λ s. Rep X db L s × F false) (λ t. PostS X p db L t × F false) (PostS X (ite v p q) db L) (λ t. FailS X p db L t × F false) (FailS X (ite v p q) db L) omega (λ s z. z) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1, z.0.2)) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1))
-          (svm.sBPF.StepB.specB-pure C _ (cp p) bp _ _ _ (F false) (rw (let e : suc (o + length A) ≡ o + length A + 1 = omega in e) hp)))
-       (svm.sBPF.StepB.specB-mono C _ (cp q) bq bq (λ s. Rep X db L s × F true) (λ s. Rep X db L s × F true) (λ t. PostS X q db L t × F true) (PostS X (ite v p q) db L) (λ t. FailS X q db L t × F true) (FailS X (ite v p q) db L) omega (λ s z. z) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1, z.0.2)) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1))
-          (svm.sBPF.StepB.specB-pure C _ (cp q) bq _ _ _ (F true) (rw (let e : suc (o + length A) + length (cp p) + 1 ≡ o + length A + 1 + length (cp p) + 1 = omega in e) hq)))
+       (lt-of l1) (lt-of l2) (in-r C o A B h)
+       (svm.sBPF.StepB.specB-mono C _ cP bp bp (λ s. Rep X db L s × F false) (λ s. Rep X db L s × F false) (λ t. PostS X p db L t × F false) (PostS X (ite v p q) db L) (λ t. FailS X p db L t × F false) (FailS X (ite v p q) db L) omega (λ s z. z) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1, z.0.2)) (λ t z. (z.0.0, ex false z.1 ∙ z.0.1))
+          (svm.sBPF.StepB.specB-pure C _ cP bp _ _ _ (F false) (rw (let e : suc (o + length A) ≡ o + length A + 1 = omega in e) hp)))
+       (svm.sBPF.StepB.specB-mono C _ cQ bq bq (λ s. Rep X db L s × F true) (λ s. Rep X db L s × F true) (λ t. PostS X q db L t × F true) (PostS X (ite v p q) db L) (λ t. FailS X q db L t × F true) (FailS X (ite v p q) db L) omega (λ s z. z) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1, z.0.2)) (λ t z. (z.0.0, ex true z.1 ∙ z.0.1))
+          (svm.sBPF.StepB.specB-pure C _ cQ bq _ _ _ (F true) (rw (let e : suc (o + length A) + length cP + 1 ≡ o + length A + 1 + length cP + 1 = omega in e) hq)))
        (λ t pc z. z) (λ t z. z.2.0)
        (λ s e z.
           let ci : svm.sBPF.Isa.cnd svm.sBPF.Isa.jeq (s.regs 1) (svm.sBPF.Isa.operand s.regs (imm 0)) ≡ eqb (s.regs 1) 0 =
             unfold svm.sBPF.Isa.cnd svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in refl in
           (z.0.0, (λ c. (z.0, (s.regs 1, z.2, sym ci ∙ c))), (λ c. (z.0, (s.regs 1, z.2, sym ci ∙ c))))))
+
+pub cp-ite : (X : Ctx) (C : Cfg) (v : Val) (p q : Prog) (o bp bq : ℕ) → WfX X → CfgOk X C → wfP (ite v p q) ≡ true → In C o (cp (ite v p q))
+  → (db : Db) (L : Loc)
+  → SpecB C (o + length (cv v 0) + 1) (cp p) bp (Rep X db L) (PostS X p db L) (FailS X p db L)
+  → SpecB C (o + length (cv v 0) + 1 + length (cp p) + 1) (cp q) bq (Rep X db L) (PostS X q db L) (FailS X q db L)
+  → SpecB C o (cp (ite v p q)) (length (cv v 0) + (2 + Prim.Native.Nat.max bp bq)) (Rep X db L) (PostS X (ite v p q) db L) (FailS X (ite v p q) db L)
+unfolding cp wfP
+cp-ite X C v p q o bp bq wx co wf h = cpG-ite X C v p q (cp p) (cp q) o bp bq wx co (and-l wf) (and-l (and-r wf)) (and-l (and-r (and-r wf))) h
 
 -- the code of p makes a syscall (clock, log5, invoke)
 unfoldable pub hasSys : Prog → Bool
