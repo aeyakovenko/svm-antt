@@ -18,6 +18,7 @@ from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Bytes use rd, le
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Account, Db, Ix, key, isWritable, isDup, nAccs, ixLen, mem, Res, ok, err, bind
 from svm.Serial use slotAt, slotAddr, firstIdx, maxPermittedDataIncrease
 from svm.sBPF.Isa use Mem
@@ -75,6 +76,26 @@ lensBack I infs v il0 [] m = ok m
 lensBack I infs v il0 (k ∷ ks) m = cond (eqb (v.ilen k) (il0 k)) (lensBack I infs v il0 ks m)
   (bind (I.wrM m (infoOf infs k).lenAddr (le 8 (v.ilen k))) (λ m2. lensBack I infs v il0 ks m2))
 
+-- the account view a CPI starts from: data live in the image (instruction accounts), the header
+-- values the program left in the image, the info data_len (accounts without an info: their
+-- current length; such keys fail translation before it is used)
+unfoldable pub ilenOf : Db → List Info → ℕ → ℕ
+ilenOf acc infs k = cond (mem k (infoKeys infs)) (infoOf infs k).dataLen (length (acc k).bytes)
+
+unfoldable pub rtView : Ix → Db → Db → List ℕ → List Info → HS → View
+rtView ix db0 acc im infs hs = record
+  { cu = hs.cu
+  ; live = λ k. cond (mem k ix.accs) (record (acc k) { bytes = take (length (acc k).bytes) (drop (slotOf ix db0 k + 88) im) }) (acc k)
+  ; hdr = λ k. cond (mem k ix.accs) (record { lam = rd 8 im (slotOf ix db0 k + 72); len = rd 8 im (slotOf ix db0 k + 80); own = rd 32 im (slotOf ix db0 k + 40) })
+                     (record { lam = (acc k).lamports; len = length (acc k).bytes; own = (acc k).owner })
+  ; ilen = ilenOf acc infs
+  ; retProg = hs.retProg
+  ; ret = hs.ret }
+
+-- the SIMD-0459 pointer test of a key's info (keys without an info: no failure here)
+unfoldable pub badOf : Ix → Db → List Info → ℕ → Bool
+badOf ix db0 infs k = mem k (infoKeys infs) && not (ptrOk (infoOf infs k) (MM_INPUT + slotOf ix db0 k))
+
 -- THE HOOK
 unfoldable pub rtCpi : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → List ℕ → Ix → Db
   → (ℕ → ℕ) → Mem → HS → Db → (ℕ → ℕ → Bool → Bool) → CpiR
@@ -84,16 +105,11 @@ rtCpi S call tx stack ro ix db0 rs m hs acc inOk = let I : MemI Mem = isaMem ro 
   | ok q ↦
     let n0 : ℕ → ℕ = λ k. length (db0 k).bytes in
     let im = m.input in
-    let live : Db = λ k. cond (mem k ix.accs) (record (acc k) { bytes = take (length (acc k).bytes) (drop (slotOf ix db0 k + 88) im) }) (acc k) in
-    let hdr : ℕ → Out = λ k. record { lam = rd 8 im (slotOf ix db0 k + 72); len = rd 8 im (slotOf ix db0 k + 80); own = rd 32 im (slotOf ix db0 k + 40) } in
-    let il0 : ℕ → ℕ = λ k. (infoOf q.infos k).dataLen in
-    let bad : ℕ → Bool = λ k. not (ptrOk (infoOf q.infos k) (MM_INPUT + slotOf ix db0 k)) in
-    elim (cpiStep S call tx stack ix n0 (infoKeys q.infos) bad
-            (record { cu = hs.cu; live = live; hdr = hdr; ilen = il0; retProg = hs.retProg; ret = hs.ret }) q.prog q.metas q.dat q.seeds)
+    elim (cpiStep S call tx stack ix n0 (infoKeys q.infos) (badOf ix db0 q.infos) (rtView ix db0 acc im q.infos hs) q.prog q.metas q.dat q.seeds)
     [ err e ↦ cerr e
     | ok v ↦
       let ws = uniq [] (wKeys q.metas) in
-      elim (lensBack I q.infos v il0 ws (record m { input = backAll ix db0 v ws im }))
+      elim (lensBack I q.infos v (ilenOf acc q.infos) ws (record m { input = backAll ix db0 v ws im }))
       [ err e ↦ cerr e
       | ok m2 ↦ cok 0 m2 (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live (regions ix db0 v.live) ] ] ]
 
@@ -134,3 +150,71 @@ rtFault ix db0 acc m a w st = cond (eqb (a / 4294967296) 4)
 unfoldable pub rtFaultCode : Ix → Db → Db → ℕ → ℕ → Bool → ℕ
 rtFaultCode ix db0 acc a w st = elim (rtFault ix db0 acc (record { stack = []; heap = []; input = [] }) a w st)
   [ fretry m d t ↦ svm.Runtime.Err.INVALID_REALLOC | fabort e ↦ e ]
+
+-- ---- the host's CPI is the Prog-level exact CPI `CpiStep.cpiDb` when nothing is pending
+
+-- the image holds the accounts' header values and data (no pending header changes)
+abbrev pub ImgOk : Ix → Db → Db → List ℕ → Type 0
+ImgOk ix db0 db im = (k : ℕ) → mem k ix.accs ≡ true
+  → (rd 8 im (slotOf ix db0 k + 72) ≡ (db k).lamports) × (rd 8 im (slotOf ix db0 k + 80) ≡ length (db k).bytes)
+    × (rd 32 im (slotOf ix db0 k + 40) ≡ (db k).owner) × (take (length (db k).bytes) (drop (slotOf ix db0 k + 88) im) ≡ (db k).bytes)
+
+-- every info carries its account's current length
+abbrev pub InfOk : Db → List Info → Type 0
+InfOk db infs = (k : ℕ) → mem k (infoKeys infs) ≡ true → (infoOf infs k).dataLen ≡ length (db k).bytes
+
+pub rtView-eq : (ix : Ix) (db0 db : Db) (im : List ℕ) (infs : List Info) (hs : HS) → ImgOk ix db0 db im → InfOk db infs
+  → rtView ix db0 db im infs hs ≡ svm.Runtime.CpiStep.viewOf db hs.cu hs.retProg hs.ret
+unfolding rtView ilenOf
+rtView-eq ix db0 db im infs hs hm hn = λ i. record
+  { cu = hs.cu
+  ; live = std.Path.fun_ext (λ k. lv k (mem k ix.accs) refl) i
+  ; hdr = std.Path.fun_ext (λ k. hd k (mem k ix.accs) refl) i
+  ; ilen = std.Path.fun_ext (λ k. il k (mem k (infoKeys infs)) refl) i
+  ; retProg = hs.retProg
+  ; ret = hs.ret }
+  where
+    lv : (k : ℕ) (t : Bool) → mem k ix.accs ≡ t
+      → cond t (record (db k) { bytes = take (length (db k).bytes) (drop (slotOf ix db0 k + 88) im) }) (db k) ≡ db k
+    lv k true t = ap (λ b. record (db k) { bytes = b }) (hm k t).3
+    lv k false t = refl
+    hd : (k : ℕ) (t : Bool) → mem k ix.accs ≡ t
+      → ◌≡◌ {A = Out} (cond t (record { lam = rd 8 im (slotOf ix db0 k + 72); len = rd 8 im (slotOf ix db0 k + 80); own = rd 32 im (slotOf ix db0 k + 40) })
+               (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }))
+        (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner })
+    hd k true t = let h = hm k t in λ j. record { lam = h.0 j; len = h.1 j; own = h.2 j }
+    hd k false t = refl
+    il : (k : ℕ) (t : Bool) → mem k (infoKeys infs) ≡ t → cond t (infoOf infs k).dataLen (length (db k).bytes) ≡ length (db k).bytes
+    il k true t = hn k t
+    il k false t = refl
+
+-- every info's pointers are its account's serialized addresses
+abbrev pub PtrOk : Ix → Db → List Info → Type 0
+PtrOk ix db0 infs = (k : ℕ) → mem k (infoKeys infs) ≡ true → ptrOk (infoOf infs k) (MM_INPUT + slotOf ix db0 k) ≡ true
+
+pub badOf-none : (ix : Ix) (db0 : Db) (infs : List Info) → PtrOk ix db0 infs → badOf ix db0 infs ≡ (λ k. false)
+unfolding badOf
+badOf-none ix db0 infs hp = std.Path.fun_ext (λ k. go k (mem k (infoKeys infs)) refl)
+  where
+    go : (k : ℕ) (t : Bool) → mem k (infoKeys infs) ≡ t → (t && not (ptrOk (infoOf infs k) (MM_INPUT + slotOf ix db0 k))) ≡ false
+    go k true t = rw (hp k t) refl
+    go k false t = refl
+
+-- THE HOST'S CPI IS cpiDb: when the memory at r1..r5 decodes to (q.prog, q.metas, q.dat, q.seeds)
+-- with one info per meta (pointers right, current lengths) and nothing is pending in the image,
+-- sol_invoke_signed_c on this host fails exactly when `CpiStep.cpiDb` does, and otherwise writes
+-- the callee-writable accounts of cpiDb's result back into the image
+pub rtCpi-cpiDb : (S : Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ) (ix : Ix) (db0 db : Db)
+  (rs : ℕ → ℕ) (m : Mem) (hs : HS) (inOk : ℕ → ℕ → Bool → Bool) (q : CReq)
+  → decodeC (isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ ok q
+  → ImgOk ix db0 db m.input → InfOk db q.infos → PtrOk ix db0 q.infos → infoKeys q.infos ≡ keysOf q.metas
+  → rtCpi S call tx stack ro ix db0 rs m hs db inOk
+    ≡ elim (svm.Runtime.CpiStep.cpiDb S call tx stack ix (λ k. length (db0 k).bytes) hs.cu hs.retProg hs.ret db q.prog q.metas q.dat q.seeds)
+      [ err e ↦ cerr e
+      | ok v ↦ elim (lensBack (isaMem ro inOk) q.infos v (ilenOf db q.infos) (uniq [] (wKeys q.metas))
+                       (record m { input = backAll ix db0 v (uniq [] (wKeys q.metas)) m.input }))
+                 [ err e ↦ cerr e
+                 | ok m2 ↦ cok 0 m2 (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live (regions ix db0 v.live) ] ]
+unfolding rtCpi svm.Runtime.CpiStep.cpiDb
+rtCpi-cpiDb S call tx stack ro ix db0 db rs m hs inOk q hd hm hn hp hk =
+  rw (hd, rtView-eq ix db0 db m.input q.infos hs hm hn, badOf-none ix db0 q.infos hp, hk) refl

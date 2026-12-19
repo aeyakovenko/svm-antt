@@ -100,13 +100,13 @@ cpiStep S call tx stack ix n0 infos bad v cid ms dat seeds =
 -- ---- the CPI of a program whose header values are its accounts (no pending header changes):
 -- the Prog-level semantics of `invoke` (compiled code passes one info per meta, pointers right)
 
-abbrev pub viewOf : Db → ℕ → List ℕ → View
-viewOf db cu ret0 = record { cu = cu; live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
-                           ; ilen = λ k. length (db k).bytes; retProg = 0; ret = ret0 }
+abbrev pub viewOf : Db → ℕ → ℕ → List ℕ → View
+viewOf db cu rp ret0 = record { cu = cu; live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
+                              ; ilen = λ k. length (db k).bytes; retProg = rp; ret = ret0 }
 
-unfoldable pub cpiDb : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → ℕ → List ℕ → Db
+unfoldable pub cpiDb : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → ℕ → ℕ → List ℕ → Db
   → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res View
-cpiDb S call tx stack ix n0 cu ret0 db cid ms dat seeds = cpiStep S call tx stack ix n0 (keysOf ms) (λ k. false) (viewOf db cu ret0) cid ms dat seeds
+cpiDb S call tx stack ix n0 cu rp ret0 db cid ms dat seeds = cpiStep S call tx stack ix n0 (keysOf ms) (λ k. false) (viewOf db cu rp ret0) cid ms dat seeds
 
 pub updSame : (db : Db) (k : ℕ) → svm.Account.upd db k (db k) ≡ db
 unfolding svm.Account.upd
@@ -151,15 +151,15 @@ cixOf ix cid ms dat = record { prog = cid; accs = keysOf ms; signers = sKeys ms;
 -- THE BRIDGE: when the exact CPI succeeds, svm.Cpi.invoke (the boundary every svm-antt / percolator
 -- theorem is stated over) gives the same accounts — for a callee whose result on this input obeys
 -- the CPI boundary (okAll) and leaves unpassed accounts alone, as every runtime-checked callee does
-pub cpiDb-invoke : (S : Sha) (callee : Ix → Db → Res Db) (tx stack : List ℕ) (ix : Ix) (n0 : ℕ → ℕ) (cu : ℕ) (ret0 : List ℕ) (db : Db)
+pub cpiDb-invoke : (S : Sha) (callee : Ix → Db → Res Db) (tx stack : List ℕ) (ix : Ix) (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db)
   (cid : ℕ) (ms : List Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (v : View)
   → ((post : Db) → callee (cixOf ix cid ms dat) db ≡ ok post
        → (svm.Cpi.okAll cid ix.prog (keysOf ms) (wKeys ms) db post ≡ true) × (svm.Cpi.restrict (keysOf ms) db post ≡ post))
-  → cpiDb S (liftC callee) tx stack ix n0 cu ret0 db cid ms dat seeds ≡ ok v
+  → cpiDb S (liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ ok v
   → svm.Cpi.invoke callee ix.prog (cixOf ix cid ms dat) db ≡ ok v.live
 unfolding cpiDb cpiStep
-cpiDb-invoke S callee tx stack ix n0 cu ret0 db cid ms dat seeds v hc e =
-  let V = viewOf db cu ret0 in let ks = uniq [] (keysOf ms) in
+cpiDb-invoke S callee tx stack ix n0 cu rp ret0 db cid ms dat seeds v hc e =
+  let V = viewOf db cu rp ret0 in let ks = uniq [] (keysOf ms) in
   let s1 = svm.Account.bind-ok (charge cu INVOKE_UNITS) _ v e in
   let s2 = svm.Account.bind-ok (charge s1.0 (length dat / 250 + 34 * length ms / 250)) _ v s1.2 in
   let s3 = svm.Account.bind-ok (cpiChecks S tx ix cid ms seeds) _ v s2.2 in
