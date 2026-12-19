@@ -363,3 +363,101 @@ mod _ {H : Type 0} {cs cref c : List Insn} {a : ℕ → ℕ} {N : ℕ} where
   plain L C0 u (svm.sBPF.Isa.call n) cls b lo hi x P Q fp nd ok hb r = svm.sBPF.CorrectI.ff nd
   plain L C0 u (svm.sBPF.Isa.callx d) cls b lo hi x P Q fp nd ok hb r = svm.sBPF.CorrectI.ff nd
   plain L C0 u exit cls b lo hi x P Q fp nd ok hb r = svm.sBPF.CorrectI.ff nd
+
+pub nor-l : {x y : Bool} → (x || y) ≡ false → x ≡ false
+nor-l {x = true} h = svm.sBPF.CorrectI.ff (sym h)
+nor-l {x = false} h = refl
+
+pub nor-r : {x y : Bool} → (x || y) ≡ false → y ≡ false
+nor-r {x = true} h = svm.sBPF.CorrectI.ff (sym h)
+nor-r {x = false} h = h
+
+pub or-f : {x : Bool} → (x || false) ≡ true → x ≡ true
+or-f {x = true} h = refl
+or-f {x = false} h = h
+
+pub nf-t : {x : Bool} → not x ≡ false → x ≡ true
+nf-t {x = true} h = refl
+nf-t {x = false} h = svm.sBPF.CorrectI.ff (sym h)
+
+pub isRun-run : (t : svm.sBPF.Isa.Stat) → isRun t ≡ true → t ≡ svm.sBPF.Isa.running
+isRun-run svm.sBPF.Isa.running h = refl
+isRun-run svm.sBPF.Isa.halted h = svm.sBPF.CorrectI.ff h
+isRun-run svm.sBPF.Isa.faulted h = svm.sBPF.CorrectI.ff h
+
+pub inR-of : (lo hi q : ℕ) → svm.sBPF.Proc.inR lo hi q ≡ true → (lo ≤ q) × (q < hi)
+inR-of lo hi q h = ((native.Bool.leb-eq-true_iff _ _).0 (and-l h), (native.Bool.ltb-eq-true_iff _ _).0 (and-r2 h))
+
+-- a successor: in the region, or the exit point
+pub sc-of : {A : Type 0} (lo hi x q : ℕ) → Sc lo hi x q ≡ true → ((lo ≤ q) → (q < hi) → A) → (q ≡ x → A) → A
+sc-of lo hi x q h f g = bcase (eqb q x) (λ e. g ((native.Bool.eqb-eq-true_iff _ _).0 e))
+  (λ e. let r = inR-of lo hi q (or-f (std.Path.subst (λ z. (svm.sBPF.Proc.inR lo hi q || z) ≡ true) e h)) in f r.0 r.1)
+
+mod _ {H : Type 0} where
+  pub stop-run : (cref : List Insn) (e : ℕ) (t : svm.sBPF.Isa.StH H) → stop cref e t ≡ false → t.stat ≡ svm.sBPF.Isa.running
+  stop-run cref e t h = isRun-run t.stat (nf-t (nor-l h))
+
+  pub stop-e : (cref : List Insn) (e : ℕ) (t : svm.sBPF.Isa.StH H) → t.frames ≡ [] → t.pc ≡ e → stop cref e t ≡ true
+  unfolding isNil
+  stop-e cref e t f p = rw (f, p) (svm.sBPF.CorrectP.or-r (svm.sBPF.CorrectP.or-l (eqb-refl e)))
+
+  pub stop-ex : (cref : List Insn) (e : ℕ) (t : svm.sBPF.Isa.StH H) → t.frames ≡ [] → stop cref e t ≡ false
+    → svm.sBPF.Proc.isO isExit (fetch cref t.pc) ≡ false
+  unfolding isNil
+  stop-ex cref e t f h = nor-r (nor-r (rw f at h))
+
+  pub stop-ne : (cref : List Insn) (e : ℕ) (t : svm.sBPF.Isa.StH H) → t.frames ≡ [] → stop cref e t ≡ false → eqb t.pc e ≡ false
+  unfolding isNil
+  stop-ne cref e t f h = nor-l (nor-r (rw f at h))
+
+pub a0N : (cs : List Insn) (a : ℕ → ℕ) (N : ℕ) → chkLow cs a N ≡ true → a 0 ≤ a N
+a0N cs a N h = std.Path.subst (λ z. a 0 ≤ a z) (let e : 0 + N ≡ N = omega in e) (mono cs a N h 0 N omega)
+
+-- ---- the premises of the simulation
+pub record Env (H : Type 0) (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) : Type 0 where
+  pub L : Lay Cr.code cref c a N
+  pub nt : svm.sBPF.Hoare.NT Cr
+  pub hi : svm.sBPF.Proc.HI Cr (svm.sBPF.Isa.wadd B D)
+  pub hi10 : (R : ℕ) → svm.sBPF.Proc.HI10 Cr R
+  pub bl : B < svm.sBPF.Isa.U64
+  pub dp : N + length G + 1 < svm.sBPF.Isa.MAX_DEPTH
+
+mod _ {H : Type 0} where
+  abbrev pub C0 : svm.sBPF.Isa.CfgH H → List Insn → svm.sBPF.Isa.CfgH H
+  C0 Cr cref = record Cr { code = cref }
+
+  abbrev pub Res : svm.sBPF.Isa.CfgH H → List Insn → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → List Frame → svm.sBPF.Isa.StH H → Type 0
+  Res Cr cref a N e B D G u = (svm.sBPF.Isa.step Cr (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.step (C0 Cr cref) u))
+    × (stop cref e (svm.sBPF.Isa.step (C0 Cr cref) u) ≡ false → Inv cref a N e B (svm.sBPF.Isa.step (C0 Cr cref) u))
+
+  -- the result through the executed instruction
+  pub res-exec : (Cr : svm.sBPF.Isa.CfgH H) (cref : List Insn) (a : ℕ → ℕ) (N e B D : ℕ) (G : List Frame) (u : svm.sBPF.Isa.StH H) (i : Insn)
+    → svm.sBPF.Hoare.NT Cr → u.stat ≡ svm.sBPF.Isa.running → fetch cref u.pc ≡ some i
+    → svm.sBPF.Isa.step Cr (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.step (C0 Cr cref) u)
+    → (stop cref e (svm.sBPF.Isa.exec (C0 Cr cref) u i) ≡ false → Inv cref a N e B (svm.sBPF.Isa.exec (C0 Cr cref) u i))
+    → Res Cr cref a N e B D G u
+  res-exec Cr cref a N e B D G u i nt r fc sr k =
+    (sr, std.Path.subst (λ z. stop cref e z ≡ false → Inv cref a N e B z) (sym (svm.sBPF.Hoare.step-exec (C0 Cr cref) u i nt r fc)) k)
+
+  -- depth 0, a plain instruction (r9 = B after it)
+  pub fin0 : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+    → (u : svm.sBPF.Isa.StH H) (i : Insn) → u.stat ≡ svm.sBPF.Isa.running → u.frames ≡ [] → u.regs 10 ≡ B
+    → fetch cref u.pc ≡ some i → svm.sBPF.Proc.noD10 i ≡ true
+    → stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true
+    → (svm.sBPF.Isa.exec (C0 Cr cref) u i).regs 9 ≡ B
+    → svm.sBPF.Isa.step Cr (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.step (C0 Cr cref) u)
+    → Res Cr cref a N (a N + length c) B D G u
+  unfolding Pos
+  fin0 Cr cref c a N B D G V u i r f t fc nd ok r9 sr = res-exec Cr cref a N (a N + length c) B D G u i V.nt r fc sr k
+    where
+      k : stop cref (a N + length c) (svm.sBPF.Isa.exec (C0 Cr cref) u i) ≡ false → Inv cref a N (a N + length c) B (svm.sBPF.Isa.exec (C0 Cr cref) u i)
+      k st =
+        let t2 = svm.sBPF.Isa.exec (C0 Cr cref) u i in
+        let rr = stop-run cref (a N + length c) t2 st in
+        let k10 = svm.sBPF.Proc.exec-keep10 (C0 Cr cref) u i nd in
+        let tf : t2.frames ≡ [] = k10.0 ∙ f in
+        let P = plain V.L (C0 Cr cref) u i ok9 10 (a N) (a N + length c) (a N + length c) (a 0) (a N) fc nd ok omega (ap isRun rr) in
+        sc-of (a N) (a N + length c) (a N + length c) t2.pc P.0
+          (λ lo hi. (rr, r9, P.1 (omega (lo, a0N Cr.code a N V.L.hL)) hi,
+            std.Path.subst (λ z. Pos cref a N (a N + length c) B t2.regs t2.pc z) (sym tf) (k10.1 ∙ t, lo, hi)))
+          (λ eq. svm.sBPF.CorrectI.ff (sym st ∙ stop-e cref (a N + length c) t2 tf eq))
