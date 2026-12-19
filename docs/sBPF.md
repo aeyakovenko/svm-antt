@@ -391,7 +391,7 @@ Non-vacuity: `deposit-reach` takes a funded Deposit of 2000 (pool, receipt, Core
 Open:
 - the fault branch. It covers the CU budget and every host refusal (PDA derivation under `S`, privilege checks, `syncOut`), so removing it needs a CU bound plus a host-accepts lemma;
 - InitPool. Its System Allocate / Assign grow the pool and change its owner, then the program writes into it. The host keeps db0's layout (`ImgOk ix db0`, `regions ix db0 live`), so this needs a two-db `Rep` (layout from `X.db0`, contents and headers from the current db) and a stateful region table in the reference machine. It does not work as a re-base on the post-CPI db, because `image ix db'` shifts every later slot;
-- the bridges from `insFull` to percolator-antt's Withdraw / InitPool models (Deposit: `deposit-bytes-world`, below).
+- the bridge from `insFull` to percolator-antt's InitPool model (Deposit: `deposit-bytes-world`, Withdraw: `withdraw-bytes-world`, below).
 
 ## No abort (strict mode): ops 3-5 halt (CorrectS)
 
@@ -437,4 +437,6 @@ Open:
 
 Witness: `Bin.InsCall.deposit-world-witness`, where the world's run succeeds with `gDp` and the bytes meet every premise.
 
-Open: the Withdraw bridge (after the model's withdraw check order follows 677ca71) and InitPool.
+`perc.Bin.InsCall.withdraw-bytes-world`: on Withdraw (op byte 2), when the bytes halt it is with exactly what the world runs for the module (its Withdraw: the burn, the queue consume, the pool-signed payout CPI to the world's Core) or its error. Chain: `InsBridgeW.withdraw-bridge` / `insFull-withdraw` (parts `wd-p1` .. `wd-p5`, `wd-inv`: the 677ca71 check order, the effects, all four seed variants of the CPI give the model's `withdrawCpi`), `InsS.out-toI`, `Bin.Ins.world-ins2` + `withdraw-same`. It is not strict yet: an abort is not excluded (Withdraw strict, the PDA-signed CPI's host acceptance, is open). Witness: `withdraw-world-witness`, where the world's run succeeds with `gWp`.
+
+Open: Withdraw strict and InitPool.
