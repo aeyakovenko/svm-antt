@@ -1,7 +1,7 @@
 -- B2 PROCEDURES. A procedure's body is compiled with base register r9 (= frame 0) instead of r10 and run
 -- under an internal call (its own frame: r10 moved by FRAME; tools/sbpf/call-test). The transfer: the
 -- body, renamed, runs as the depth-0 body (`exec-ren`), so its existing Spec carries over.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use eqb
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from native.List use length
@@ -311,34 +311,44 @@ unfoldable pub isSite : ℕ → Insn → Bool
 isSite b (alu64 op d (reg r)) = isMovI op && eqb d 9 && eqb r b
 isSite b i = false
 
-unfoldable pub isCall : Insn → Bool
-isCall (call k) = true
-isCall i = false
-
-unfoldable pub isCallO : std.Option.Option Insn → Bool
-isCallO (std.Option.some i) = isCall i
-isCallO std.Option.none = false
-
-unfoldable pub isSiteO : ℕ → std.Option.Option Insn → Bool
-isSiteO b (std.Option.some i) = isSite b i
-isSiteO b std.Option.none = false
 
 abbrev pub inR : ℕ → ℕ → ℕ → Bool
 inR a b p = native.Bool.leb a p && native.Bool.ltb p b
 
--- a jump target in [a, b) (or exactly the exit point x), not onto a call of cs
-abbrev pub tgtOk : List Insn → ℕ → ℕ → ℕ → std.Option.Option ℕ → Bool
-tgtOk cs a b x t = elim t [ std.Option.some q ↦ (inR a b q || eqb q x) && not (isCallO (fetch cs q)) | std.Option.none ↦ false ]
+unfoldable pub isCallx : Insn → Bool
+isCallx (callx d) = true
+isCallx i = false
 
--- one instruction at pc p: its class (base register b: 9 in the lower area, 10 in the body) and its
--- successors in [a, b'), x the exit point, calls into [P, Q) preceded by the site at p - 1 (code ds)
+unfoldable pub isL2 : Insn → Bool
+isL2 (lddw2 v) = true
+isL2 i = false
+
+abbrev pub isO : (Insn → Bool) → std.Option.Option Insn → Bool
+isO f o = elim o [ std.Option.some i ↦ f i | std.Option.none ↦ false ]
+
+-- the constant a site's lddw r1 loads
+unfoldable pub ldV : std.Option.Option Insn → std.Option.Option ℕ
+ldV (std.Option.some (lddw d v)) = std.Option.some (v % svm.sBPF.Isa.U64)
+ldV o = std.Option.none
+
+-- a jump target in [a, b) (or exactly the exit point x), never inside a site's lddw / lddw2 / callx
+abbrev pub tgtOk : List Insn → ℕ → ℕ → ℕ → std.Option.Option ℕ → Bool
+tgtOk cs a b x t = elim t [ std.Option.some q ↦ (inR a b q || eqb q x) && not (isO isCallx (fetch cs q)) && not (isO isL2 (fetch cs q))
+    && not (isO isCallx (fetch cs (q + 2))) | std.Option.none ↦ false ]
+
+-- one instruction at pc p of the code cs (the class checked on ds: the base-10 code for a body): its class
+-- (base register b: 9 below, 10 in the body), its successors in [a, e) or the exit point x, its calls
+-- (callx r1 after the site `mov r9, r<b>` and `lddw r1`) into [P, Q)
 unfoldable pub stepOk : (Insn → Bool) → ℕ → List Insn → List Insn → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Insn → Bool
 stepOk cls b cs ds a e x P Q p (ja off) = tgtOk cs a e x (svm.sBPF.Isa.jtgt p off)
 stepOk cls b cs ds a e x P Q p (jmp k d src off) = cls (jmp k d src off) && tgtOk cs a e x (svm.sBPF.Isa.jtgt p off) && tgtOk cs a e x (std.Option.some (suc p))
-stepOk cls b cs ds a e x P Q p (call k) = isSiteO b (fetch ds (p - 1)) && native.Bool.leb 1 p
-  && elim (svm.sBPF.Isa.ctgt (length cs) p k) [ std.Option.some t ↦ inR P Q t | std.Option.none ↦ false ] && (inR a e (suc p) || eqb (suc p) x)
+stepOk cls b cs ds a e x P Q p (callx d) = eqb d 1 && native.Bool.leb 3 p && isO (isSite b) (fetch ds (p - 3))
+  && elim (ldV (fetch ds (p - 2))) [ std.Option.some v ↦ elim (svm.sBPF.Isa.xtgt (length cs) v) [ std.Option.some t ↦ inR P Q t | std.Option.none ↦ false ] | std.Option.none ↦ false ]
+  && (inR a e (suc p) || eqb (suc p) x)
 stepOk cls b cs ds a e x P Q p exit = true
-stepOk cls b cs ds a e x P Q p i = (cls i || isSite b i) && (inR a e (suc p) || eqb (suc p) x) && not (isCallO (fetch cs (suc p)) && not (isSite b i))
+stepOk cls b cs ds a e x P Q p (lddw d v) = cls (lddw d v) && (inR a e (p + 2) || eqb (p + 2) x)
+stepOk cls b cs ds a e x P Q p (call k) = false
+stepOk cls b cs ds a e x P Q p i = (cls i || isSite b i) && (inR a e (suc p) || eqb (suc p) x)
 
 -- callee code writes no r9 (the base stays the frame-0 r10)
 unfoldable pub noW9 : Insn → Bool
@@ -605,6 +615,10 @@ mod _ {H : Type 0} where
     svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr ∙ e2 ∙ e3 ∙ e5
       ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s _ nt r fc))
 
+  pub trR-d : (B D : ℕ) (rs : ℕ → ℕ) (d : ℕ) → okD d ≡ true → trR B D rs d ≡ rs d
+  trR-d B D rs d h = std.Path.subst (λ b. cond b B (cond (eqb d 10) (svm.sBPF.Isa.wadd (rs 10) D) (rs d)) ≡ rs d) (sym (okD-9 d h))
+    (std.Path.subst (λ c. cond false B (cond c (svm.sBPF.Isa.wadd (rs 10) D) (rs d)) ≡ rs d) (sym (okD-10 d h)) refl)
+
   pub trR-set10 : (B D : ℕ) (rs : ℕ → ℕ) (F : ℕ)
     → trR B D (setR rs 10 (svm.sBPF.Isa.wadd (rs 10) F)) ≡ setR (trR B D rs) 10 (svm.sBPF.Isa.wadd (svm.sBPF.Isa.wadd (rs 10) D) F)
   unfolding setR
@@ -615,26 +629,27 @@ mod _ {H : Type 0} where
   pub length-TRf : (D : ℕ) (fs G : List Frame) → length (std.List.◌++◌ (std.List.map (shF D) fs) G) ≡ length fs + length G
   length-TRf D fs G = native.List.length-append _ G ∙ ap (λ n. n + length G) (native.List.length-map fs (shF D))
 
-  -- a call, at any depth (r9 = B): both push a frame; the bytes' frame is the reference's shifted
-  pub step-call : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (k : ℕ)
-    → svm.sBPF.Hoare.NT Cr → s.stat ≡ svm.sBPF.Isa.running → s.regs 9 ≡ B → length cref ≡ length Cr.code
+  -- a call (callx d, the site's absolute call; d neither r9 nor r10), at any depth (r9 = B): both push a
+  -- frame, the bytes' frame is the reference's shifted
+  pub step-callx : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (d : ℕ)
+    → svm.sBPF.Hoare.NT Cr → s.stat ≡ svm.sBPF.Isa.running → s.regs 9 ≡ B → okD d ≡ true → length cref ≡ length Cr.code
     → length s.frames + length G + 1 < svm.sBPF.Isa.MAX_DEPTH
-    → fetch cref s.pc ≡ std.Option.some (call k) → fetch Cr.code s.pc ≡ std.Option.some (call k)
+    → fetch cref s.pc ≡ std.Option.some (callx d) → fetch Cr.code s.pc ≡ std.Option.some (callx d)
     → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
   unfolding exec svm.sBPF.Isa.callTo
-  step-call Cr cref B D G s k nt r b9 ln dp fc fr =
+  step-callx Cr cref B D G s d nt r b9 dd ln dp fc fr =
     let C0 = record Cr { code = cref } in
     let d1 : native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length (std.List.◌++◌ (std.List.map (shF D) s.frames) G))) ≡ false =
       (native.Bool.leb-eq-false_iff _ _).1 (rw (length-TRf D s.frames G) (omega dp)) in
     let d0 : native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames)) ≡ false = (native.Bool.leb-eq-false_iff _ _).1 (omega dp) in
     svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr
-      ∙ go (svm.sBPF.Isa.ctgt (length cref) s.pc k) (ap (λ n. svm.sBPF.Isa.ctgt n s.pc k) (sym ln)) d0 d1
+      ∙ go (svm.sBPF.Isa.xtgt (length cref) (s.regs d)) (ap (λ n. svm.sBPF.Isa.xtgt n (trR B D s.regs d)) (sym ln) ∙ ap (svm.sBPF.Isa.xtgt (length cref)) (trR-d B D s.regs d dd)) d0 d1
       ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s _ nt r fc))
     where
-      go : (o : std.Option.Option ℕ) → svm.sBPF.Isa.ctgt (length Cr.code) s.pc k ≡ o
+      go : (o : std.Option.Option ℕ) → svm.sBPF.Isa.xtgt (length Cr.code) (trR B D s.regs d) ≡ o
         → native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames)) ≡ false
         → native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length (std.List.◌++◌ (std.List.map (shF D) s.frames) G))) ≡ false
-        → svm.sBPF.Isa.callTo (TR B D G s) (svm.sBPF.Isa.ctgt (length Cr.code) s.pc k) ≡ TR B D G (svm.sBPF.Isa.callTo s o)
+        → svm.sBPF.Isa.callTo (TR B D G s) (svm.sBPF.Isa.xtgt (length Cr.code) (trR B D s.regs d)) ≡ TR B D G (svm.sBPF.Isa.callTo s o)
       go std.Option.none e d0 d1 = rw e refl
       go (std.Option.some t) e d0 d1 = rw (e, d0, d1, b9, trR-set10 B D s.regs svm.sBPF.Isa.FRAME) refl
 
