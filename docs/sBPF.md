@@ -339,5 +339,17 @@ CU: InitPool 6.3K vs 4.5K, Deposit 6.9K vs 4.6K, Withdraw 6.2K vs 4.7K.
 | ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | c2eb333 | 17,080 B | 2bdcf484ea0b0bb4af483d8672de0bdec08946b8ee349b1a58c2eb5722896d1b |
 | ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | 1b7af25 | 180,592 B | 74d8793fdfab5d5eeecbb8d2e8d90fe0698700cb87cdd9ed117150cede1ccf45 |
 | ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | c2eb333 | 181,912 B | cc8ab93d55c72cff04a7f205e92d55551c73f38c54b0bc50cf1d031d9bf28983 |
+| ops 3-5, plain compile | `src/sBPF/Ins.antt insElf` | a810c94 | 30,776 B | ee2760f9802523b1fef35b2af94f0c9affd9872357c2fad3509dd2780a38ef06 |
+| ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | a810c94 | 15,240 B | 029ec07d8e0614cd42060c7f596e14f31b733945e4ed2859d0559f18a223929f |
+| ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | a810c94 | 173,712 B | dd98e98c1d9a0c6e92f962997b11b44769b1ec49a635f5fbb797408075b6d375 |
 
 All the ops 3-5 builds give the same results on the 104 cases. The ops 0-5 builds give the same results on the 73 CPI cases.
+
+## On the runtime's host (svm.sBPF.Lift, RtLift, InsRt)
+
+compile-ok is stated on a reference machine (host state `One`). `Lift.spec-u`/`run-u` show that a run of that machine that does not fault is, step for step, a run on a machine with any host state. This holds while the input permissions agree, and while the other host answers each syscall the same way or refuses it. `RtLift` instantiates this for antt-rt's `rtCfg`:
+- the compute meter (Clock and log are refused when out of CU: the transaction aborts);
+- the Clock sysvar (`rtHost-clock`);
+- the region table kept in the host state (`regions-inOk`, under nx).
+
+`runCode-cert` states the result on `svm.Runtime.Machine.runCode`. For all fuel past some N, the run ends with compile-ok's outcome (Prog's result and image, or its error code) or aborted. `InsRt.ins-runCode` covers insElf and `InsRt.insOpt-runCode` covers the shipped insOptElf. CPI (`invoke`) is the next step: the reference host refuses `sol_invoke`, so a lifted run never contains one.
