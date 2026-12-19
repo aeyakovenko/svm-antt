@@ -78,3 +78,44 @@ eq32-words m n a b =
   let l = svm.Bytes.rd-lt 8 in
   rw (rd32-words m a, rd32-words n b)
     (eqb-radix _ _ _ _ _ _ _ _ (l m a) (l m (a + 8)) (l m (a + 16)) (l m (a + 24)) (l n b) (l n (b + 8)) (l n (b + 16)) (l n (b + 24)))
+
+-- ---- a zero test of xors joined by or
+pub eqb-or-zero : (a b : ℕ) → native.Bool.eqb (Prim.Native.Nat.bit_or a b) 0 ≡ (native.Bool.eqb a 0 && native.Bool.eqb b 0)
+eqb-or-zero a b = go (native.Bool.eqb a 0) refl (native.Bool.eqb b 0) refl
+  where
+    go : (x : Bool) → native.Bool.eqb a 0 ≡ x → (y : Bool) → native.Bool.eqb b 0 ≡ y → native.Bool.eqb (Prim.Native.Nat.bit_or a b) 0 ≡ (x && y)
+    go true ea true eb = rw ((native.Bool.eqb-eq-true_iff a 0).0 ea, (native.Bool.eqb-eq-true_iff b 0).0 eb) refl
+    go true ea false eb = let l : b ≤ Prim.Native.Nat.bit_or a b = rw (native.Bits.bit_or_comm a b) (native.Bits.le-bit_or_left b a) in
+      let nb = (native.Bool.eqb-eq-false_iff b 0).0 eb in
+      (native.Bool.eqb-eq-false_iff _ 0).1 (λ z. nb (omega (l, z)))
+    go false ea y eb = let l = native.Bits.le-bit_or_left a b in let na = (native.Bool.eqb-eq-false_iff a 0).0 ea in
+      (native.Bool.eqb-eq-false_iff _ 0).1 (λ z. na (omega (l, z)))
+
+pub eqb-xor-zero : (a b : ℕ) → native.Bool.eqb (Prim.Native.Nat.bit_xor a b) 0 ≡ native.Bool.eqb a b
+eqb-xor-zero a b = go (native.Bool.eqb a b) refl
+  where
+    go : (x : Bool) → native.Bool.eqb a b ≡ x → native.Bool.eqb (Prim.Native.Nat.bit_xor a b) 0 ≡ x
+    go true e = rw ((native.Bool.eqb-eq-true_iff a b).0 e, native.Bits.bit_xor_self b) refl
+    go false e = let ne = (native.Bool.eqb-eq-false_iff a b).0 e in
+      (native.Bool.eqb-eq-false_iff _ 0).1 (λ z. ne (sym (sym (native.Bits.bit_xor_cancel_left a b) ∙ rw z (native.Bits.bit_xor-zero a))))
+
+pub and-assoc4 : (a b c d : Bool) → (((a && b) && c) && d) ≡ (a && (b && (c && d)))
+and-assoc4 true b c d = go b
+  where
+    go : (b : Bool) → ((b && c) && d) ≡ (b && (c && d))
+    go true = go2 c
+      where
+        go2 : (c : Bool) → (c && d) ≡ (c && d)
+        go2 c = refl
+    go false = refl
+and-assoc4 false b c d = refl
+
+-- the xor/or zero test of two 32-byte values is their equality
+pub cmp-eq : (m : List ℕ) (A B : ℕ)
+  → native.Bool.eqb (Prim.Native.Nat.bit_or (Prim.Native.Nat.bit_or (Prim.Native.Nat.bit_or
+        (Prim.Native.Nat.bit_xor (rd 8 m (A + 8 * 0)) (rd 8 m (B + 8 * 0))) (Prim.Native.Nat.bit_xor (rd 8 m (A + 8 * 1)) (rd 8 m (B + 8 * 1))))
+        (Prim.Native.Nat.bit_xor (rd 8 m (A + 8 * 2)) (rd 8 m (B + 8 * 2)))) (Prim.Native.Nat.bit_xor (rd 8 m (A + 8 * 3)) (rd 8 m (B + 8 * 3)))) 0
+    ≡ native.Bool.eqb (rd 32 m A) (rd 32 m B)
+cmp-eq m A B =
+  rw (eqb-or-zero _ _, eqb-or-zero _ _, eqb-or-zero _ _, eqb-xor-zero _ _, eqb-xor-zero _ _, eqb-xor-zero _ _, eqb-xor-zero _ _,
+      and-assoc4 _ _ _ _, eq32-words m m A B, add-zero A, add-zero B) refl
