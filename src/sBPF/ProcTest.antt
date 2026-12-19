@@ -1,0 +1,19 @@
+-- B2 on LiteSVM (tools/sbpf/difftest tools/sbpf/cases/proc.json): a program whose shared fragments are
+-- procedures (body 1 calls body 0 twice; main calls body 1 and body 0), compiled by compileT, against runP.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from svm.sBPF.Prog use Prog, lit, loc, ixd, bin, oadd, omul, clt, set, wfld
+from svm.sBPF.Examples use req, seqs
+from svm.sBPF.ProcC use mark, compileT
+from svm.sBPF.Elf use elf
+
+abbrev pub tb : ℕ → Prog
+tb j = std.Bool.cond (native.Bool.eqb j 0) (seqs [ set 3 (bin oadd (loc 1) (loc 2)), req (bin clt (loc 3) (lit 100)) 77 ])
+  (seqs [ mark 0 (seqs [ set 3 (bin oadd (loc 1) (loc 2)), req (bin clt (loc 3) (lit 100)) 77 ]), set 4 (bin omul (loc 3) (lit 2)),
+          mark 0 (seqs [ set 3 (bin oadd (loc 1) (loc 2)), req (bin clt (loc 3) (lit 100)) 77 ]) ])
+
+pub prog : Prog
+prog = seqs [ set 1 (ixd 1 (lit 0)), set 2 (lit 6), mark 1 (tb 1), wfld 0 8 (lit 0) (loc 4), mark 0 (tb 0), wfld 0 8 (lit 8) (loc 3) ]
+
+pub progElf : List ℕ
+progElf = elf (compileT 2 tb prog)

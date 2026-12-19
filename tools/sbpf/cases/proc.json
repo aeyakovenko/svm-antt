@@ -1,0 +1,10 @@
+{
+ "module": "svm.sBPF.ProcTest",
+ "program": "prog",
+ "elf": "progElf",
+ "fuel": 200000,
+ "cases": [
+  { "name": "ok", "data": "05", "accounts": [ { "name": "state", "owner": "$prog", "lamports": 50000000, "zeros": 16, "writable": true } ] },
+  { "name": "nested-fail", "data": "5f", "accounts": [ { "name": "state", "owner": "$prog", "lamports": 50000000, "zeros": 16, "writable": true } ] }
+ ]
+}

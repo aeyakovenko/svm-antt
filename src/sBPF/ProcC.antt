@@ -1,0 +1,56 @@
+-- B2 PROCEDURES IN THE COMPILER. A shared fragment is marked in the program: `mark j b` (= `ite (lit (PROC + j)) b
+-- skip`, whose semantics is b's own). With a table T of N bodies (T j may call only marks below j), `compileT`
+-- emits each body once after the epilogue (base register r9: `Proc.rn`) and every mark j as the call site
+-- `mov r9, r10; lddw r1 (2^32 + 8 a_j); callx r1; jeq r0, 0, +1; exit` (a nonzero return propagates).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from svm.sBPF.Isa use Insn, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, callx, exit, amov, aadd, jeq, jge
+from svm.sBPF.Prog use Prog, lit, skip, seq, ite, loop
+from svm.sBPF.Compile use cp, cv, offL, prologue
+
+abbrev pub PROC : ℕ
+PROC = 9223372036854775808
+
+abbrev pub mark : ℕ → Prog → Prog
+mark j b = ite (lit (PROC + j)) b skip
+
+unfoldable pub markOf : Prog → Option ℕ
+markOf (ite (lit n) b skip) = cond (leb PROC n) (some (n - PROC)) none
+markOf p = none
+
+-- the call site of the body at pc a (base register b: 10 in main, 9 inside a body after renaming)
+abbrev pub siteC : ℕ → ℕ → List Insn
+siteC b a = alu64 amov 9 (reg b) ∷ lddw 1 (4294967296 + 8 * a) ∷ lddw2 ((4294967296 + 8 * a) / 4294967296) ∷ callx 1
+  ∷ jmp jeq 0 (imm 0) 1 ∷ exit ∷ []
+
+-- cp, with marks below N compiled as calls to the bodies at A j
+unfoldable pub cpT : ℕ → (ℕ → ℕ) → Prog → List Insn
+cpT N A (seq p q) = cpT N A p ++ cpT N A q
+cpT N A (ite v p q) = elim (markOf (ite v p q))
+  [ some j ↦ cond (ltb j N) (siteC 10 (A j)) (cv v 0 ++ (jmp jeq 1 (imm 0) (suc (length (cpT N A p))) ∷ (cpT N A p ++ (ja (length (cpT N A q)) ∷ cpT N A q))))
+  | none ↦ cv v 0 ++ (jmp jeq 1 (imm 0) (suc (length (cpT N A p))) ∷ (cpT N A p ++ (ja (length (cpT N A q)) ∷ cpT N A q))) ]
+cpT N A (loop n k body) = [ st 8 10 (offL k) 0, ldx 8 1 10 (offL k), jmp jge 1 (imm n) (length (cpT N A body) + 4) ]
+  ++ (cpT N A body ++ [ ldx 8 1 10 (offL k), alu64 aadd 1 (imm 1), stx 8 10 1 (offL k), ja (65536 - (length (cpT N A body) + 6)) ])
+cpT N A p = cp p
+
+-- body j (calling only bodies below j), renamed to base r9, with its trailer (a normal end returns 0)
+abbrev pub bodyC : (ℕ → Prog) → (ℕ → ℕ) → ℕ → List Insn
+bodyC T A j = std.List.map svm.sBPF.Proc.rn (cpT j A (T j)) ++ (alu64 amov 0 (imm 0) ∷ exit ∷ [])
+
+-- the layout: bodies in index order from `base` (lengths do not depend on the addresses)
+unfoldable pub addrs : (ℕ → Prog) → ℕ → ℕ → ℕ
+addrs T base zero = base
+addrs T base (suc j) = addrs T base j + length (bodyC T (λ i. 0) j)
+
+unfoldable pub bodies : (ℕ → Prog) → (ℕ → ℕ) → ℕ → List Insn
+bodies T A zero = []
+bodies T A (suc j) = bodies T A j ++ bodyC T A j
+
+-- THE compiler with procedures
+abbrev pub compileT : ℕ → (ℕ → Prog) → Prog → List Insn
+compileT N T p = let A = addrs T (length prologue + length (cpT N (λ i. 0) p) + 2) in
+  prologue ++ (cpT N A p ++ (alu64 amov 0 (imm 0) ∷ exit ∷ bodies T A N))

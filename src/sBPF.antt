@@ -4,6 +4,7 @@ pub mod Load
 pub mod Prog
 pub mod Host
 pub mod Compile
+pub mod ProcC
 pub mod Elf
 pub mod ElfRt
 pub mod ProgSpec
@@ -35,5 +36,6 @@ pub mod CorrectS
 pub mod CallTest
 pub mod Proc
 pub mod ProcRun
+pub mod ProcTest
 pub mod MeterSim
 pub mod Meter
