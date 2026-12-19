@@ -1,7 +1,7 @@
 -- The InsuranceModule pilot (`sBPF.Ins`) through the verified optimizations.
 from Prim.Native.Nat use ℕ
 from std.Bool use true
-from std.List use List
+from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
 from svm.sBPF.Prog use Prog
 from svm.sBPF.Compile use compile
