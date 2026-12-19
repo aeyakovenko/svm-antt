@@ -383,3 +383,107 @@ dist2 e n a b ne al bl = go a b ne al bl
     go (Prim.Native.Nat.suc Prim.Native.Nat.zero) Prim.Native.Nat.zero ne al bl = n
     go (Prim.Native.Nat.suc Prim.Native.Nat.zero) (Prim.Native.Nat.suc Prim.Native.Nat.zero) ne al bl = absurd (ne refl)
     go a b ne al bl = absurd (omega (al, bl))
+
+-- ==== LAMPORT-ONLY WRITES: invariants of bytes and owners see through them
+-- the effects without their lamport writes
+unfoldable pub noLam : List svm.Contract.Eff → List svm.Contract.Eff
+noLam [] = []
+noLam (svm.Contract.wlam k v ∷ es) = noLam es
+noLam (x ∷ es) = x ∷ noLam es
+
+-- two databases alike in every account's bytes and owner
+abbrev pub Eqb : Db → Db → Type 0
+Eqb d d' = (k : ℕ) → ((d' k).bytes ≡ (d k).bytes) × ((d' k).owner ≡ (d k).owner)
+
+pub eqb-trans : (a b c : Db) → Eqb a b → Eqb b c → Eqb a c
+eqb-trans a b c x y k = ((y k).0 ∙ (x k).0, (y k).1 ∙ (x k).1)
+
+pub apply1-eqb : (x : svm.Contract.Eff) (d d' : Db) → Eqb d d' → Eqb (svm.Contract.apply1 x d) (svm.Contract.apply1 x d')
+unfolding svm.Contract.apply1 svm.Account.put svm.Account.setData svm.Account.upd
+apply1-eqb (svm.Contract.wfield w k o v) d d' E j = bc (eqb j k) (λ z. rw (z, (E k).0, (E k).1) (refl, refl)) (λ z. rw z (E j))
+apply1-eqb (svm.Contract.wlam k v) d d' E j = bc (eqb j k) (λ z. rw (z, (E k).0, (E k).1) (refl, refl)) (λ z. rw z (E j))
+apply1-eqb (svm.Contract.wzero k) d d' E j = bc (eqb j k) (λ z. rw (z, (E k).0, (E k).1) (refl, refl)) (λ z. rw z (E j))
+
+pub apply-eqb : (es : List svm.Contract.Eff) (d d' : Db) → Eqb d d' → Eqb (svm.Contract.apply es d) (svm.Contract.apply es d')
+unfolding svm.Contract.apply
+apply-eqb [] d d' E = E
+apply-eqb (x ∷ es) d d' E = apply-eqb es (svm.Contract.apply1 x d) (svm.Contract.apply1 x d') (apply1-eqb x d d' E)
+
+pub noLam-eqb : (es : List svm.Contract.Eff) (d : Db) → Eqb (svm.Contract.apply (noLam es) d) (svm.Contract.apply es d)
+unfolding noLam svm.Contract.apply
+noLam-eqb [] d = λ k. (refl, refl)
+noLam-eqb (svm.Contract.wlam k v ∷ es) d = eqb-trans (svm.Contract.apply (noLam es) d) (svm.Contract.apply es d) (svm.Contract.apply es (svm.Contract.apply1 (svm.Contract.wlam k v) d)) (noLam-eqb es d)
+  (apply-eqb es d (svm.Contract.apply1 (svm.Contract.wlam k v) d) (λ j. unfold svm.Contract.apply1 svm.Account.upd in bc (eqb j k) (λ z. rw (z, (eqb-eq-true_iff _ _).0 z) (refl, refl)) (λ z. rw z (refl, refl))))
+noLam-eqb (x ∷ es) d = noLam-eqb es (svm.Contract.apply1 x d)
+
+-- the invariant only reads bytes and owners
+pub linv-eqb : (L : LS) (d e : Db) → Eqb d e → LInvS L d → LInvS L e
+linv-eqb L d e E = linv-dep L d e (λ k. ((E k).1, rw (E k).0 refl, λ o w m. unfold fld in rw (E k).0 refl))
+
+pub noLam-app : (xs ys : List svm.Contract.Eff) → noLam (xs ++ ys) ≡ noLam xs ++ noLam ys
+unfolding noLam
+noLam-app [] ys = refl
+noLam-app (svm.Contract.wlam k v ∷ xs) ys = noLam-app xs ys
+noLam-app (svm.Contract.wfield w k o v ∷ xs) ys = ap (λ l. svm.Contract.wfield w k o v ∷ l) (noLam-app xs ys)
+noLam-app (svm.Contract.wzero k ∷ xs) ys = ap (λ l. svm.Contract.wzero k ∷ l) (noLam-app xs ys)
+
+-- every byte write of the block is to account index a or b (lamport writes anywhere)
+unfoldable mutual
+  pub onSL : svm.sBPF.Decl.S → ℕ → ℕ → Bool
+  onSL (svm.sBPF.Decl.when v p q) a b = onBL p a b && onBL q a b
+  onSL (svm.sBPF.Decl.prog (svm.sBPF.Prog.wlam i x)) a b = true
+  onSL st a b = onS st a b
+
+  pub onBL : svm.sBPF.Decl.B → ℕ → ℕ → Bool
+  onBL svm.sBPF.Decl.bnil a b = true
+  onBL (svm.sBPF.Decl.bcons st h) a b = onSL st a b && onBL h a b
+
+mutual
+  unfolding onSL onBL onS onB noLam svm.sBPF.Decl.effS svm.sBPF.Decl.effB svm.sBPF.Decl.elabS svm.sBPF.Decl.elab svm.sBPF.ProgSpec.exE svm.sBPF.ProgSpec.failOf svm.sBPF.ProgSpec.evL svm.Contract.foot svm.Contract.effKey svm.Account.mem
+  pub onSL-ok : (F : svm.sBPF.ProgSpecN.Fs) (e : svm.sBPF.Prog.Env) (st : svm.sBPF.Decl.S) (s : svm.sBPF.Prog.PS) (a b k : ℕ) → onSL st a b ≡ true
+    → eqb k (svm.Account.key e.ix a) ≡ false → eqb k (svm.Account.key e.ix b) ≡ false → svm.Account.mem k (svm.Contract.foot (noLam (svm.sBPF.Decl.effS F e st s))) ≡ false
+  onSL-ok F e (svm.sBPF.Decl.chk c x) s a b k h ka kb = refl
+  onSL-ok F e (svm.sBPF.Decl.def x v) s a b k h ka kb = refl
+  onSL-ok F e (svm.sBPF.Decl.get x f) s a b k h ka kb = refl
+  onSL-ok F e (svm.sBPF.Decl.mulDiv x y z d c) s a b k h ka kb = refl
+  onSL-ok F e (svm.sBPF.Decl.put f v) s a b k h ka kb = bc (eqb f.a a)
+    (λ q. rw ((eqb-eq-true_iff _ _).0 q, ka) refl) (λ q. let q2 : eqb f.a b ≡ true = grind_qf (q, h) in rw ((eqb-eq-true_iff _ _).0 q2, kb) refl)
+  onSL-ok F e (svm.sBPF.Decl.zero i n t) s a b k h ka kb = bc (eqb i a)
+    (λ q. rw ((eqb-eq-true_iff _ _).0 q, ka) refl) (λ q. let q2 : eqb i b ≡ true = grind_qf (q, h) in rw ((eqb-eq-true_iff _ _).0 q2, kb) refl)
+  onSL-ok F e (svm.sBPF.Decl.prog (svm.sBPF.Prog.wkey i o r)) s a b k h ka kb = bc (eqb i a)
+    (λ q. rw ((eqb-eq-true_iff _ _).0 q, ka) refl) (λ q. let q2 : eqb i b ≡ true = grind_qf (q, h) in rw ((eqb-eq-true_iff _ _).0 q2, kb) refl)
+  onSL-ok F e (svm.sBPF.Decl.prog (svm.sBPF.Prog.wlam i x)) s a b k h ka kb = refl
+  onSL-ok F e (svm.sBPF.Decl.prog p) s a b k h ka kb =
+    std.Path.subst (λ (l : List svm.Contract.Eff). svm.Account.mem k (svm.Contract.foot (noLam l)) ≡ false) (sym (svm.sBPF.ProgSpecN.exE-nil e p s h)) refl
+  onSL-ok F e (svm.sBPF.Decl.when v p q) s a b k h ka kb = bc (svm.sBPF.ProgSpecN.bval e s.0 s.1 v)
+    (λ t. rw t (onBL-ok (svm.sBPF.ProgSpecN.learnC (svm.sBPF.ProgSpecN.evN F e s.0 s.1 v).1 v) e p s a b k (svm.sBPF.Correct.and-l h) ka kb))
+    (λ t. rw t (onBL-ok (svm.sBPF.ProgSpecN.evN F e s.0 s.1 v).1 e q s a b k (svm.sBPF.Correct.and-r {a = onBL p a b} h) ka kb))
+
+  pub onBL-ok : (F : svm.sBPF.ProgSpecN.Fs) (e : svm.sBPF.Prog.Env) (h : svm.sBPF.Decl.B) (s : svm.sBPF.Prog.PS) (a b k : ℕ) → onBL h a b ≡ true
+    → eqb k (svm.Account.key e.ix a) ≡ false → eqb k (svm.Account.key e.ix b) ≡ false → svm.Account.mem k (svm.Contract.foot (noLam (svm.sBPF.Decl.effB F e h s))) ≡ false
+  onBL-ok F e svm.sBPF.Decl.bnil s a b k h ka kb = refl
+  onBL-ok F e (svm.sBPF.Decl.bcons st hh) s a b k h ka kb =
+    rw (noLam-app (svm.sBPF.Decl.effS F e st s) _, foot-app (noLam (svm.sBPF.Decl.effS F e st s)) _, svm.Trace.mem-app k _ _, onSL-ok F e st s a b k (svm.sBPF.Correct.and-l h) ka kb,
+        onBL-ok (svm.sBPF.Decl.semS F e st s).2 e hh (svm.sBPF.Decl.semS F e st s).1 a b k (svm.sBPF.Correct.and-r {a = onSL st a b} h) ka kb) refl
+
+-- (ii) kill, lamport writes allowed anywhere (close moves the receipt's lamports to its owner)
+pub linv-kill-declL : (L : LS) (N : ℕ) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) (ir : ℕ) → L.rLen < L.pLen
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.sBPF.Decl.Dist e N → onBL h1 ir ir ≡ true
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → length (db (svm.Account.key e.ix ir)).bytes ≡ L.rLen
+  → eqb (svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.rMo 4) L.rMag ≡ false
+  → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+linv-kill-declL L N e h1 h2 db ir rp w nc D on pa lr mk A =
+  let F0 = svm.sBPF.ProgSpecN.F0 in let s0 : svm.sBPF.Prog.PS = (db, λ j. 0) in
+  let es = svm.sBPF.Decl.effB F0 e h1 s0 in let es' = noLam es in let Kr = svm.Account.key e.ix ir in
+  let w1 : svm.sBPF.Decl.wB (λ j. true) h1 ≡ true = svm.sBPF.Correct.and-l (sym (svm.sBPF.Decl.wB-app (λ j. true) h1 h2) ∙ w) in
+  let post : (svm.sBPF.Decl.semB F0 e h1 s0).1.0 ≡ svm.Contract.apply es db = svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa in
+  let E = noLam-eqb es db in
+  let fr : (k : ℕ) → eqb k Kr ≡ false → svm.Contract.apply es' db k ≡ db k = λ k a. svm.Contract.apply-frame es' db k (onBL-ok F0 e h1 s0 ir ir k on a a) in
+  let mg : eqb (fld 4 (svm.Contract.apply es' db) Kr L.rMo) L.rMag ≡ false =
+    let fe : fld 4 (svm.Contract.apply es' db) Kr L.rMo ≡ fld 4 (svm.Contract.apply es db) Kr L.rMo = unfold fld in ap (λ bs. svm.Bytes.rd 4 bs L.rMo) (sym (E Kr).0) in
+    rw (fe ∙ sym (svm.sBPF.Decl.rdB-ok N F0 (λ j. true) e h1 s0 ir L.rMo 4 w1 (λ i il bi. omega) (svm.sBPF.ProgSpecN.holds0 e db) nc D pa ∙ ap (λ d. fld 4 d Kr L.rMo) post)) mk in
+  rw post (linv-eqb L _ _ E (linv-step L db (svm.Contract.apply es' db)
+    (pools-back L es' db Kr (λ k. false) rp (λ k a b. fr k a) lr (λ k b. absurd (let c : false ≡ true = b in cc)))
+    (ledger-kill L es' db Kr rp fr lr mg) A))

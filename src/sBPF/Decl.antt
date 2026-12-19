@@ -909,6 +909,7 @@ unfoldable mutual
   tS N (zero a n t) i o w = hitW N a 0 (8 * n) i o w
   tS N (when v p q) i o w = tB N p i o w || tB N q i o w
   tS N (prog (svm.sBPF.Prog.wkey a o' r)) i o w = hitW N a o' 32 i o w
+  tS N (prog (svm.sBPF.Prog.wlam a v)) i o w = false
   tS N (prog p) i o w = not (noWrite p)
   tS N st i o w = false
 
@@ -959,6 +960,7 @@ mutual
   missS-ok N F e (put f v) s i o w D h = rw (hit-miss e N f.a f.o f.w i o w (svm.sBPF.ProgSpec.evL e s.0 s.1 v).1 D h) refl
   missS-ok N F e (zero a n t) s i o w D h = rw (hit-miss e N a 0 (8 * n) i o w 0 D h) refl
   missS-ok N F e (prog (svm.sBPF.Prog.wkey a o' r)) s i o w D h = rw (hit-miss e N a o' 32 i o w (svm.sBPF.ProgSpec.kL e s.0 r).1 D h) refl
+  missS-ok N F e (prog (svm.sBPF.Prog.wlam a v)) s i o w D h = unfold svm.Contract.misses in refl
   missS-ok N F e (prog p) s i o w D h =
     std.Path.subst (λ (l : List svm.Contract.Eff). svm.Contract.missesAll l (svm.Account.key e.ix i) o w ≡ true)
       (sym (svm.sBPF.ProgSpecN.exE-nil e p s (sym (svm.sBPF.ProgSpecN.not-not (noWrite p)) ∙ ap not h))) refl
