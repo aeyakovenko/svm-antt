@@ -703,3 +703,87 @@ pub zwit-state : (e : Env) (db : Db) → ((semB svm.sBPF.ProgSpecN.F0 e zwit (db
   ≡ svm.Bytes.wr 4 (zpre 136 (db (svm.Account.key e.ix 1)).bytes) 0 7
 unfolding blk semB semS elabS elab svm.sBPF.ProgSpecN.SPECN cv svm.Account.put svm.Account.setData svm.Account.upd
 zwit-state e db = rw (svm.Account.eqb-refl (svm.Account.key e.ix 1)) refl
+
+-- ==== THE DECLARED EFFECTS: a CPI-free block's writes as an effect list (svm.Contract.Eff), read off the declaration
+-- puts / key writes / prog fragments as their extraction's effects (ProgSpec.exE), the zeroing as ONE effect (an 8n-byte
+-- write of 0 at offset 0), a fork as a conditional list (the rest read once)
+unfoldable mutual
+  pub effS : Fs → Env → S → PS → List svm.Contract.Eff
+  effS F e (mulDiv x a b d k) s = []
+  effS F e (zero i n t) s = svm.Contract.wfield (8 * n) (svm.Account.key e.ix i) 0 0 ∷ []
+  effS F e (when v p q) s = cond (bval e s.0 s.1 v) (effB (learnC (evN F e s.0 s.1 v).1 v) e p s) (effB (evN F e s.0 s.1 v).1 e q s)
+  effS F e st s = svm.sBPF.ProgSpec.exE e (elabS st) s
+
+  pub effB : Fs → Env → B → PS → List svm.Contract.Eff
+  effB F e bnil s = []
+  effB F e (bcons st h) s = effS F e st s ++ effB (semS F e st s).2 e h (semS F e st s).1
+
+-- a leaf: a passing CPI-free run's accounts are its extraction's effects applied
+pub leafE : (e : Env) (p : Prog) (s : PS) (X : Ln) → SpecN e p s X → svm.sBPF.ProgSpec.noCpi p ≡ true → allOk X.0 ≡ true
+  → X.1.0 ≡ svm.Contract.apply (svm.sBPF.ProgSpec.exE e p s) s.0
+leafE e p s X S nc pa =
+  let r = svm.sBPF.ProgSpecN.spec-run e p s X S.0 pa in
+  ap (λ (z : PS). z.0) (sym (svm.sBPF.ProgSpec.ex-ok e p s X.1 r).1) ∙ svm.sBPF.ProgSpec.db-ex e p s nc
+
+-- THE EFFECT THEOREM: once a CPI-free block's declared tests pass, its declared accounts are its declared effects applied
+mutual
+  unfolding effS effB semS semB elabS elab wS wB bS bB svm.sBPF.ProgSpec.noCpi
+  pub eS-ok : (F : Fs) (bn : ℕ → Bool) (e : Env) (st : S) (s : PS) → wS bn st ≡ true → BndL bn s.1 → Holds F e s.0
+    → svm.sBPF.ProgSpec.noCpi (elabS st) ≡ true → allOk (semS F e st s).0 ≡ true → (semS F e st s).1.0 ≡ svm.Contract.apply (effS F e st s) s.0
+  eS-ok F bn e (chk c k) s w BL h nc pa = leafE e (elabS (chk c k)) s (semS F e (chk c k) s) (dS-ok F bn e (chk c k) s w BL h).0 nc pa
+  eS-ok F bn e (def x v) s w BL h nc pa = leafE e (elabS (def x v)) s (semS F e (def x v) s) (dS-ok F bn e (def x v) s w BL h).0 nc pa
+  eS-ok F bn e (get x f) s w BL h nc pa = leafE e (elabS (get x f)) s (semS F e (get x f) s) (dS-ok F bn e (get x f) s w BL h).0 nc pa
+  eS-ok F bn e (put f v) s w BL h nc pa = leafE e (elabS (put f v)) s (semS F e (put f v) s) (dS-ok F bn e (put f v) s w BL h).0 nc pa
+  eS-ok F bn e (prog p) s w BL h nc pa = leafE e p s (semS F e (prog p) s) (dS-ok F bn e (prog p) s w BL h).0 nc pa
+  eS-ok F bn e (mulDiv x a b d k) s w BL h nc pa = unfold svm.Contract.apply in refl
+  eS-ok F bn e (zero i n t) s w BL h nc pa =
+    let n1 : 1 ≤ n = (leb-eq-true_iff 1 n).0 (svm.sBPF.Correct.and-l w) in
+    let nl : n < 4096 = (ltb-eq-true_iff n 4096).0 (svm.sBPF.Correct.and-r {a = leb 1 n} w) in
+    let r = svm.sBPF.ProgSpecN.spec-run e (elabS (zero i n t)) s (semS F e (zero i n t) s) (dS-ok F bn e (zero i n t) s w BL h).0.0 pa in
+    let K = svm.Account.key e.ix i in
+    let g = svm.sBPF.ProgSpec.gthen-ok ((ltb i (svm.Account.nAccs e.ix), svm.sBPF.Prog.E_KEYS) ∷ (svm.sBPF.Prog.canChange e s.0 i K, svm.sBPF.Prog.E_IMMUTABLE)
+        ∷ (leb (8 * n) (native.List.length (s.0 K).bytes), svm.sBPF.Prog.E_SMALL) ∷ [])
+      (ok (svm.Account.setData s.0 K (zpre (8 * n) (s.0 K).bytes), setL s.1 t n)) _ (sym (zero-run e i n t s n1 nl) ∙ r) in
+    let lb : leb (8 * n) (native.List.length (s.0 K).bytes) ≡ true = unfold allOk in grind_qf g.0 in
+    let lz : 8 * n ≤ native.List.length (s.0 K).bytes = (leb-eq-true_iff _ _).0 lb in
+    unfold svm.Contract.apply svm.Contract.apply1 svm.Account.put zpre in ap (svm.Account.setData s.0 (svm.Account.key e.ix i)) (sym (svm.Bytes.wr-zero-prefix (8 * n) _ lz))
+  eS-ok F bn e (when v p q) s w BL h nc pa =
+    let x = evN F e s.0 s.1 v in let bv = bval e s.0 s.1 v in
+    let wp : wB bn p ≡ true = svm.sBPF.Correct.and-l w in let wq : wB bn q ≡ true = svm.sBPF.Correct.and-r {a = wB bn p} w in
+    let cp : svm.sBPF.ProgSpec.noCpi (elab p) ≡ true = svm.sBPF.Correct.and-l nc in
+    let cq : svm.sBPF.ProgSpec.noCpi (elab q) ≡ true = svm.sBPF.Correct.and-r {a = svm.sBPF.ProgSpec.noCpi (elab p)} nc in
+    let X = semB (learnC x.1 v) e p s in let Y = semB x.1 e q s in
+    let hx : allOk x.0 ≡ true → Holds x.1 e s.0 = λ pa. svm.sBPF.ProgSpecN.eqt-ok F _ e s.0 _ _ (svm.sBPF.ProgSpecN.evN-eqt F e s.0 s.1 v) h pa in
+    let px = svm.sBPF.ProgSpecN.allOk-l x.0 _ pa in let pr : allOk (cond bv X.0 Y.0) ≡ true = svm.sBPF.ProgSpecN.allOk-r x.0 _ pa in
+    svm.sBPF.StepB.bcase bv
+      (λ t. let hl = svm.sBPF.ProgSpecN.learn-ok _ e s.0 s.1 v (hx px) t in let pX : allOk X.0 ≡ true = rw t at pr in
+        let IH = eB-ok (learnC x.1 v) bn e p s wp BL hl cp pX in
+        rw t (svm.sBPF.StepB.bcase (noWrite (elab p) && noWrite (elab q))
+          (λ u. let ex = svm.sBPF.ProgSpecN.spec-run e (elab p) s X (dB-ok (learnC x.1 v) bn e p s wp BL hl).0.0 pX in
+            rw u (sym (svm.sBPF.ProgSpecN.nw-db e (elab p) s X.1 (svm.sBPF.Correct.and-l u) ex) ∙ IH))
+          (λ u. rw u IH)))
+      (λ t. let hq = hx px in let pY : allOk Y.0 ≡ true = rw t at pr in
+        let IH = eB-ok x.1 bn e q s wq BL hq cq pY in
+        rw t (svm.sBPF.StepB.bcase (noWrite (elab p) && noWrite (elab q))
+          (λ u. let ex = svm.sBPF.ProgSpecN.spec-run e (elab q) s Y (dB-ok x.1 bn e q s wq BL hq).0.0 pY in
+            rw u (sym (svm.sBPF.ProgSpecN.nw-db e (elab q) s Y.1 (svm.sBPF.CorrectS.and-r2 u) ex) ∙ IH))
+          (λ u. rw u IH)))
+
+  pub eB-ok : (F : Fs) (bn : ℕ → Bool) (e : Env) (h : B) (s : PS) → wB bn h ≡ true → BndL bn s.1 → Holds F e s.0
+    → svm.sBPF.ProgSpec.noCpi (elab h) ≡ true → allOk (semB F e h s).0 ≡ true → (semB F e h s).1.0 ≡ svm.Contract.apply (effB F e h s) s.0
+  eB-ok F bn e bnil s w BL hh nc pa = unfold svm.Contract.apply in refl
+  eB-ok F bn e (bcons st h) s w BL hh nc pa =
+    let X = semS F e st s in let IS = dS-ok F bn e st s (svm.sBPF.Correct.and-l w) BL hh in
+    let wh : wB (bS bn st) h ≡ true = svm.sBPF.Correct.and-r {a = wS bn st} w in
+    let pl = svm.sBPF.ProgSpecN.allOk-l X.0 _ pa in
+    eB-ok X.2 (bS bn st) e h X.1 wh (IS.1 pl) (IS.0.1 pl) (svm.sBPF.Correct.and-r {a = svm.sBPF.ProgSpec.noCpi (elabS st)} nc) (svm.sBPF.ProgSpecN.allOk-r X.0 _ pa)
+      ∙ ap (svm.Contract.apply (effB X.2 e h X.1)) (eS-ok F bn e st s (svm.sBPF.Correct.and-l w) BL hh (svm.sBPF.Correct.and-l nc) pl)
+      ∙ sym (svm.sBPF.ProgSpec.apply-app (effS F e st s) (effB X.2 e h X.1) s.0)
+
+-- from no facts and zero locals: the first part of a handler (CPI-free) leaves exactly its declared effects applied
+pub semB-eff : (e : Env) (h1 h2 : B) (db : Db) → wB (λ j. true) (bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (elab h1) ≡ true
+  → allOk (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → (semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0 ≡ svm.Contract.apply (effB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)) db
+semB-eff e h1 h2 db w nc pa =
+  eB-ok svm.sBPF.ProgSpecN.F0 (λ j. true) e h1 (db, λ j. 0) (svm.sBPF.Correct.and-l (sym (wB-app (λ j. true) h1 h2) ∙ w)) (λ i il bi. omega)
+    (svm.sBPF.ProgSpecN.holds0 e db) nc pa
