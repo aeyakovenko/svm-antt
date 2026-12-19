@@ -638,3 +638,70 @@ take-data ix db i f w h d hf =
   let b = (db (key ix i)).bytes in
   ap (take w) (sym (native.List.drop-drop f (dataAddr ix db i) (image ix db)) ∙ ap (drop f) q.1 ∙ drop-append_of_le f b q.0 (omega hf))
   ∙ native.List.take-append_of_le w (drop f b) q.0 (rw (native.List.length-drop f b) (omega hf))
+
+-- ==== THE TWO-DB INPUT, its laws: the slots of `imageL ix lay db` sit where `lay`'s do, and inside
+-- a slot the header and the data are db's (an account within its realloc room)
+abbrev pub FitL : Db → Db → Type 0
+FitL lay db = (k : ℕ) → length (db k).bytes ≤ length (lay k).bytes + maxPermittedDataIncrease
+
+pub length-slotAtL : (ix : Ix) (lay db : Db) (j : ℕ) → FitL lay db → length (slotAtL ix lay db j) ≡ length (slotAt ix lay j)
+unfolding slotAtL slotAt fullSlotL fullSlot slotTailL slotTail
+length-slotAtL ix lay db j f = go (isDup ix j)
+  where
+    go : (t : Bool) → length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlotL (isSigner ix j) (isWritable ix j) (key ix j) (db (key ix j)) (length (lay (key ix j)).bytes)))
+      ≡ length (cond t (le 8 (firstIdx (key ix j) ix.accs)) (fullSlot (isSigner ix j) (isWritable ix j) (key ix j) (lay (key ix j))))
+    go true = refl
+    go false =
+      let k = key ix j in let f1 = f k in
+      rw (length-append (slotHdr (isSigner ix j) (isWritable ix j) k (db k)) _, length-append (slotHdr (isSigner ix j) (isWritable ix j) k (lay k)) _,
+          length-slotHdr (isSigner ix j) (isWritable ix j) k (db k), length-slotHdr (isSigner ix j) (isWritable ix j) k (lay k),
+          length-append (db k).bytes _, length-append (lay k).bytes _, length-append (replicate _ 0) (le 8 18446744073709551615),
+          length-append (replicate _ 0) (le 8 18446744073709551615), length-replicate {A = ℕ} _ 0, length-replicate {A = ℕ} _ 0) (omega f1)
+
+pub length-slotsL : (ix : Ix) (lay db : Db) (j n : ℕ) → FitL lay db → length (slotsL ix lay db j n) ≡ length (slots ix lay j n)
+unfolding slotsL slots
+length-slotsL ix lay db j zero f = refl
+length-slotsL ix lay db j (suc n) f =
+  rw (length-append (slotAtL ix lay db j) _, length-append (slotAt ix lay j) _, length-slotAtL ix lay db j f, length-slotsL ix lay db (suc j) n f) refl
+
+pub slotsL-split : (ix : Ix) (lay db : Db) (j a b : ℕ) → slotsL ix lay db j (a + b) ≡ slotsL ix lay db j a ++ slotsL ix lay db (j + a) b
+unfolding slotsL
+slotsL-split ix lay db j zero b = rw (zero-add b, add-zero j) refl
+slotsL-split ix lay db j (suc a) b =
+  rw (suc-add a b, slotsL-split ix lay db (suc j) a b, let e : j + suc a ≡ suc j + a = omega in e)
+    (sym (append_assoc (slotAtL ix lay db j) (slotsL ix lay db (suc j) a) (slotsL ix lay db (suc j + a) b)))
+
+pub slotsL-at : (ix : Ix) (lay db : Db) (i n : ℕ) → i < n → slotsL ix lay db 0 n ≡ slotsL ix lay db 0 i ++ (slotAtL ix lay db i ++ slotsL ix lay db (suc i) (n - suc i))
+slotsL-at ix lay db i n h = ap (slotsL ix lay db 0) (let e : n ≡ i + suc (n - suc i) = omega in e) ∙ slotsL-split ix lay db 0 i (suc (n - suc i))
+  ∙ rw (zero-add i) (unfold slotsL in refl)
+
+-- any read inside account i's slot, at lay's address
+pub rd-slotL : (ix : Ix) (lay db : Db) (i w p : ℕ) → FitL lay db → i < nAccs ix → p + w ≤ length (slotAtL ix lay db i)
+  → rd w (imageL ix lay db) (slotAddr ix lay i + p) ≡ rd w (slotAtL ix lay db i) p
+unfolding imageL slotAddr
+rd-slotL ix lay db i w p f h b =
+  let S0 = slotsL ix lay db 0 i in let sl = slotAtL ix lay db i in let R = slotsL ix lay db (suc i) (nAccs ix - suc i) in
+  let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in
+  let e : 8 + length (slots ix lay 0 i) + p ≡ length (le 8 (nAccs ix)) + (length S0 + p) = rw (length-le 8 (nAccs ix), length-slotsL ix lay db 0 i f) omega in
+  rw (slotsL-at ix lay db i (nAccs ix) h, e, rd-app-r w (le 8 (nAccs ix)) ((S0 ++ (sl ++ R)) ++ T) (length S0 + p),
+      rd-app-l w (S0 ++ (sl ++ R)) T (length S0 + p) (rw (length-append S0 (sl ++ R), length-append sl R) omega),
+      rd-app-r w S0 (sl ++ R) p, rd-app-l w sl R p b) refl
+
+pub slotAtL-full : (ix : Ix) (lay db : Db) (i : ℕ) → isDup ix i ≡ false
+  → slotAtL ix lay db i ≡ fullSlotL (isSigner ix i) (isWritable ix i) (key ix i) (db (key ix i)) (length (lay (key ix i)).bytes)
+unfolding slotAtL
+slotAtL-full ix lay db i d = rw d refl
+
+-- THE TRANSPORT: inside the header and data of a slot, the two-db input reads as db's image
+pub rd-imageL : (ix : Ix) (lay db : Db) (i w p : ℕ) → FitL lay db → i < nAccs ix → isDup ix i ≡ false → p + w ≤ 88 + length (db (key ix i)).bytes
+  → rd w (imageL ix lay db) (slotAddr ix lay i + p) ≡ rd w (image ix db) (slotAddr ix db i + p)
+rd-imageL ix lay db i w p f h d b =
+  let k = key ix i in let a = db k in let hd = slotHdr (isSigner ix i) (isWritable ix i) k a in
+  let lh = length-slotHdr (isSigner ix i) (isWritable ix i) k a in
+  let tL = slotTailL (length (lay k).bytes) (length a.bytes) in let tI = slotTail (length a.bytes) in
+  let eL : slotAtL ix lay db i ≡ (hd ++ a.bytes) ++ tL = slotAtL-full ix lay db i d ∙ unfold fullSlotL in sym (append_assoc hd a.bytes tL) in
+  let eI : slotAt ix db i ≡ (hd ++ a.bytes) ++ tI = slotAt-full ix db i d ∙ unfold fullSlot in sym (append_assoc hd a.bytes tI) in
+  let lp : p + w ≤ length (hd ++ a.bytes) = rw (length-append hd a.bytes, lh) b in
+  rd-slotL ix lay db i w p f h (rw (eL, length-append (hd ++ a.bytes) tL) (omega lp))
+    ∙ ap (λ z. rd w z p) eL ∙ rd-app-l w (hd ++ a.bytes) tL p lp
+    ∙ sym (rd-slot ix db i w p h (rw (eI, length-append (hd ++ a.bytes) tI) (omega lp)) ∙ ap (λ z. rd w z p) eI ∙ rd-app-l w (hd ++ a.bytes) tI p lp)
