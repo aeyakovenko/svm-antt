@@ -226,3 +226,112 @@ decode-inv X db L m ro inOk pid ms ds a4 a5 q wx sm ls im hm hd hf mf nf dt e =
   let eq0 : Q0 ≡ q = ok-inj Q0 q r7.2 in
   (sym (ap (λ z. z.prog) eq0) ∙ rw eP (rd-td 32 32 (x + 8) 0 m.input omega ∙ ap (λ z. rd 32 m.input z) (let w : x + 8 + 0 ≡ x + 8 = omega in w) ∙ rw im (key-at X db pid wx sm hf.5)),
    sym (ap (λ z. z.metas) eq0) ∙ eM, sym (ap (λ z. z.dat) eq0) ∙ eD ∙ dt, sym (ap (λ z. z.infos) eq0) ∙ eI)
+
+-- ---- READ-BACK: the frame cpPre leaves gives decode-inv's facts
+-- ---- READ-BACK of meta j / info j through the frame writes
+abbrev pub MWF : svm.sBPF.Sim.Ctx → Db → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+MWF X db j i w g sk = (rd 8 sk (svm.sBPF.Compile.MTB + 16 * j) ≡ svm.sBPF.Sim.tblv X i + 8) × (rd 1 sk ((svm.sBPF.Compile.MTB + 16 * j) + 8) ≡ w) × (rd 1 sk ((svm.sBPF.Compile.MTB + 16 * j) + 9) ≡ g)
+  × (rd 8 sk (svm.sBPF.Compile.INB + 56 * j) ≡ svm.sBPF.Sim.tblv X i + 8) × (rd 8 sk ((svm.sBPF.Compile.INB + 56 * j) + 8) ≡ svm.sBPF.Sim.tblv X i + 72) × (rd 8 sk ((svm.sBPF.Compile.INB + 56 * j) + 16) ≡ svm.sBPF.CpiEnc.hv X db i 8 80)
+  × (rd 8 sk ((svm.sBPF.Compile.INB + 56 * j) + 24) ≡ svm.sBPF.Sim.tblv X i + 88) × (rd 8 sk ((svm.sBPF.Compile.INB + 56 * j) + 32) ≡ svm.sBPF.Sim.tblv X i + 40)
+
+pub mw-fields : (X : svm.sBPF.Sim.Ctx) (db : Db) (j i w g : ℕ) (st : List ℕ) → svm.sBPF.Correct.WfX X → i < nAccs X.ix → j < 8 → w < 2 → g < 2
+  → svm.sBPF.Compile.INB + 56 * j + 56 ≤ length st → MWF X db j i w g (svm.sBPF.CpiEnc.metaW X db j i w g st)
+mw-fields X db j i w g st wx hi hj hw hg hl =
+  let bt = svm.sBPF.CpiEnc.tbl-lt X i wx hi in
+  let L0 : List ℕ = st in
+  let n0 : length L0 ≡ length st = refl in
+  let L1 : List ℕ = wr 8 L0 (svm.sBPF.Compile.MTB + 16 * j) (svm.sBPF.Sim.tblv X i + 8) in
+  let n1 : length L1 ≡ length st = svm.Bytes.length-wr 8 L0 (svm.sBPF.Compile.MTB + 16 * j) (svm.sBPF.Sim.tblv X i + 8) ∙ n0 in
+  let L2 : List ℕ = wr 1 L1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) w in
+  let n2 : length L2 ≡ length st = svm.Bytes.length-wr 1 L1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) w ∙ n1 in
+  let L3 : List ℕ = wr 1 L2 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g in
+  let n3 : length L3 ≡ length st = svm.Bytes.length-wr 1 L2 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g ∙ n2 in
+  let L4 : List ℕ = wr 8 L3 (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) in
+  let n4 : length L4 ≡ length st = svm.Bytes.length-wr 8 L3 (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) ∙ n3 in
+  let L5 : List ℕ = wr 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) in
+  let n5 : length L5 ≡ length st = svm.Bytes.length-wr 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) ∙ n4 in
+  let L6 : List ℕ = wr 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) in
+  let n6 : length L6 ≡ length st = svm.Bytes.length-wr 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) ∙ n5 in
+  let L7 : List ℕ = wr 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) in
+  let n7 : length L7 ≡ length st = svm.Bytes.length-wr 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) ∙ n6 in
+  let L8 : List ℕ = wr 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) in
+  let n8 : length L8 ≡ length st = svm.Bytes.length-wr 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) ∙ n7 in
+  let L9 : List ℕ = wr 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 in
+  let n9 : length L9 ≡ length st = svm.Bytes.length-wr 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ∙ n8 in
+  let L10 : List ℕ = wr 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) in
+  let n10 : length L10 ≡ length st = svm.Bytes.length-wr 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ∙ n9 in
+  let L11 : List ℕ = wr 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) in
+  let n11 : length L11 ≡ length st = svm.Bytes.length-wr 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ∙ n10 in
+  let L12 : List ℕ = wr 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) in
+  let n12 : length L12 ≡ length st = svm.Bytes.length-wr 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ∙ n11 in
+  (rw (svm.Bytes.rd-wr_other 8 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L3 (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 1 L2 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_other 8 1 L1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) w (svm.sBPF.Compile.MTB + 16 * j) (inl omega), svm.Bytes.rd-wr_same 8 L0 (svm.sBPF.Compile.MTB + 16 * j) (svm.sBPF.Sim.tblv X i + 8) (rw n0 (omega hl)) (omega bt)) refl,
+   rw (svm.Bytes.rd-wr_other 1 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 8 L3 (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 1 1 L2 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g ((svm.sBPF.Compile.MTB + 16 * j) + 8) (inl omega), svm.Bytes.rd-wr_same 1 L1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) w (rw n1 (omega hl)) (omega hw)) refl,
+   rw (svm.Bytes.rd-wr_other 1 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_other 1 8 L3 (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) ((svm.sBPF.Compile.MTB + 16 * j) + 9) (inl omega), svm.Bytes.rd-wr_same 1 L2 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g (rw n2 (omega hl)) (omega hg)) refl,
+   rw (svm.Bytes.rd-wr_other 8 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_other 8 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) (svm.sBPF.Compile.INB + 56 * j) (inl omega), svm.Bytes.rd-wr_same 8 L3 (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) (rw n3 (omega hl)) (omega bt)) refl,
+   rw (svm.Bytes.rd-wr_other 8 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 8 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 8 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 8 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 8 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 8 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_other 8 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) ((svm.sBPF.Compile.INB + 56 * j) + 8) (inl omega), svm.Bytes.rd-wr_same 8 L4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) (rw n4 (omega hl)) (omega bt)) refl,
+   rw (svm.Bytes.rd-wr_other 8 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ((svm.sBPF.Compile.INB + 56 * j) + 16) (inl omega), svm.Bytes.rd-wr_other 8 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ((svm.sBPF.Compile.INB + 56 * j) + 16) (inl omega), svm.Bytes.rd-wr_other 8 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ((svm.sBPF.Compile.INB + 56 * j) + 16) (inl omega), svm.Bytes.rd-wr_other 8 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ((svm.sBPF.Compile.INB + 56 * j) + 16) (inl omega), svm.Bytes.rd-wr_other 8 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) ((svm.sBPF.Compile.INB + 56 * j) + 16) (inl omega), svm.Bytes.rd-wr_other 8 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) ((svm.sBPF.Compile.INB + 56 * j) + 16) (inl omega), svm.Bytes.rd-wr_same 8 L5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) (rw n5 (omega hl)) (svm.Bytes.rd-lt 8 (image X.ix db) (svm.Serial.slotAddr X.ix db (svm.sBPF.Correct.fi X i) + 80))) refl,
+   rw (svm.Bytes.rd-wr_other 8 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ((svm.sBPF.Compile.INB + 56 * j) + 24) (inl omega), svm.Bytes.rd-wr_other 8 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ((svm.sBPF.Compile.INB + 56 * j) + 24) (inl omega), svm.Bytes.rd-wr_other 8 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ((svm.sBPF.Compile.INB + 56 * j) + 24) (inl omega), svm.Bytes.rd-wr_other 8 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ((svm.sBPF.Compile.INB + 56 * j) + 24) (inl omega), svm.Bytes.rd-wr_other 8 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) ((svm.sBPF.Compile.INB + 56 * j) + 24) (inl omega), svm.Bytes.rd-wr_same 8 L6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) (rw n6 (omega hl)) (omega bt)) refl,
+   rw (svm.Bytes.rd-wr_other 8 1 L11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) ((svm.sBPF.Compile.INB + 56 * j) + 32) (inl omega), svm.Bytes.rd-wr_other 8 1 L10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) ((svm.sBPF.Compile.INB + 56 * j) + 32) (inl omega), svm.Bytes.rd-wr_other 8 1 L9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) ((svm.sBPF.Compile.INB + 56 * j) + 32) (inl omega), svm.Bytes.rd-wr_other 8 8 L8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 ((svm.sBPF.Compile.INB + 56 * j) + 32) (inl omega), svm.Bytes.rd-wr_same 8 L7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) (rw n7 (omega hl)) (omega bt)) refl)
+
+-- a read below meta j's slot, between its slot and info j, or past info j: unchanged
+pub mw-out : (X : svm.sBPF.Sim.Ctx) (db : Db) (j i w g : ℕ) (st : List ℕ) (n p : ℕ) → j < 8
+  → (p + n ≤ (svm.sBPF.Compile.MTB + 16 * j)) ⊎ (((svm.sBPF.Compile.MTB + 16 * j) + 16 ≤ p) × (p + n ≤ (svm.sBPF.Compile.INB + 56 * j))) ⊎ ((svm.sBPF.Compile.INB + 56 * j) + 56 ≤ p)
+  → rd n (svm.sBPF.CpiEnc.metaW X db j i w g st) p ≡ rd n st p
+mw-out X db j i w g st n p hj (inl h) = rw (svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) p (inl omega), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.MTB + 16 * j) + 9) g p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.MTB + 16 * j) + 8) w p (inl omega), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.MTB + 16 * j) (svm.sBPF.Sim.tblv X i + 8) p (inl omega)) refl
+mw-out X db j i w g st n p hj (inr (inl h)) = rw (svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) p (inl omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) p (inl omega), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) p (inl omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.MTB + 16 * j) + 9) g p (inr omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.MTB + 16 * j) + 8) w p (inr omega), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.MTB + 16 * j) (svm.sBPF.Sim.tblv X i + 8) p (inr omega)) refl
+mw-out X db j i w g st n p hj (inr (inr h)) = rw (svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 50) (svm.sBPF.CpiEnc.hv X db i 1 3) p (inr omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 49) (svm.sBPF.CpiEnc.hv X db i 1 2) p (inr omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.INB + 56 * j) + 48) (svm.sBPF.CpiEnc.hv X db i 1 1) p (inr omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 p (inr omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 32) (svm.sBPF.Sim.tblv X i + 40) p (inr omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 24) (svm.sBPF.Sim.tblv X i + 88) p (inr omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 16) (svm.sBPF.CpiEnc.hv X db i 8 80) p (inr omega), svm.Bytes.rd-wr_other n 8 _ ((svm.sBPF.Compile.INB + 56 * j) + 8) (svm.sBPF.Sim.tblv X i + 72) p (inr omega), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.INB + 56 * j) (svm.sBPF.Sim.tblv X i + 8) p (inr omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.MTB + 16 * j) + 9) g p (inr omega), svm.Bytes.rd-wr_other n 1 _ ((svm.sBPF.Compile.MTB + 16 * j) + 8) w p (inr omega), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.MTB + 16 * j) (svm.sBPF.Sim.tblv X i + 8) p (inr omega)) refl
+
+-- metas from j on leave reads below meta j's slot, between the metas and info j, and past the infos
+abbrev pub OutM : ℕ → ℕ → ℕ → Type 0
+OutM j n p = (p + n ≤ svm.sBPF.Compile.MTB + 16 * j) ⊎ ((svm.sBPF.Compile.MTB + 128 ≤ p) × (p + n ≤ svm.sBPF.Compile.INB + 56 * j)) ⊎ (svm.sBPF.Compile.INB + 448 ≤ p)
+
+pub outM-mw : (j j' n p : ℕ) → j ≤ j' → j' < 8 → OutM j n p
+  → (p + n ≤ svm.sBPF.Compile.MTB + 16 * j') ⊎ ((svm.sBPF.Compile.MTB + 16 * j' + 16 ≤ p) × (p + n ≤ svm.sBPF.Compile.INB + 56 * j')) ⊎ (svm.sBPF.Compile.INB + 56 * j' + 56 ≤ p)
+outM-mw j j' n p a b (inl h) = inl (omega (a, h))
+outM-mw j j' n p a b (inr (inl h)) = inr (inl (omega (b, h.0), omega (a, h.1)))
+outM-mw j j' n p a b (inr (inr h)) = inr (inr (omega (b, h)))
+
+pub outM-suc : (j n p : ℕ) → OutM j n p → OutM (suc j) n p
+outM-suc j n p (inl h) = inl (omega h)
+outM-suc j n p (inr (inl h)) = inr (inl (h.0, omega h.1))
+outM-suc j n p (inr (inr h)) = inr (inr h)
+
+pub metasW-out : (X : svm.sBPF.Sim.Ctx) (db : Db) (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) (st : List ℕ) (n p : ℕ) → j + length ms ≤ 8 → OutM j n p
+  → rd n (svm.sBPF.CpiEnc.metasW X db j ms st) p ≡ rd n st p
+unfolding svm.sBPF.CpiEnc.metasW
+metasW-out X db j [] st n p hl h = refl
+metasW-out X db j ((i, w, g) ∷ ms) st n p hl h =
+  metasW-out X db (suc j) ms (svm.sBPF.CpiEnc.metaW X db j i w g st) n p (omega hl) (outM-suc j n p h)
+    ∙ mw-out X db j i w g st n p (omega hl) (outM-mw j j n p (omega) (omega hl) h)
+
+pub length-metaW : (X : svm.sBPF.Sim.Ctx) (db : Db) (j i w g : ℕ) (st : List ℕ) → length (svm.sBPF.CpiEnc.metaW X db j i w g st) ≡ length st
+length-metaW X db j i w g st = simp (svm.Bytes.length-wr) refl
+
+pub length-metasW : (X : svm.sBPF.Sim.Ctx) (db : Db) (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) (st : List ℕ) → length (svm.sBPF.CpiEnc.metasW X db j ms st) ≡ length st
+unfolding svm.sBPF.CpiEnc.metasW
+length-metasW X db j [] st = refl
+length-metasW X db j ((i, w, g) ∷ ms) st = length-metasW X db (suc j) ms (svm.sBPF.CpiEnc.metaW X db j i w g st) ∙ length-metaW X db j i w g st
+
+pub length-datW : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (off : ℕ) (ds : List svm.sBPF.Prog.DField) (st : List ℕ) → length (svm.sBPF.CpiEnc.datW X db L off ds st) ≡ length st
+unfolding svm.sBPF.CpiEnc.datW
+length-datW X db L off [] st = refl
+length-datW X db L off (svm.sBPF.Prog.dv w v ∷ ds) st = length-datW X db L (off + w) ds _ ∙ svm.Bytes.length-wr w st _ _
+length-datW X db L off (svm.sBPF.Prog.dk r ∷ ds) st = length-datW X db L (off + 32) ds _ ∙ simp (svm.Bytes.length-wr) refl
+
+pub datW-out : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (off : ℕ) (ds : List svm.sBPF.Prog.DField) (st : List ℕ) (n p : ℕ)
+  → p + n ≤ svm.sBPF.Compile.DTB + off → rd n (svm.sBPF.CpiEnc.datW X db L off ds st) p ≡ rd n st p
+unfolding svm.sBPF.CpiEnc.datW
+datW-out X db L off [] st n p h = refl
+datW-out X db L off (svm.sBPF.Prog.dv w v ∷ ds) st n p h =
+  datW-out X db L (off + w) ds _ n p (omega h) ∙ svm.Bytes.rd-wr_other n w st (svm.sBPF.Compile.DTB + off) _ p (inl h)
+datW-out X db L off (svm.sBPF.Prog.dk r ∷ ds) st n p h =
+  datW-out X db L (off + 32) ds _ n p (omega h)
+    ∙ rw (svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.DTB + off + 24) _ p (inl (omega h)), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.DTB + off + 16) _ p (inl (omega h)),
+          svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.DTB + off + 8) _ p (inl (omega h)), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.DTB + off) _ p (inl h)) refl
+
+pub hdrW-out : (X : svm.sBPF.Sim.Ctx) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (st : List ℕ) (n p : ℕ)
+  → svm.sBPF.Compile.CPIB + 40 ≤ p → rd n (svm.sBPF.CpiEnc.hdrW X pid ms ds st) p ≡ rd n st p
+hdrW-out X pid ms ds st n p h =
+  rw (svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 32) _ p (inr (omega h)), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 24) _ p (inr (omega h)),
+      svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 16) _ p (inr (omega h)), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 8) _ p (inr (omega h)),
+      svm.Bytes.rd-wr_other n 8 _ svm.sBPF.Compile.CPIB _ p (inr (omega h))) refl
