@@ -633,6 +633,73 @@ setcc-ok X C db L T d o k src b R o3 h =
        (in-r C (o + 1) sk c3 (in-r C o c0 (sk ++ c3) h))
        (λ s p g. (s.regs 3, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in ap some (rw g (native.Nat.mod-eq_of_lt (b2n-lt b))), g))))
 
+abbrev pub XY : ℕ → ℕ → St → Type 0
+XY x y s = (s.regs 1 ≡ x) × (s.regs 2 ≡ y)
+
+pub op3 : (v : ℕ) (rs : ℕ → ℕ) → svm.Sbf.Isa.operand (setR rs 3 v) (reg 2) ≡ svm.Sbf.Isa.operand rs (reg 2)
+unfolding svm.Sbf.Isa.operand setR
+op3 v rs = refl
+
+-- a straight ALU op r1 := f r1 r2
+pub opc-alu : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o : ℕ) (a : svm.Sbf.Isa.Alu) (x y z : ℕ) (R : St → Type 0)
+  → svm.Sbf.Isa.alu a x y ≡ some z → In C o [ alu64 a 1 (reg 2) ]
+  → Spec C o [ alu64 a 1 (reg 2) ] (λ s. RS X db L T d s × XY x y s) (λ t. RS X db L T d t × (t.regs 1 ≡ z)) R
+opc-alu X C db L T d o a x y z R e h =
+  spec-alu-rs X C db L T d o a 1 (reg 2) (XY x y) (λ t. t.regs 1 ≡ z) R (λ q. absurd omega) h (λ s p g.
+    (z, unfold svm.Sbf.Isa.operand in rw (g.0, g.1) e, unfold setR in refl))
+
+pub opc-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o : ℕ) (op : svm.Sbf.Prog.Op) (x y : ℕ) (R : St → Type 0)
+  → x < U64 → y < U64 → In C o (svm.Sbf.Compile.opc op)
+  → Spec C o (svm.Sbf.Compile.opc op) (λ s. RS X db L T d s × XY x y s) (λ t. RS X db L T d t × (t.regs 1 ≡ svm.Sbf.Prog.binop op x y)) R
+unfolding svm.Sbf.Compile.opc svm.Sbf.Prog.binop svm.Sbf.Isa.cnd svm.Sbf.Isa.operand
+opc-ok X C db L T d o svm.Sbf.Prog.oadd x y R a b h = opc-alu X C db L T d o aadd x y _ R (unfold svm.Sbf.Isa.alu in refl) h
+opc-ok X C db L T d o svm.Sbf.Prog.osub x y R a b h = opc-alu X C db L T d o asub x y _ R (unfold svm.Sbf.Isa.alu in refl) h
+opc-ok X C db L T d o svm.Sbf.Prog.omul x y R a b h = opc-alu X C db L T d o svm.Sbf.Isa.amul x y _ R (unfold svm.Sbf.Isa.alu in refl) h
+opc-ok X C db L T d o svm.Sbf.Prog.oand x y R a b h = opc-alu X C db L T d o svm.Sbf.Isa.aand x y _ R
+  (unfold svm.Sbf.Isa.alu in ap some (native.Nat.mod-eq_of_lt (omega (native.Bits.bit_and-le_left x y)))) h
+opc-ok X C db L T d o svm.Sbf.Prog.oor x y R a b h = opc-alu X C db L T d o svm.Sbf.Isa.aor x y _ R
+  (unfold svm.Sbf.Isa.alu in ap some (native.Nat.mod-eq_of_lt (native.Bits.bit_or-lt-two-pow 64 x y a b))) h
+opc-ok X C db L T d o svm.Sbf.Prog.oxor x y R a b h = opc-alu X C db L T d o svm.Sbf.Isa.axor x y _ R
+  (unfold svm.Sbf.Isa.alu in ap some (native.Nat.mod-eq_of_lt (native.Bits.bit_xor-lt-two-pow 64 x y a b))) h
+opc-ok X C db L T d o svm.Sbf.Prog.oshl x y R a b h = opc-alu X C db L T d o svm.Sbf.Isa.alsh x y _ R (unfold svm.Sbf.Isa.alu in refl) h
+opc-ok X C db L T d o svm.Sbf.Prog.oshr x y R a b h = opc-alu X C db L T d o svm.Sbf.Isa.ashr x y _ R
+  (unfold svm.Sbf.Isa.alu in ap some (ap (λ z. z / 2 ^ (y % 64)) (native.Nat.mod-eq_of_lt a))) h
+opc-ok X C db L T d o svm.Sbf.Prog.ceq x y R a b h =
+  spec-mono C o (svm.Sbf.Compile.setcc svm.Sbf.Isa.jeq (reg 2)) _ _ _ _ _ _ (λ s p. (p.0, rw (p.1.0, p.1.1) refl)) (λ t p. p) (λ t p. p)
+    (setcc-ok X C db L T d o svm.Sbf.Isa.jeq (reg 2) (eqb x y) R op3 h)
+opc-ok X C db L T d o svm.Sbf.Prog.cne x y R a b h =
+  spec-mono C o (svm.Sbf.Compile.setcc svm.Sbf.Isa.jne (reg 2)) _ _ _ _ _ _ (λ s p. (p.0, rw (p.1.0, p.1.1) refl)) (λ t p. p) (λ t p. p)
+    (setcc-ok X C db L T d o svm.Sbf.Isa.jne (reg 2) (not (eqb x y)) R op3 h)
+opc-ok X C db L T d o svm.Sbf.Prog.clt x y R a b h =
+  spec-mono C o (svm.Sbf.Compile.setcc svm.Sbf.Isa.jlt (reg 2)) _ _ _ _ _ _ (λ s p. (p.0, rw (p.1.0, p.1.1) refl)) (λ t p. p) (λ t p. p)
+    (setcc-ok X C db L T d o svm.Sbf.Isa.jlt (reg 2) (ltb x y) R op3 h)
+opc-ok X C db L T d o svm.Sbf.Prog.cle x y R a b h =
+  spec-mono C o (svm.Sbf.Compile.setcc svm.Sbf.Isa.jle (reg 2)) _ _ _ _ _ _ (λ s p. (p.0, rw (p.1.0, p.1.1) refl)) (λ t p. p) (λ t p. p)
+    (setcc-ok X C db L T d o svm.Sbf.Isa.jle (reg 2) (leb x y) R op3 h)
+opc-ok X C db L T d o svm.Sbf.Prog.odiv x y R a b h =
+  let Pc : List Insn = [ alu64 svm.Sbf.Isa.adiv 1 (reg 2) ] in
+  let Qc : List Insn = [ alu64 amov 1 (imm 0) ] in
+  let Q : St → Type 0 = λ t. RS X db L T d t × (t.regs 1 ≡ cond (eqb y 0) 0 (x / y)) in
+  spec-ite C o svm.Sbf.Isa.jeq 2 (imm 0) Pc Qc _ (λ s. RS X db L T d s × (XY x y s × (eqb y 0 ≡ false))) (λ s. RS X db L T d s × (eqb y 0 ≡ true)) Q R
+    omega omega h
+    (spec-alu-rs X C db L T d (suc o) svm.Sbf.Isa.adiv 1 (reg 2) (λ s. XY x y s × (eqb y 0 ≡ false)) (λ t. t.regs 1 ≡ cond (eqb y 0) 0 (x / y)) R (λ q. absurd omega)
+       (svm.Sbf.Hoare.in-l C (suc o) Pc (svm.Sbf.Isa.ja 1 ∷ Qc) (in-eq C _ (suc o) _ (svm.Sbf.Hoare.in-r C o [ jmp svm.Sbf.Isa.jeq 2 (imm 0) 2 ] _ h) omega))
+       (λ s p g. (x / y, unfold svm.Sbf.Isa.alu in rw (g.0.0, g.0.1, g.1) refl, unfold setR in rw g.1 refl)))
+    (spec-alu-rs X C db L T d (suc o + 1 + 1) amov 1 (imm 0) (λ s. eqb y 0 ≡ true) (λ t. t.regs 1 ≡ cond (eqb y 0) 0 (x / y)) R (λ q. absurd omega)
+       (in-eq C _ (suc o + 1 + 1) Qc (svm.Sbf.Hoare.in-r C (suc o + 1) [ svm.Sbf.Isa.ja 1 ] Qc
+          (in-eq C _ (suc o + 1) _ (svm.Sbf.Hoare.in-r C (suc o) Pc (svm.Sbf.Isa.ja 1 ∷ Qc) (in-eq C _ (suc o) _ (svm.Sbf.Hoare.in-r C o [ jmp svm.Sbf.Isa.jeq 2 (imm 0) 2 ] _ h) omega)) omega)) omega)
+       (λ s p g. (0, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.sext32 in refl, unfold setR in rw g refl)))
+    (λ t p q. q) (λ t q. q.0.0.0)
+    (λ s e p. (p.0.0.0, (λ c. (p.0, rw (sym p.1.1) (unfold svm.Sbf.Isa.sext32 in c))), (λ c. (p.0, (p.1, rw (sym p.1.1) (unfold svm.Sbf.Isa.sext32 in c))))))
+opc-ok X C db L T d o svm.Sbf.Prog.omod x y R a b h =
+  let Pc : List Insn = [ alu64 svm.Sbf.Isa.amod 1 (reg 2) ] in
+  spec-skip C o svm.Sbf.Isa.jeq 2 (imm 0) Pc _ (λ s. RS X db L T d s × (XY x y s × (eqb y 0 ≡ false))) _ R omega h
+    (spec-alu-rs X C db L T d (suc o) svm.Sbf.Isa.amod 1 (reg 2) (λ s. XY x y s × (eqb y 0 ≡ false)) (λ t. t.regs 1 ≡ cond (eqb y 0) x (x % y)) R (λ q. absurd omega)
+       (in-eq C _ (suc o) Pc (svm.Sbf.Hoare.in-r C o [ jmp svm.Sbf.Isa.jeq 2 (imm 0) 1 ] Pc h) omega)
+       (λ s p g. (x % y, unfold svm.Sbf.Isa.alu in rw (g.0.0, g.0.1, g.1) refl, unfold setR in rw g.1 refl)))
+    (λ s e p. (p.0.0.0, (λ c. (p.0, let ey : eqb y 0 ≡ true = rw (sym p.1.1) (unfold svm.Sbf.Isa.sext32 in c) in rw (ey, p.1.0) refl)),
+       (λ c. (p.0, (p.1, rw (sym p.1.1) (unfold svm.Sbf.Isa.sext32 in c))))))
+
 pub cv-ok : (X : Ctx) (C : Cfg) (v : Val) (d o : ℕ) → WfX X → CfgOk X C → wfV v d ≡ true → In C o (cv v d)
   → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cv v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
 unfolding cv wfV svm.Sbf.Isa.fetch
