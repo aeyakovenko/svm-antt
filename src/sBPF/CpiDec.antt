@@ -483,3 +483,47 @@ dat-win X db L off (svm.sBPF.Prog.dv w v ∷ ds) st dv hl =
       ∙ dat-win X db L (off + w) ds S1 dv (rw (svm.Bytes.length-wr w st b _) (omega hl)) in
   sp ∙ rw (h1, h2) refl
 dat-win X db L off (svm.sBPF.Prog.dk r ∷ ds) st dv hl = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) dv svm.sBPF.Isa.u0)
+
+-- ---- FROM cpPre's FRAME TO THE DECODED REQUEST
+pub rd-take : (w n p : ℕ) (l : List ℕ) → p + w ≤ n → rd w (take n l) p ≡ rd w l p
+rd-take w n p l h = rd-td w n 0 p l h ∙ ap (λ q. rd w l q) (let e : 0 + p ≡ p = omega in e)
+
+pub win-take : (n o k : ℕ) (l : List ℕ) → o + n ≤ k → take n (drop o (take k l)) ≡ take n (drop o l)
+win-take n o k l h = ap (take n) (native.List.drop-take o k l) ∙ native.List.take-take n (k - o) (drop o l)
+  ∙ ap (λ q. take q (drop o l)) (native.Nat.min-eq_left {n = n} {m = k - o} (omega h))
+
+pub dec-ok : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (m : Mem) (rs : ℕ → ℕ) (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool)
+  (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (st0 : List ℕ) (q : svm.Runtime.CpiDecode.CReq)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.CpiEnc.WfInv pid ms ds sd → dvOnly ds ≡ true
+  → svm.sBPF.Sim.Same X.db0 db → m.input ≡ image X.ix db → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE → length st0 ≡ svm.sBPF.Isa.STACK_SIZE
+  → svm.sBPF.CpiEnc.ChkOk X db L pid ms ds sd
+  → take svm.sBPF.Compile.SLB m.stack ≡ take svm.sBPF.Compile.SLB (svm.sBPF.CpiEnc.fr0 X db L pid ms ds st0)
+  → (rs 1 ≡ 8589934592 + svm.sBPF.Compile.CPIB) → (rs 2 ≡ 8589934592 + svm.sBPF.Compile.INB) → (rs 3 ≡ length ms)
+  → svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ ok q
+  → (q.prog ≡ key X.ix pid) × (q.metas ≡ expMetas X.ix ms) × (q.dat ≡ svm.sBPF.CpiEnc.datB X db L ds) × (q.infos ≡ expInfos X db 0 ms)
+dec-ok X db L m rs ro inOk pid ms ds sd st0 q wx wi dv sm im ls l0 ck eqT r1 r2 r3 e =
+  let M = svm.sBPF.CpiEnc.metasW X db 0 ms st0 in
+  let D = svm.sBPF.CpiEnc.datW X db L 0 ds M in
+  let F = svm.sBPF.CpiEnc.fr0 X db L pid ms ds st0 in
+  let lM : length M ≡ svm.sBPF.Isa.STACK_SIZE = length-metasW X db 0 ms st0 ∙ l0 in
+  let lD : length D ≡ svm.sBPF.Isa.STACK_SIZE = length-datW X db L 0 ds M ∙ lM in
+  let AgS : (n p : ℕ) → p + n ≤ svm.sBPF.Compile.SLB → rd n m.stack p ≡ rd n F p =
+    λ n p h. sym (rd-take n svm.sBPF.Compile.SLB p m.stack h) ∙ ap (λ l. rd n l p) eqT ∙ rd-take n svm.sBPF.Compile.SLB p F h in
+  let ag : AgM M m.stack = λ n p a b. AgS n p (omega b) ∙ hdrW-out X pid ms ds D n p (omega a) ∙ datW-out X db L 0 ds M n p (omega b) in
+  let mi = mfif-metasW X db 0 ms st0 (svm.sBPF.CpiEnc.keysM X.ix ms) wx sm ck.0 wi.1 (omega wi.2) (omega l0) in
+  let hf0 = hdr-fields X pid ms ds D wx (svm.sBPF.CpiEnc.acc-lt X.ix pid (key X.ix pid) ck.2) wi.2 wi.4 (omega lD) in
+  let hf : HF X pid ms ds m.stack = (AgS 8 _ omega ∙ hf0.0, AgS 8 _ omega ∙ hf0.1, AgS 8 _ omega ∙ hf0.2, AgS 8 _ omega ∙ hf0.3, AgS 8 _ omega ∙ hf0.4, hf0.5) in
+  let dl = svm.sBPF.Compile.dataLen ds in
+  let dt : take dl (drop svm.sBPF.Compile.DTB m.stack) ≡ svm.sBPF.CpiEnc.datB X db L ds =
+    sym (win-take dl svm.sBPF.Compile.DTB svm.sBPF.Compile.SLB m.stack (omega wi.4)) ∙ ap (λ l. take dl (drop svm.sBPF.Compile.DTB l)) eqT
+      ∙ win-take dl svm.sBPF.Compile.DTB svm.sBPF.Compile.SLB F (omega wi.4)
+      ∙ win-wr-out 8 dl svm.sBPF.Compile.DTB (svm.sBPF.Compile.CPIB + 32) _ _ (inl omega) ∙ win-wr-out 8 dl svm.sBPF.Compile.DTB (svm.sBPF.Compile.CPIB + 24) _ _ (inl omega)
+      ∙ win-wr-out 8 dl svm.sBPF.Compile.DTB (svm.sBPF.Compile.CPIB + 16) _ _ (inl omega) ∙ win-wr-out 8 dl svm.sBPF.Compile.DTB (svm.sBPF.Compile.CPIB + 8) _ _ (inl omega)
+      ∙ win-wr-out 8 dl svm.sBPF.Compile.DTB svm.sBPF.Compile.CPIB _ _ (inl omega)
+      ∙ ap (λ k. take dl (drop k D)) (let z : svm.sBPF.Compile.DTB ≡ svm.sBPF.Compile.DTB + 0 = omega in z)
+      ∙ dat-win X db L 0 ds M dv (rw lM (omega wi.4)) in
+  decode-inv X db L m ro inOk pid ms ds (rs 4) (rs 5) q wx sm ls im wi.2 wi.4 hf
+    (mf-agree X M m.stack 0 ms (omega wi.2) ag mi.0) (if-agree X db M m.stack 0 ms (omega wi.2) ag mi.1) dt
+    (std.Path.subst (λ a. svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (8589934592 + svm.sBPF.Compile.CPIB) (8589934592 + svm.sBPF.Compile.INB) a (rs 4) (rs 5) ≡ ok q) r3
+      (std.Path.subst (λ a. svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (8589934592 + svm.sBPF.Compile.CPIB) a (rs 3) (rs 4) (rs 5) ≡ ok q) r2
+        (std.Path.subst (λ a. svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m a (rs 2) (rs 3) (rs 4) (rs 5) ≡ ok q) r1 e)))
