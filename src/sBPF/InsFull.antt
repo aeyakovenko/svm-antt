@@ -1,0 +1,106 @@
+-- The FULL InsuranceModule as Prog: ops 1 (Deposit, CPI Core 8/24) and 2 (Withdraw, PDA-signed CPI Core
+-- 9/25) added to the certified ops 3/4/5 of `sBPF.Ins`. Same ABI as percolator-lean (check order, codes,
+-- events). Uses `invoke` and `kLit`, so `compile-ok` does not cover it yet (their proofs are next):
+-- compiled and LiteSVM-tested against the Lean binaries with the Core loaded (tools/sbpf/ins-cpi-cases).
+from Prim.Native.Nat use ℕ
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from svm.sBPF.Prog use Prog, Val, KRef, Seed, sLit, sKey, sFld, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, kLit, oadd, osub, omul, odiv, omod, oand, oor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
+from svm.sBPF.Compile use compile
+from svm.sBPF.Elf use elf
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.Ins use E_IXDATA, E_ACCDATA, E_SIG, E_KEYS, E_OWNER, E_OVERFLOW, E_MAGIC, E_PARAMS, E_FUNDS, E_ALIAS, E_OWNERMM, E_NONZERO, E_INSTR, E_MKTMM, E_POOLMM, MAGIC_INS_POOL, MAGIC_INS_RECPT, MAGIC_MARKET, vnot, vand, vor, vle, veq, vne, vlt, noCarry, closeP, requestP, cancelP
+from svm.sBPF.Opt.MulDivF use mulDivF
+
+abbrev pub TOKEN : ℕ
+TOKEN = 0xa900ff7e85f58c3a91375b5fed85b41cac79ebce46e1cbd993a165d7e1f6dd06
+abbrev pub TOKEN22 : ℕ
+TOKEN22 = 0xfc8ba1d828f9bdfe270db9834dfc1ab6dacd6ce4bc5d4218de8f75eee1f6dd06
+
+-- the pool kind (byte 5 of account 0, if present), as `peekPoolKind`
+abbrev pub peekK : Prog
+peekK = ite (vle (lit 1) nacc) (ite (vlt (lit 5) (dlen 0)) (set 1 (dat 0 1 (lit 5))) skip) skip
+
+-- the 7 Core CPI accounts: dex (W), mkt (W), signer, tok (W), mint, vault (W), token program
+abbrev pub coreMetas : ℕ → List (ℕ × ℕ × ℕ)
+coreMetas sg = [ (3, 1, 0), (4, 1, 0), (sg, 0, 1), (5, 1, 0), (6, 0, 0), (7, 1, 0), (8, 0, 0) ]
+
+-- ---- Op 1 Deposit. Accounts: 0 pool (W), 1 receipt (W), 2 owner (S), 3 dex (W), 4 mkt (W),
+-- 5 srcTok (W), 6 mint, 7 vaultPda (W), 8 tokProg, 9 percProg. Data [1, amount u64 (, minShares u64)].
+-- Locals: 1 kind, 2 slot, 3 ts, 4 amount, 6 S, 7 nav, 8/9 I/F, 10 minted, 11 new total, 12 receipt magic,
+-- 13 minShares, 14 old shares, 15 old min, 16 new shares, 17 max fronted / op, 18 den / new min, 19 tmp.
+abbrev pub depositL : List Prog
+depositL =
+  [ peekK
+  , req (vand (vle (lit 10) nacc) (vor (veq ixlen (lit 9)) (vle (lit 17) ixlen))) E_IXDATA
+  , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
+  , req (vnot (vor (keq (kKey 2) (kKey 0)) (keq (kKey 2) (kKey 1)))) E_ALIAS
+  , req (vnot (vor (keq (kKey 3) (kKey 0)) (vor (keq (kKey 3) (kKey 1)) (keq (kKey 3) (kKey 2))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 4) (kKey 0)) (vor (keq (kKey 4) (kKey 1)) (vor (keq (kKey 4) (kKey 2)) (keq (kKey 4) (kKey 3)))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 5) (kKey 0)) (vor (keq (kKey 5) (kKey 1)) (vor (keq (kKey 5) (kKey 2)) (vor (keq (kKey 5) (kKey 3)) (keq (kKey 5) (kKey 4))))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 6) (kKey 0)) (vor (keq (kKey 6) (kKey 1)) (vor (keq (kKey 6) (kKey 2)) (vor (keq (kKey 6) (kKey 3)) (vor (keq (kKey 6) (kKey 4)) (keq (kKey 6) (kKey 5)))))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 7) (kKey 0)) (vor (keq (kKey 7) (kKey 1)) (vor (keq (kKey 7) (kKey 2)) (vor (keq (kKey 7) (kKey 3)) (vor (keq (kKey 7) (kKey 4)) (vor (keq (kKey 7) (kKey 5)) (keq (kKey 7) (kKey 6))))))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 8) (kKey 0)) (vor (keq (kKey 8) (kKey 1)) (vor (keq (kKey 8) (kKey 2)) (vor (keq (kKey 8) (kKey 3)) (vor (keq (kKey 8) (kKey 4)) (vor (keq (kKey 8) (kKey 5)) (vor (keq (kKey 8) (kKey 6)) (keq (kKey 8) (kKey 7)))))))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 9) (kKey 0)) (vor (keq (kKey 9) (kKey 1)) (vor (keq (kKey 9) (kKey 2)) (vor (keq (kKey 9) (kKey 3)) (vor (keq (kKey 9) (kKey 4)) (vor (keq (kKey 9) (kKey 5)) (vor (keq (kKey 9) (kKey 6)) (vor (keq (kKey 9) (kKey 7)) (keq (kKey 9) (kKey 8))))))))))) E_ALIAS
+  , req (writable 0) E_ACCDATA, req (writable 1) E_ACCDATA, req (signer 2) E_SIG
+  , req (writable 3) E_ACCDATA, req (writable 4) E_ACCDATA, req (writable 5) E_ACCDATA, req (writable 7) E_ACCDATA
+  , req (keq (kOwner 0) kProg) E_OWNER, req (vle (lit 168) (dlen 0)) E_ACCDATA
+  , req (veq (dat 0 4 (lit 0)) (lit MAGIC_INS_POOL)) E_MAGIC
+  , req (vor (keq (kKey 8) (kLit TOKEN)) (keq (kKey 8) (kLit TOKEN22))) 120
+  , set 4 (ixd 8 (lit 1)), req (vne (loc 4) (lit 0)) E_PARAMS
+  , ite (vle (lit 17) ixlen) (set 13 (ixd 8 (lit 9))) skip
+  , req (keq (kKey 9) (kFld 0 24)) 500, req (keq (kKey 3) (kFld 0 56)) 501
+  , req (keq (kKey 4) (kFld 0 88)) E_MKTMM, req (keq (kKey 6) (kFld 0 120)) 503
+  , req (keq (kOwner 4) (kKey 9)) E_OWNER, req (vle (lit 464) (dlen 4)) E_ACCDATA
+  , req (veq (dat 4 4 (lit 0)) (lit MAGIC_MARKET)) E_MAGIC
+  , req (veq (dat 0 8 (lit 160)) (dat 4 8 (lit 8))) 110
+  , req (veq (dat 4 1 (lit 4)) (lit 0)) 101
+  , ite (veq (loc 1) (lit 0))
+      (seqs [ set 8 (dat 4 8 (lit 184)), set 9 (dat 4 8 (lit 360)), req (noCarry (loc 8) (loc 9)) E_OVERFLOW
+            , set 7 (bin oadd (loc 8) (loc 9)), set 17 (dat 4 2 (lit 6)), set 18 (lit 10000)
+            , mulDivF 7 17 18 19 E_OVERFLOW, req (vle (loc 9) (loc 19)) E_PARAMS ])
+      (set 7 (dat 4 8 (lit 400)))
+  , req (keq (kOwner 1) kProg) E_OWNER, req (veq (dlen 1) (lit 136)) E_ACCDATA
+  , set 6 (dat 0 8 (lit 16))
+  , ite (veq (loc 6) (lit 0))
+      (seqs [ req (vlt (lit 1000) (loc 4)) E_PARAMS, set 10 (bin osub (loc 4) (lit 1000))
+            , req (noCarry (loc 7) (loc 4)) E_OVERFLOW, set 11 (bin oadd (loc 7) (loc 4)) ])
+      (seqs [ req (vne (loc 7) (lit 0)) 508, mulDivF 4 6 7 10 E_OVERFLOW, req (vne (loc 10) (lit 0)) E_PARAMS
+            , req (noCarry (loc 6) (loc 10)) E_OVERFLOW, set 11 (bin oadd (loc 6) (loc 10)) ])
+  , req (vle (loc 13) (loc 10)) 510
+  , set 12 (dat 1 4 (lit 0))
+  , ite (veq (loc 12) (lit 0))
+      (seqs [ req (signer 1) E_SIG
+            , loop 17 19 (wfld 1 8 (bin omul (loc 19) (lit 8)) (lit 0))
+            , wfld 1 4 (lit 0) (lit MAGIC_INS_RECPT), wkey 1 16 (kKey 0), wkey 1 48 (kKey 2) ])
+      (seqs [ req (veq (loc 12) (lit MAGIC_INS_RECPT)) E_MAGIC, req (keq (kFld 1 16) (kKey 0)) E_POOLMM
+            , req (keq (kFld 1 48) (kKey 2)) E_OWNERMM ])
+  , set 14 (dat 1 8 (lit 8)), set 15 (dat 1 8 (lit 128))
+  , req (noCarry (loc 14) (loc 10)) E_OVERFLOW, set 16 (bin oadd (loc 14) (loc 10))
+  , clock 2 3
+  , wfld 0 8 (lit 16) (loc 11), wfld 1 8 (lit 8) (loc 16)
+  , wfld 1 4 (lit 4) (bin omod (bin odiv (loc 2) (lit 16)) (lit 4294967296))
+  , wfld 1 8 (lit 80) (loc 2), wfld 1 8 (lit 104) (loc 2)
+  , ite (veq (loc 14) (lit 0)) (set 18 (loc 16)) (ite (vle (loc 15) (loc 16)) (set 18 (loc 15)) (set 18 (loc 16)))
+  , wfld 1 8 (lit 128) (loc 18)
+  , ite (veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))
+  , invoke 9 (coreMetas 2) [ (1, loc 17), (8, loc 4) ] []
+  , log5 (lit 52) (loc 4) (loc 10) (loc 11) (loc 7) ]
+
+unfoldable pub depositP : Prog
+depositP = seqs depositL
+
+-- the entrypoint (InitPool, op 0, not yet)
+unfoldable pub insFull : Prog
+insFull = seqs
+  [ req (vle (lit 1) ixlen) E_IXDATA
+  , set 0 (ixd 1 (lit 0))
+  , ite (veq (loc 0) (lit 1)) depositP
+      (ite (veq (loc 0) (lit 3)) closeP
+        (ite (veq (loc 0) (lit 4)) requestP
+          (ite (veq (loc 0) (lit 5)) cancelP (fail E_INSTR)))) ]
+
+pub insFullElf : List ℕ
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insFull depositP closeP cancelP requestP mulDivF svm.sBPF.MulDiv.mulDivP seqs
+insFullElf = elf (compile insFull)

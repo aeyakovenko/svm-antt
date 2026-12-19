@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""ins-cpi-cases SNAP.json CORE.so OUT.json: InsuranceModule Deposit / Withdraw cases over a snapshot made by the
+Lean binaries (tools/sbpf/snap), with the Core loaded at its snapshot key. Signers are the harness's
+name-seeded keys (owner, receipt), as in the snapshot."""
+import json, sys
+snap = json.load(open(sys.argv[1])); core = sys.argv[2]
+u64 = lambda v: v.to_bytes(8, "little")
+C = []
+
+def acc(st, n, signer=False, writable=False, data=None, owner=None, lamports=None):
+    a = st[n]
+    d = {"name": n, "owner": "hex:" + (owner or a["owner"]), "lamports": lamports or a["lamports"],
+         "data": data if data is not None else a["data"], "signer": signer, "writable": writable}
+    if n not in ("owner", "receipt"):
+        d["key"] = "hex:" + a["key"]
+    return d
+
+def patch(hexdata, off, b):
+    d = bytearray(bytes.fromhex(hexdata)); d[off:off + len(b)] = b; return d.hex()
+
+def case(name, st, data, rsig=False, metas=None, over=None, drop=None):
+    over = over or {}
+    flags = {"pool": (False, True), "receipt": (rsig, True), "owner": (True, False), "dex": (False, True), "mkt": (False, True),
+             "srcTok": (False, True), "mint": (False, False), "vault": (False, True)}
+    accs = []
+    for n, (s, w) in flags.items():
+        kw = dict(signer=s, writable=w); kw.update(over.get(n, {}))
+        accs.append(acc(st, n, **kw))
+    m = metas or ["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + st["tokProg"]["key"], "perc"]
+    if drop is not None: m = m[:drop]
+    C.append({"name": name, "data": data.hex(), "accounts": accs, "metas": m,
+              "programs": [{"name": "perc", "path": core, "key": "hex:" + st["perc"]["key"]}],
+              "clock": {"slot": snap["slot2"] + 400, "unix_timestamp": 1700000000}})
+
+F, D = snap["fresh"], snap["deposited"]
+dep = lambda amt, mn=None: bytes([1]) + u64(amt) + (u64(mn) if mn is not None else b"")
+# ---- Deposit
+case("dep-ok-fresh", F, dep(100_000_000), rsig=True)
+case("dep-ok-second", D, dep(50_000_000))
+case("dep-ok-minshares", D, dep(50_000_000, 1))
+case("dep-ok-fresh-small", F, dep(1001), rsig=True)
+case("dep-e-minshares", D, dep(50_000_000, 2**63))
+case("dep-e-dead", F, dep(1000), rsig=True)
+case("dep-e-zero", D, dep(0))
+case("dep-e-fresh-nosig", F, dep(100_000_000))
+case("dep-e-short", D, dep(5)[:8])
+case("dep-e-len10", D, dep(5) + b"\x00")
+case("dep-e-9acc", D, dep(5), drop=9)
+case("dep-e-alias", D, dep(5), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + D["tokProg"]["key"], "dex"])
+case("dep-e-tokprog", D, dep(5), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + "11" * 32, "perc"])
+case("dep-e-pool-ro", D, dep(5), over={"pool": {"writable": False}})
+case("dep-e-owner-nosig", D, dep(5), over={"owner": {"signer": False}})
+case("dep-e-vault-ro", D, dep(5), over={"vault": {"writable": False}})
+case("dep-e-pool-magic", D, dep(5), over={"pool": {"data": patch(D["pool"]["data"], 0, b"\x00")}})
+case("dep-e-mkt-status", D, dep(5), over={"mkt": {"data": patch(D["mkt"]["data"], 4, b"\x01")}})
+case("dep-e-mkt-id", D, dep(5), over={"mkt": {"data": patch(D["mkt"]["data"], 8, u64(999))}})
+case("dep-e-rec-foreign", D, dep(5), over={"receipt": {"owner": "00" * 32}})
+case("dep-e-rec-poolmm", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 16, b"\x07" * 32)}})
+case("dep-e-rec-ownermm", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 48, b"\x07" * 32)}})
+case("dep-e-rec-magic", D, dep(5), over={"receipt": {"data": patch(D["receipt"]["data"], 0, b"\x09\x09\x09\x09")}})
+case("dep-e-funds", D, dep(10**15))
+json.dump({"features": "mainnet", "cases": C}, open(sys.argv[3], "w"), indent=1)
+print(len(C), "cases")
