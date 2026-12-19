@@ -473,3 +473,26 @@ wdInv-okAt X S tx stack wc wa d L w =
             (okAt-req X S C tx stack T 120 (seq Kp skip) d L okKs)))) in
   (λ x ex. svm.sBPF.Tail.by-cases (eqb x 0) (λ q. rw q svm.sBPF.Isa.u0) (λ q. rw q okP),
    λ r e. svm.sBPF.CorrectS.noInv-at X S C tx stack (seq (svm.sBPF.Prog.log5 (lit 53) (svm.sBPF.Prog.loc 4) (svm.sBPF.Prog.loc 13) (svm.sBPF.Prog.loc 15) (svm.sBPF.Prog.loc 11)) skip) refl r.0 r.1)
+
+-- an invoke-free prefix, then a tail whose premises hold wherever the prefix gets to
+pub okAt-app : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  (pre tl : List Prog) → svm.sBPF.InsCpi.allNI pre ≡ true → (d : Db) (L : Loc)
+  → ((r : PS) → exec (svm.sBPF.Sim.envOf X) (svm.sBPF.Examples.seqs pre) (d, L) ≡ ok r → svm.sBPF.CorrectS.OkAt X S call tx stack (svm.sBPF.Examples.seqs tl) r.0 r.1)
+  → svm.sBPF.CorrectS.OkAt X S call tx stack (svm.sBPF.Examples.seqs (pre ++ tl)) d L
+unfolding svm.sBPF.InsCpi.allNI svm.sBPF.Examples.seqs svm.sBPF.CorrectS.OkAt exec
+okAt-app X S call tx stack [] tl h d L k = k (d, L) refl
+okAt-app X S call tx stack (p ∷ ps) tl h d L k =
+  (svm.sBPF.CorrectS.noInv-at X S call tx stack p (svm.sBPF.Correct.and-l h) d L,
+   λ r1 e1. okAt-app X S call tx stack ps tl (svm.sBPF.Correct.and-r {a = svm.sBPF.Opt.Fast.noInv p} h) r1.0 r1.1 (λ r e. k r (rw e1 e)))
+
+-- ==== WITHDRAW, from the instruction's accounts: every invoke it reaches meets the strict premises
+pub withdrawP-okAt : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.callee) tx stack → WdAcc X S tx stack
+  → (L : Loc) → L 1 ≡ 0 → svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack svm.sBPF.InsFull.withdrawP X.db0 L
+unfolding svm.sBPF.InsFull.withdrawP
+withdrawP-okAt X S tx stack wc wa L z =
+  let e = svm.sBPF.Sim.envOf X in
+  okAt-app X S (svm.Runtime.CpiStep.liftC X.callee) tx stack svm.sBPF.InsFull.withdrawPre svm.sBPF.InsFull.withdrawInv svm.sBPF.InsCpi.withdrawPre-ni X.db0 L (λ r x.
+    let n = wd-distinct e X.db0 L r x in
+    let ks : KeepS X r.0 = keepS-exec X _ X.db0 L r wdPre-wOk.0 wdPre-wOk.1 wdPre-wOk.2 x n (refl, refl, refl) in
+    wdInv-okAt X S tx stack wc wa r.0 r.1 (ks, wd-L1 e X.db0 L r x z, wd-L9 e X.db0 L r x, wd-n10 e X.db0 L r x, wd-l168 e X.db0 L r x))
