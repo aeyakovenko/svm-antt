@@ -1,0 +1,154 @@
+-- M5 pilot: Percolator's oracle adapter (percolator-lean `Percolator/OracleAdapter.lean`) as a Prog.
+-- Op 0 InitAdapter, ABI-identical: accounts, instruction-data layout, adapter layout, error codes.
+-- The alias check of the first accounts ("not a duplicate slot") is stated as pairwise distinct keys,
+-- which is the same fact (account j is a duplicate iff its key occurs at an earlier index).
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from svm.Sbf.Prog use Prog, Val, KRef, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.Sbf.Compile use compile
+from svm.Sbf.Elf use elf
+from svm.Sbf.Examples use seqs, req
+from svm.Sbf.CorrectP use wfP
+
+-- error codes (ProgramError builtins n << 32; Percolator PErr 100.., adapter OErr 300..)
+abbrev pub E_KEYS : ℕ
+E_KEYS = 47244640256
+abbrev pub E_IXDATA : ℕ
+E_IXDATA = 12884901888
+abbrev pub E_SIG : ℕ
+E_SIG = 34359738368
+abbrev pub E_ACCDATA : ℕ
+E_ACCDATA = 17179869184
+abbrev pub E_OWNER : ℕ
+E_OWNER = 77309411328
+abbrev pub E_INIT : ℕ
+E_INIT = 38654705664
+
+-- value helpers: 0 / 1 logic
+abbrev pub vnot : Val → Val
+vnot a = bin ceq a (lit 0)
+abbrev pub vand : Val → Val → Val
+vand a b = bin oand a b
+abbrev pub vor : Val → Val → Val
+vor a b = bin oor a b
+abbrev pub vge : Val → Val → Val
+vge a b = bin cle b a
+abbrev pub vle : Val → Val → Val
+vle a b = bin cle a b
+abbrev pub veq : Val → Val → Val
+veq a b = bin ceq a b
+abbrev pub vne : Val → Val → Val
+vne a b = bin cne a b
+
+-- keys of accounts 0..4 pairwise distinct
+abbrev pub distinct5 : Val
+distinct5 = vand (vand (vand (vnot (keq (kKey 0) (kKey 1))) (vnot (keq (kKey 0) (kKey 2))))
+                       (vand (vnot (keq (kKey 0) (kKey 3))) (vnot (keq (kKey 0) (kKey 4)))))
+           (vand (vand (vand (vnot (keq (kKey 1) (kKey 2))) (vnot (keq (kKey 1) (kKey 3))))
+                       (vand (vnot (keq (kKey 1) (kKey 4))) (vnot (keq (kKey 2) (kKey 3)))))
+                 (vand (vnot (keq (kKey 2) (kKey 4))) (vnot (keq (kKey 3) (kKey 4)))))
+
+-- account 5's key differs from accounts 0..4
+abbrev pub fresh5 : Val
+fresh5 = vand (vand (vnot (keq (kKey 0) (kKey 5))) (vnot (keq (kKey 1) (kKey 5))))
+              (vand (vand (vnot (keq (kKey 2) (kKey 5))) (vnot (keq (kKey 3) (kKey 5)))) (vnot (keq (kKey 4) (kKey 5))))
+
+-- the OR of the four u64 words of instruction data at o
+abbrev pub ixOr4 : ℕ → Val
+ixOr4 o = vor (vor (ixd 8 (lit o)) (ixd 8 (lit (o + 8)))) (vor (ixd 8 (lit (o + 16))) (ixd 8 (lit (o + 24))))
+
+-- locals
+abbrev pub L_LEN : ℕ
+L_LEN = 0
+abbrev pub L_BUMP : ℕ
+L_BUMP = 1
+abbrev pub L_FT : ℕ
+L_FT = 2
+abbrev pub L_QFT : ℕ
+L_QFT = 3
+abbrev pub L_AGE : ℕ
+L_AGE = 4
+abbrev pub L_CONF : ℕ
+L_CONF = 5
+abbrev pub L_FUND : ℕ
+L_FUND = 6
+abbrev pub L_FLAGS : ℕ
+L_FLAGS = 7
+abbrev pub L_K : ℕ
+L_K = 8
+abbrev pub L_HYB : ℕ
+L_HYB = 9
+abbrev pub L_ALPHA : ℕ
+L_ALPHA = 10
+abbrev pub L_DEV : ℕ
+L_DEV = 11
+abbrev pub L_EWMA : ℕ
+L_EWMA = 12
+
+-- Op 0: InitAdapter. Accounts: 0 adapter (signer, writable, owned), 1 admin, 2 percolator program,
+-- 3 market, 4 feed, [5 quote feed].
+unfoldable pub initAdapter : Prog
+initAdapter = seqs
+  [ req (vle (lit 5) nacc) E_KEYS
+  , req (vle (lit 28) ixlen) E_IXDATA
+  , req distinct5 109
+  , req (signer 0) E_SIG
+  , req (writable 0) E_ACCDATA
+  , req (keq (kOwner 0) kProg) E_OWNER
+  , set L_LEN (dlen 0)
+  , req (vor (veq (loc L_LEN) (lit 312)) (veq (loc L_LEN) (lit 328))) E_ACCDATA
+  , req (veq (dat 0 4 (lit 0)) (lit 0)) E_INIT
+  , req (keq (kOwner 3) (kKey 2)) E_OWNER
+  , req (veq (dlen 3) (lit 464)) E_ACCDATA
+  , req (veq (dat 3 4 (lit 0)) (lit 1347701581)) 100
+  , req (vne (dat 3 1 (lit 4)) (lit 3)) 101
+  , req (vne (vor (vor (dat 3 8 (lit 48)) (dat 3 8 (lit 56))) (vor (dat 3 8 (lit 64)) (dat 3 8 (lit 72)))) (lit 0)) 102
+  , set L_BUMP (ixd 1 (lit 1)), set L_FT (ixd 1 (lit 2)), set L_QFT (ixd 1 (lit 3))
+  , set L_AGE (ixd 8 (lit 4)), set L_CONF (ixd 8 (lit 12)), set L_FUND (ixd 8 (lit 20))
+  , req (vle (loc L_FT) (lit 3)) 304
+  , req (vand (vand (vle (lit 1) (loc L_AGE)) (vle (loc L_AGE) (lit 9000))) (vand (vle (loc L_CONF) (lit 10000)) (vle (loc L_FUND) (lit 10000)))) 103
+  , ite (vand (vle (lit 60) ixlen) (veq (loc L_FT) (lit 1))) (req (vne (ixOr4 28) (lit 0)) 305) skip
+  -- zeroWords aData 0 (adpLen >> 3)
+  , loop 41 L_K (ite (bin clt (bin omul (loc L_K) (lit 8)) (loc L_LEN)) (wfld 0 8 (bin omul (loc L_K) (lit 8)) (lit 0)) skip)
+  , set L_FLAGS (lit 0)
+  , ite (vle (lit 60) ixlen) (seqs [ wkey 0 160 (kIxd 28), set L_FLAGS (vor (loc L_FLAGS) (lit 2)) ]) skip
+  , ite (vle (lit 6) nacc)
+      (seqs [ req (vle (loc L_QFT) (lit 3)) 304
+            , req fresh5 109
+            , wkey 0 192 (kKey 5), wkey 0 224 (kOwner 5)
+            , set L_FLAGS (vor (loc L_FLAGS) (lit 1))
+            , ite (vle (lit 92) ixlen)
+                (ite (vne (ixOr4 60) (lit 0)) (seqs [ wkey 0 256 (kIxd 60), set L_FLAGS (vor (loc L_FLAGS) (lit 4)) ]) skip)
+                skip ])
+      skip
+  , ite (vle (lit 117) ixlen)
+      (seqs [ set L_HYB (ixd 1 (lit 92)), set L_ALPHA (ixd 8 (lit 93)), set L_DEV (ixd 8 (lit 101)), set L_EWMA (ixd 8 (lit 109))
+            , req (vand (vand (vle (loc L_ALPHA) (lit 10000)) (vle (loc L_DEV) (lit 10000))) (vle (loc L_EWMA) (lit 1000000000000))) 103
+            , req (vor (vne (loc L_ALPHA) (lit 0)) (vne (loc L_HYB) (lit 0))) 103
+            , ite (vne (loc L_HYB) (lit 0))
+                (seqs [ req (veq (loc L_LEN) (lit 328)) E_ACCDATA, set L_FLAGS (vor (loc L_FLAGS) (lit 8)) ]) skip
+            , wfld 0 8 (lit 288) (loc L_ALPHA), wfld 0 8 (lit 304) (loc L_DEV), wfld 0 8 (lit 296) (loc L_EWMA) ])
+      skip
+  , wfld 0 4 (lit 0) (lit 1346650447)
+  , wfld 0 1 (lit 4) (loc L_BUMP), wfld 0 1 (lit 5) (loc L_FT), wfld 0 1 (lit 6) (loc L_QFT), wfld 0 1 (lit 7) (loc L_FLAGS)
+  , wkey 0 8 (kKey 2), wkey 0 40 (kKey 3), wkey 0 72 (kKey 4)
+  , wfld 0 8 (lit 104) (loc L_AGE), wfld 0 8 (lit 112) (loc L_CONF), wfld 0 8 (lit 120) (loc L_FUND)
+  , wkey 0 128 (kOwner 4)
+  ]
+
+-- the dispatcher: op 0 InitAdapter, op 1 Crank (not yet: needs CPI), else invalidInstruction
+unfoldable pub oracleProg : Prog
+oracleProg = seqs
+  [ req (vle (lit 1) ixlen) E_IXDATA
+  , set 13 (ixd 1 (lit 0))
+  , ite (veq (loc 13) (lit 0)) initAdapter (fail 123) ]
+
+pub oracleProg-wf : wfP oracleProg ≡ true
+unfolding oracleProg initAdapter seqs wfP svm.Sbf.CorrectP.assigns svm.Sbf.Correct.wfV svm.Sbf.Correct.wfK svm.Sbf.Correct.isW svm.Sbf.Compile.cp svm.Sbf.Compile.cv svm.Sbf.Compile.kaddr svm.Sbf.Compile.opc
+oracleProg-wf = refl
+
+pub oracleElf : List ℕ
+unfolding compile svm.Sbf.Compile.cp svm.Sbf.Compile.cv svm.Sbf.Compile.kaddr svm.Sbf.Compile.opc elf svm.Sbf.Elf.text svm.Sbf.Elf.enc oracleProg initAdapter seqs
+oracleElf = elf (compile oracleProg)
