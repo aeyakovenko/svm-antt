@@ -103,15 +103,16 @@ OutG X r t = ((t.stat ≡ svm.sBPF.Isa.halted)
     × (((db' : Db) × (r ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db')) ⊎ (r ≡ err (t.regs 0))))
   ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × (c : ℕ) × (r ≡ err c))
 
+abbrev pub HaltR : svm.sBPF.Sim.Ctx → Res Db → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
+HaltR X r t = ((db' : Db) × (r ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db')) ⊎ (r ≡ err (t.regs 0))
+
+pub halt-to : (X : svm.sBPF.Sim.Ctx) (r r' : Res Db) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → r ≡ r' → HaltR X r t → HaltR X r' t
+halt-to X r r' t eq (inl d) = inl (d.0, sym eq ∙ d.1, d.2, d.3)
+halt-to X r r' t eq (inr q) = inr (sym eq ∙ q)
+
 pub out-to : (X : svm.sBPF.Sim.Ctx) (p : Prog) (r : Res Db) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
   → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ r → svm.sBPF.CorrectS.RtOutS X p t → OutG X r t
-out-to X p r t eq (inl h) = inl (h.0, or-m h.1)
-  where
-    or-m : (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
-          ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0)))
-      → (((db' : Db) × (r ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db')) ⊎ (r ≡ err (t.regs 0)))
-    or-m (inl d) = inl (d.0, sym eq ∙ d.1, d.2, d.3)
-    or-m (inr r2) = inr (sym eq ∙ r2)
+out-to X p r t eq (inl h) = inl (h.0, halt-to X _ r t eq h.1)
 out-to X p r t eq (inr f) = inr (f.0, f.1.0, sym eq ∙ f.1.1)
 
 -- ==== OPS 3+ ON THE SHIPPED BYTES, NO ABORT, IN THE MODEL'S TERMS: with 30,100 CU the bytes halt with
@@ -150,3 +151,15 @@ deposit-bytes S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da =
   let eq = svm.sBPF.InsBridgeD.insFull-deposit (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (ixLen-op1 X.ix op) op in
   let r = deposit-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb da in
   (r.0, r.1, out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
+
+-- the same outcome without the strict fault side (an abort is not excluded): for the paths whose
+-- host acceptance is not proved yet (Withdraw: the PDA-signed CPI)
+abbrev pub OutGI : svm.sBPF.Sim.Ctx → Res Db → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
+OutGI X r t = ((t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (r ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db')) ⊎ (r ≡ err (t.regs 0))))
+  ⊎ (t.stat ≡ svm.sBPF.Isa.faulted)
+
+pub out-toI : (X : svm.sBPF.Sim.Ctx) (p : Prog) (r : Res Db) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
+  → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ r → svm.sBPF.CorrectI.RtOutI X p t → OutGI X r t
+out-toI X p r t eq (inl h) = inl (h.0, halt-to X _ r t eq h.1)
+out-toI X p r t eq (inr f) = inr f
