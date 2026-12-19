@@ -1,0 +1,201 @@
+-- Equality of Prog terms, decided and sound (eqP-ok): a procedure mark's body is checked against the table's.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+
+pub and-l : {a b : Bool} → (a && b) ≡ true → a ≡ true
+and-l {a = true} h = refl
+and-l {a = false} h = h
+
+pub and-r2 : {a b : Bool} → (a && b) ≡ true → b ≡ true
+and-r2 {a = true} h = h
+and-r2 {a = false} h = svm.sBPF.CorrectI.ff h
+
+-- ---- equality of programs (a mark's body against the table's)
+pub eqN : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+eqN a b h = (native.Bool.eqb-eq-true_iff a b).0 h
+
+unfoldable pub opN : svm.sBPF.Prog.Op → ℕ
+opN svm.sBPF.Prog.oadd = 0
+opN svm.sBPF.Prog.osub = 1
+opN svm.sBPF.Prog.omul = 2
+opN svm.sBPF.Prog.odiv = 3
+opN svm.sBPF.Prog.omod = 4
+opN svm.sBPF.Prog.oand = 5
+opN svm.sBPF.Prog.oor = 6
+opN svm.sBPF.Prog.oxor = 7
+opN svm.sBPF.Prog.oshl = 8
+opN svm.sBPF.Prog.oshr = 9
+opN svm.sBPF.Prog.ceq = 10
+opN svm.sBPF.Prog.cne = 11
+opN svm.sBPF.Prog.clt = 12
+opN svm.sBPF.Prog.cle = 13
+
+unfoldable pub opOf : ℕ → svm.sBPF.Prog.Op
+opOf n = cond (eqb n 0) svm.sBPF.Prog.oadd (cond (eqb n 1) svm.sBPF.Prog.osub (cond (eqb n 2) svm.sBPF.Prog.omul (cond (eqb n 3) svm.sBPF.Prog.odiv (cond (eqb n 4) svm.sBPF.Prog.omod (cond (eqb n 5) svm.sBPF.Prog.oand (cond (eqb n 6) svm.sBPF.Prog.oor (cond (eqb n 7) svm.sBPF.Prog.oxor (cond (eqb n 8) svm.sBPF.Prog.oshl (cond (eqb n 9) svm.sBPF.Prog.oshr (cond (eqb n 10) svm.sBPF.Prog.ceq (cond (eqb n 11) svm.sBPF.Prog.cne (cond (eqb n 12) svm.sBPF.Prog.clt (svm.sBPF.Prog.cle)))))))))))))
+
+pub opOf-opN : (o : svm.sBPF.Prog.Op) → opOf (opN o) ≡ o
+unfolding opOf opN
+opOf-opN svm.sBPF.Prog.oadd = refl
+opOf-opN svm.sBPF.Prog.osub = refl
+opOf-opN svm.sBPF.Prog.omul = refl
+opOf-opN svm.sBPF.Prog.odiv = refl
+opOf-opN svm.sBPF.Prog.omod = refl
+opOf-opN svm.sBPF.Prog.oand = refl
+opOf-opN svm.sBPF.Prog.oor = refl
+opOf-opN svm.sBPF.Prog.oxor = refl
+opOf-opN svm.sBPF.Prog.oshl = refl
+opOf-opN svm.sBPF.Prog.oshr = refl
+opOf-opN svm.sBPF.Prog.ceq = refl
+opOf-opN svm.sBPF.Prog.cne = refl
+opOf-opN svm.sBPF.Prog.clt = refl
+opOf-opN svm.sBPF.Prog.cle = refl
+
+abbrev pub eqOp : svm.sBPF.Prog.Op → svm.sBPF.Prog.Op → Bool
+eqOp a b = eqb (opN a) (opN b)
+
+pub eqOp-ok : (a b : svm.sBPF.Prog.Op) → eqOp a b ≡ true → a ≡ b
+eqOp-ok a b h = sym (opOf-opN a) ∙ ap opOf (eqN (opN a) (opN b) h) ∙ opOf-opN b
+
+unfoldable pub eqLM : List (ℕ × ℕ × ℕ) → List (ℕ × ℕ × ℕ) → Bool
+eqLM [] [] = true
+eqLM ((a, b, c) ∷ xs) ((a', b', c') ∷ ys) = eqb a a' && eqb b b' && eqb c c' && eqLM xs ys
+eqLM xs ys = false
+
+pub eqLM-ok : (xs ys : List (ℕ × ℕ × ℕ)) → eqLM xs ys ≡ true → xs ≡ ys
+unfolding eqLM
+eqLM-ok [] [] h = refl
+eqLM-ok ((a, b, c) ∷ xs) ((a', b', c') ∷ ys) h = rw (eqN a a' (and-l (and-l (and-l h))), eqN b b' (and-r2 (and-l (and-l h))), eqN c c' (and-r2 (and-l h)), eqLM-ok xs ys (and-r2 h)) refl
+eqLM-ok xs ys h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqK : svm.sBPF.Prog.KRef → svm.sBPF.Prog.KRef → Bool
+eqK (svm.sBPF.Prog.kKey a0) (svm.sBPF.Prog.kKey b0) = eqb a0 b0
+eqK (svm.sBPF.Prog.kOwner a0) (svm.sBPF.Prog.kOwner b0) = eqb a0 b0
+eqK svm.sBPF.Prog.kProg svm.sBPF.Prog.kProg = true
+eqK (svm.sBPF.Prog.kFld a0 a1) (svm.sBPF.Prog.kFld b0 b1) = eqb a0 b0 && eqb a1 b1
+eqK (svm.sBPF.Prog.kIxd a0) (svm.sBPF.Prog.kIxd b0) = eqb a0 b0
+eqK x y = false
+
+pub eqK-ok : (x y : svm.sBPF.Prog.KRef) → eqK x y ≡ true → x ≡ y
+unfolding eqK
+eqK-ok (svm.sBPF.Prog.kKey a0) (svm.sBPF.Prog.kKey b0) h = rw (eqN a0 b0 h) refl
+eqK-ok (svm.sBPF.Prog.kOwner a0) (svm.sBPF.Prog.kOwner b0) h = rw (eqN a0 b0 h) refl
+eqK-ok svm.sBPF.Prog.kProg svm.sBPF.Prog.kProg h = refl
+eqK-ok (svm.sBPF.Prog.kFld a0 a1) (svm.sBPF.Prog.kFld b0 b1) h = rw (eqN a0 b0 (and-l h), eqN a1 b1 (and-r2 h)) refl
+eqK-ok (svm.sBPF.Prog.kIxd a0) (svm.sBPF.Prog.kIxd b0) h = rw (eqN a0 b0 h) refl
+eqK-ok x y h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqV : svm.sBPF.Prog.Val → svm.sBPF.Prog.Val → Bool
+eqV (svm.sBPF.Prog.lit a0) (svm.sBPF.Prog.lit b0) = eqb a0 b0
+eqV (svm.sBPF.Prog.loc a0) (svm.sBPF.Prog.loc b0) = eqb a0 b0
+eqV svm.sBPF.Prog.nacc svm.sBPF.Prog.nacc = true
+eqV svm.sBPF.Prog.ixlen svm.sBPF.Prog.ixlen = true
+eqV (svm.sBPF.Prog.ixd a0 a1) (svm.sBPF.Prog.ixd b0 b1) = eqb a0 b0 && eqV a1 b1
+eqV (svm.sBPF.Prog.dat a0 a1 a2) (svm.sBPF.Prog.dat b0 b1 b2) = eqb a0 b0 && eqb a1 b1 && eqV a2 b2
+eqV (svm.sBPF.Prog.dlen a0) (svm.sBPF.Prog.dlen b0) = eqb a0 b0
+eqV (svm.sBPF.Prog.lam a0) (svm.sBPF.Prog.lam b0) = eqb a0 b0
+eqV (svm.sBPF.Prog.signer a0) (svm.sBPF.Prog.signer b0) = eqb a0 b0
+eqV (svm.sBPF.Prog.writable a0) (svm.sBPF.Prog.writable b0) = eqb a0 b0
+eqV (svm.sBPF.Prog.keq a0 a1) (svm.sBPF.Prog.keq b0 b1) = eqK a0 b0 && eqK a1 b1
+eqV (svm.sBPF.Prog.bin a0 a1 a2) (svm.sBPF.Prog.bin b0 b1 b2) = eqOp a0 b0 && eqV a1 b1 && eqV a2 b2
+eqV (svm.sBPF.Prog.kw a0 a1) (svm.sBPF.Prog.kw b0 b1) = eqb a0 b0 && eqb a1 b1
+eqV x y = false
+
+pub eqV-ok : (x y : svm.sBPF.Prog.Val) → eqV x y ≡ true → x ≡ y
+unfolding eqV
+eqV-ok (svm.sBPF.Prog.lit a0) (svm.sBPF.Prog.lit b0) h = rw (eqN a0 b0 h) refl
+eqV-ok (svm.sBPF.Prog.loc a0) (svm.sBPF.Prog.loc b0) h = rw (eqN a0 b0 h) refl
+eqV-ok svm.sBPF.Prog.nacc svm.sBPF.Prog.nacc h = refl
+eqV-ok svm.sBPF.Prog.ixlen svm.sBPF.Prog.ixlen h = refl
+eqV-ok (svm.sBPF.Prog.ixd a0 a1) (svm.sBPF.Prog.ixd b0 b1) h = rw (eqN a0 b0 (and-l h), eqV-ok a1 b1 (and-r2 h)) refl
+eqV-ok (svm.sBPF.Prog.dat a0 a1 a2) (svm.sBPF.Prog.dat b0 b1 b2) h = rw (eqN a0 b0 (and-l (and-l h)), eqN a1 b1 (and-r2 (and-l h)), eqV-ok a2 b2 (and-r2 h)) refl
+eqV-ok (svm.sBPF.Prog.dlen a0) (svm.sBPF.Prog.dlen b0) h = rw (eqN a0 b0 h) refl
+eqV-ok (svm.sBPF.Prog.lam a0) (svm.sBPF.Prog.lam b0) h = rw (eqN a0 b0 h) refl
+eqV-ok (svm.sBPF.Prog.signer a0) (svm.sBPF.Prog.signer b0) h = rw (eqN a0 b0 h) refl
+eqV-ok (svm.sBPF.Prog.writable a0) (svm.sBPF.Prog.writable b0) h = rw (eqN a0 b0 h) refl
+eqV-ok (svm.sBPF.Prog.keq a0 a1) (svm.sBPF.Prog.keq b0 b1) h = rw (eqK-ok a0 b0 (and-l h), eqK-ok a1 b1 (and-r2 h)) refl
+eqV-ok (svm.sBPF.Prog.bin a0 a1 a2) (svm.sBPF.Prog.bin b0 b1 b2) h = rw (eqOp-ok a0 b0 (and-l (and-l h)), eqV-ok a1 b1 (and-r2 (and-l h)), eqV-ok a2 b2 (and-r2 h)) refl
+eqV-ok (svm.sBPF.Prog.kw a0 a1) (svm.sBPF.Prog.kw b0 b1) h = rw (eqN a0 b0 (and-l h), eqN a1 b1 (and-r2 h)) refl
+eqV-ok x y h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqSd : svm.sBPF.Prog.Seed → svm.sBPF.Prog.Seed → Bool
+eqSd (svm.sBPF.Prog.sVal a0) (svm.sBPF.Prog.sVal b0) = eqV a0 b0
+eqSd (svm.sBPF.Prog.sKey a0) (svm.sBPF.Prog.sKey b0) = eqb a0 b0
+eqSd (svm.sBPF.Prog.sFld a0 a1 a2) (svm.sBPF.Prog.sFld b0 b1 b2) = eqb a0 b0 && eqb a1 b1 && eqb a2 b2
+eqSd (svm.sBPF.Prog.sIxd a0 a1) (svm.sBPF.Prog.sIxd b0 b1) = eqb a0 b0 && eqb a1 b1
+eqSd x y = false
+
+pub eqSd-ok : (x y : svm.sBPF.Prog.Seed) → eqSd x y ≡ true → x ≡ y
+unfolding eqSd
+eqSd-ok (svm.sBPF.Prog.sVal a0) (svm.sBPF.Prog.sVal b0) h = rw (eqV-ok a0 b0 h) refl
+eqSd-ok (svm.sBPF.Prog.sKey a0) (svm.sBPF.Prog.sKey b0) h = rw (eqN a0 b0 h) refl
+eqSd-ok (svm.sBPF.Prog.sFld a0 a1 a2) (svm.sBPF.Prog.sFld b0 b1 b2) h = rw (eqN a0 b0 (and-l (and-l h)), eqN a1 b1 (and-r2 (and-l h)), eqN a2 b2 (and-r2 h)) refl
+eqSd-ok (svm.sBPF.Prog.sIxd a0 a1) (svm.sBPF.Prog.sIxd b0 b1) h = rw (eqN a0 b0 (and-l h), eqN a1 b1 (and-r2 h)) refl
+eqSd-ok x y h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqDF : svm.sBPF.Prog.DField → svm.sBPF.Prog.DField → Bool
+eqDF (svm.sBPF.Prog.dv a0 a1) (svm.sBPF.Prog.dv b0 b1) = eqb a0 b0 && eqV a1 b1
+eqDF (svm.sBPF.Prog.dk a0) (svm.sBPF.Prog.dk b0) = eqK a0 b0
+eqDF x y = false
+
+pub eqDF-ok : (x y : svm.sBPF.Prog.DField) → eqDF x y ≡ true → x ≡ y
+unfolding eqDF
+eqDF-ok (svm.sBPF.Prog.dv a0 a1) (svm.sBPF.Prog.dv b0 b1) h = rw (eqN a0 b0 (and-l h), eqV-ok a1 b1 (and-r2 h)) refl
+eqDF-ok (svm.sBPF.Prog.dk a0) (svm.sBPF.Prog.dk b0) h = rw (eqK-ok a0 b0 h) refl
+eqDF-ok x y h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqLD : List svm.sBPF.Prog.DField → List svm.sBPF.Prog.DField → Bool
+eqLD [] [] = true
+eqLD (x ∷ xs) (y ∷ ys) = eqDF x y && eqLD xs ys
+eqLD xs ys = false
+
+pub eqLD-ok : (xs ys : List svm.sBPF.Prog.DField) → eqLD xs ys ≡ true → xs ≡ ys
+unfolding eqLD
+eqLD-ok [] [] h = refl
+eqLD-ok (x ∷ xs) (y ∷ ys) h = rw (eqDF-ok x y (and-l h), eqLD-ok xs ys (and-r2 h)) refl
+eqLD-ok xs ys h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqLS : List svm.sBPF.Prog.Seed → List svm.sBPF.Prog.Seed → Bool
+eqLS [] [] = true
+eqLS (x ∷ xs) (y ∷ ys) = eqSd x y && eqLS xs ys
+eqLS xs ys = false
+
+pub eqLS-ok : (xs ys : List svm.sBPF.Prog.Seed) → eqLS xs ys ≡ true → xs ≡ ys
+unfolding eqLS
+eqLS-ok [] [] h = refl
+eqLS-ok (x ∷ xs) (y ∷ ys) h = rw (eqSd-ok x y (and-l h), eqLS-ok xs ys (and-r2 h)) refl
+eqLS-ok xs ys h = svm.sBPF.CorrectI.ff h
+
+unfoldable pub eqP : svm.sBPF.Prog.Prog → svm.sBPF.Prog.Prog → Bool
+eqP svm.sBPF.Prog.skip svm.sBPF.Prog.skip = true
+eqP (svm.sBPF.Prog.seq a0 a1) (svm.sBPF.Prog.seq b0 b1) = eqP a0 b0 && eqP a1 b1
+eqP (svm.sBPF.Prog.set a0 a1) (svm.sBPF.Prog.set b0 b1) = eqb a0 b0 && eqV a1 b1
+eqP (svm.sBPF.Prog.ite a0 a1 a2) (svm.sBPF.Prog.ite b0 b1 b2) = eqV a0 b0 && eqP a1 b1 && eqP a2 b2
+eqP (svm.sBPF.Prog.fail a0) (svm.sBPF.Prog.fail b0) = eqb a0 b0
+eqP (svm.sBPF.Prog.wfld a0 a1 a2 a3) (svm.sBPF.Prog.wfld b0 b1 b2 b3) = eqb a0 b0 && eqb a1 b1 && eqV a2 b2 && eqV a3 b3
+eqP (svm.sBPF.Prog.wkey a0 a1 a2) (svm.sBPF.Prog.wkey b0 b1 b2) = eqb a0 b0 && eqb a1 b1 && eqK a2 b2
+eqP (svm.sBPF.Prog.wlam a0 a1) (svm.sBPF.Prog.wlam b0 b1) = eqb a0 b0 && eqV a1 b1
+eqP (svm.sBPF.Prog.loop a0 a1 a2) (svm.sBPF.Prog.loop b0 b1 b2) = eqb a0 b0 && eqb a1 b1 && eqP a2 b2
+eqP (svm.sBPF.Prog.clock a0 a1) (svm.sBPF.Prog.clock b0 b1) = eqb a0 b0 && eqb a1 b1
+eqP (svm.sBPF.Prog.log5 a0 a1 a2 a3 a4) (svm.sBPF.Prog.log5 b0 b1 b2 b3 b4) = eqV a0 b0 && eqV a1 b1 && eqV a2 b2 && eqV a3 b3 && eqV a4 b4
+eqP (svm.sBPF.Prog.invoke a0 a1 a2 a3) (svm.sBPF.Prog.invoke b0 b1 b2 b3) = eqb a0 b0 && eqLM a1 b1 && eqLD a2 b2 && eqLS a3 b3
+eqP x y = false
+
+pub eqP-ok : (x y : svm.sBPF.Prog.Prog) → eqP x y ≡ true → x ≡ y
+unfolding eqP
+eqP-ok svm.sBPF.Prog.skip svm.sBPF.Prog.skip h = refl
+eqP-ok (svm.sBPF.Prog.seq a0 a1) (svm.sBPF.Prog.seq b0 b1) h = rw (eqP-ok a0 b0 (and-l h), eqP-ok a1 b1 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.set a0 a1) (svm.sBPF.Prog.set b0 b1) h = rw (eqN a0 b0 (and-l h), eqV-ok a1 b1 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.ite a0 a1 a2) (svm.sBPF.Prog.ite b0 b1 b2) h = rw (eqV-ok a0 b0 (and-l (and-l h)), eqP-ok a1 b1 (and-r2 (and-l h)), eqP-ok a2 b2 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.fail a0) (svm.sBPF.Prog.fail b0) h = rw (eqN a0 b0 h) refl
+eqP-ok (svm.sBPF.Prog.wfld a0 a1 a2 a3) (svm.sBPF.Prog.wfld b0 b1 b2 b3) h = rw (eqN a0 b0 (and-l (and-l (and-l h))), eqN a1 b1 (and-r2 (and-l (and-l h))), eqV-ok a2 b2 (and-r2 (and-l h)), eqV-ok a3 b3 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.wkey a0 a1 a2) (svm.sBPF.Prog.wkey b0 b1 b2) h = rw (eqN a0 b0 (and-l (and-l h)), eqN a1 b1 (and-r2 (and-l h)), eqK-ok a2 b2 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.wlam a0 a1) (svm.sBPF.Prog.wlam b0 b1) h = rw (eqN a0 b0 (and-l h), eqV-ok a1 b1 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.loop a0 a1 a2) (svm.sBPF.Prog.loop b0 b1 b2) h = rw (eqN a0 b0 (and-l (and-l h)), eqN a1 b1 (and-r2 (and-l h)), eqP-ok a2 b2 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.clock a0 a1) (svm.sBPF.Prog.clock b0 b1) h = rw (eqN a0 b0 (and-l h), eqN a1 b1 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.log5 a0 a1 a2 a3 a4) (svm.sBPF.Prog.log5 b0 b1 b2 b3 b4) h = rw (eqV-ok a0 b0 (and-l (and-l (and-l (and-l h)))), eqV-ok a1 b1 (and-r2 (and-l (and-l (and-l h)))), eqV-ok a2 b2 (and-r2 (and-l (and-l h))), eqV-ok a3 b3 (and-r2 (and-l h)), eqV-ok a4 b4 (and-r2 h)) refl
+eqP-ok (svm.sBPF.Prog.invoke a0 a1 a2 a3) (svm.sBPF.Prog.invoke b0 b1 b2 b3) h = rw (eqN a0 b0 (and-l (and-l (and-l h))), eqLM-ok a1 b1 (and-r2 (and-l (and-l h))), eqLD-ok a2 b2 (and-r2 (and-l h)), eqLS-ok a3 b3 (and-r2 h)) refl
+eqP-ok x y h = svm.sBPF.CorrectI.ff h
+

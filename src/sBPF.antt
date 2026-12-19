@@ -4,6 +4,7 @@ pub mod Load
 pub mod Prog
 pub mod Host
 pub mod Compile
+pub mod ProgEq
 pub mod ProcC
 pub mod Elf
 pub mod ElfRt
