@@ -178,18 +178,18 @@ Oracle, 33 cases: 33/33 identical to `oracleElf` and to lean's `oracle_adapter.s
 | | `compile` | `compileOpt` | lean-svm |
 |---|---|---|---|
 | InitAdapter success | 3,607–4,060 | **1,029–1,271** | 722–843 |
-| total CU, 33 cases | 56,572 | 20,069 | 14,713 |
-| ELF | 24,960 B | **17,048 B** | 25,152 B |
+| total CU, 33 cases | 56,572 | 20,021 | 14,713 |
+| ELF | 24,960 B | **16,632 B** | 25,152 B |
 
 Insurance, 104 cases: 104/104 identical to `compile`, and 102/104 vs lean (the same two Lean-side edges).
 
 | | `compileOpt` | lean-svm |
 |---|---|---|
-| CloseReceipt | **374** | 408 |
-| CancelWithdraw | **405** | 431 |
-| RequestWithdraw, 64-bit | 669–770 | 731–766 |
-| RequestWithdraw, 128-bit | 1,195–1,254 | 910–939 |
-| ELF | 17,080 B | 28,056 B |
+| CloseReceipt | **370** | 408 |
+| CancelWithdraw | **401** | 431 |
+| RequestWithdraw, 64-bit | 647–716 | 731–766 |
+| RequestWithdraw, 128-bit | 1,141–1,200 | 910–939 |
+| ELF | 15,024 B | 28,056 B |
 
 ## The full InsuranceModule, and outlining
 
@@ -219,15 +219,30 @@ statement once, as a shared block, and replaces each copy with a call site.
 | full InsuranceModule | ELF | Deposit | Withdraw | InitPool | identical |
 |---|---|---|---|---|---|
 | `insFullElf` (plain compile) | 173,712 B | | | | — |
-| `insFullOptElf` | 100,632 B | 4,546 | 4,611 | 4,529 | 73/73 CPI, 104/104 |
-| `insFullShareElf`: alias checks 1–9 shared, block facts fN(k+1) | **87,552 B** | 4,606 | 4,674 | 4,565 | 73/73 CPI, 104/104 |
+| `insFullOptElf` (no sharing) | 97,096 B | 4,418 | 4,483 | 4,465 | 73/73 CPI, 104/104 |
+| `insFullShareElf`: alias checks 1–9 and mulDivF's body shared | **60,320 B** | **4,484** | **4,555** | **4,501** | 73/73 CPI (= lean r16), 104/104 |
 | lean r16 | 28,056 B | 4,561 | 4,662 | 4,503 | |
 
-**Size.** Most of the remaining size is the five mulDivF expansions (~960 instructions each) and the four wInvoke
-variants. Their call sites are not identical Progs, because each mulDivF uses different locals and each wInvoke has
-different seeds. Sharing them needs InsFull, which is antt-sbf's file, to call them in one shape:
-- arguments moved through fixed locals
-- the delay seed chosen by one `ite` around two invokes
+- **mulDivF.** It copies its arguments to locals 56–58 and runs one argument-free body, `mdCore` (`mulDivF0` on 56–59).
+  - So every call contains the same statement, and the Share selector picks it up without changing InsFull.
+  - `mulDivF-ok`'s statement is unchanged. It comes from `mulDivF0-ok` at 16–19 by renaming:
+    - `Opt/Rename.exec-rn` with the swap 16–19 ↔ 56–59
+    - the body's frame: `Frame.belP-ok`, since it mentions no local ≥ 56
+- **Key-compare checks.** These are fused in `Keq.keqL`:
+  - the first address goes to r3 instead of a stack temporary;
+  - the word tests jump past the failure, with no 0/1 value.
+  - Used by every alias check, via `leafK` and `sc-ok`.
+- **Proof status for InsFull.** The sharing checks hold by `refl` on the InsFull table (`insFullShare-sites`, `insFullShare-lay`). The end-to-end theorem waits for `invoke` to be `wfP`.
+
+**Size.** What remains, in instructions:
+- Withdraw's four wInvoke variants: 1,308.
+- InitPool's two sysSigned groups (four invokes each): 377 + 401.
+- The alias blocks: 1,081.
+- mdCore: 822.
+
+The invoke variants differ only in literal seeds, so sharing them needs InsFull (antt-sbf's file) to take the tag
+from a local and choose the delay seed with one `ite` around two invokes. Each invoke goes through `cp` (about 95
+instructions). An optimized invoke emitter would need antt-sbf's invoke proof first.
 
 ## Remaining gap and next steps
 
