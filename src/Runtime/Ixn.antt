@@ -338,7 +338,7 @@ post-frame ix n0 o pre live db' L h k nw = post-readonly ix n0 o pre live db' L 
 
 -- (6) Trace's `ForeignOk` (what any non-registry program may do to registry accounts) holds of every
 -- sBPF instruction of a program outside the registry — a CONSEQUENCE of Agave's rules, here for one
--- instruction without CPIs (`Runtime.Invoke` lifts it over CPIs)
+-- instruction without CPIs (lifting it over CPIs needs the CPI account sync, not yet modeled)
 pub post-foreignOk : (w : svm.Trace.World) (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → mem ix.prog w.regIds ≡ false
   → LiveOf ix pre live → postIx ix n0 o live ≡ ok db' → svm.Trace.ForeignOk w pre db'
 post-foreignOk w ix n0 o pre live db' nreg L h = record

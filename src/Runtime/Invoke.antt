@@ -1,7 +1,7 @@
 -- Cross-program invocation checks (Agave 4.3.2; solana-program-runtime cpi.rs:773-891 `cpi_common`,
 -- invoke_context.rs:275-304 `push`, 349-496 `prepare_next_cpi_instruction`), C and Rust ABI alike:
 --   1. limits: at most 255 metas, 10240 bytes of data, 16 signer seed lists, 255 account infos
---      (CpiError → ProgramFailedToComplete);
+--      (CpiError → ProgramFailedToComplete) — of these only the 16 signer lists are in `cpiChecks`;
 --   2. signer seeds → PDAs derived with the CALLER's program id (`Runtime.Pda.create`): more than 16
 --      seeds is MaxSeedLengthExceeded, a seed over 32 bytes or a curve point ProgramFailedToComplete;
 --   3. every meta's key must be an account of the caller's instruction (MissingAccount); with the
@@ -12,10 +12,13 @@
 --      (direct self-recursion; A→B→A is ReentrancyNotAllowed); the stack holds at most 5
 --      instructions (top level + 4 nested CPIs: SIMD-0268's limit of 8 is NOT active on mainnet)
 --      (CallDepth).
--- The callee's instruction then has exactly the merged privileges; its account changes obey the
--- per-instruction rules of `Runtime.Ixn` with the CALLEE's program id; the caller's view is updated
--- only for accounts the callee got writable. Proved: no privilege escalation (`priv-ok`), the
--- signer rule of `svm.Trace.sigOk`, and that a CPI never signs for another program's PDA.
+-- Not in `cpiChecks` (documented in docs/RUNTIME.md): the meta/data/info count limits,
+-- `check_authorized_program` (loaders and precompiles cannot be invoked), account-info lookup
+-- (MissingAccount), the account sync before and after the callee, the UnbalancedInstruction
+-- check at push, the 64-instruction trace limit. Proved here: no privilege escalation
+-- (`cpi-writable`, `cpi-signer`), no reentrancy (`cpi-reentry`), the signer rule of
+-- `svm.Trace.sigOk` (`cpi-sigOk`), and that a CPI never signs for another program's PDA absent a
+-- SHA-256 collision (`signPdas-foreign`).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌
 from native.Bool use leb, eqb, eqb-eq-true_iff
 from native.List use length
@@ -26,7 +29,7 @@ from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from std.Logic use ◌⊎◌, inl, inr
 from svm.Account use Ix, mem, Res, ok, err, bind, eqb-refl
 from svm.Runtime.Err use MISSING_ACCOUNT, PRIVILEGE_ESCALATION, REENTRANCY_NOT_ALLOWED, CALL_DEPTH, MAX_SEED_LENGTH_EXCEEDED, PROGRAM_FAILED_TO_COMPLETE
-from svm.Runtime.Pda use Sha, create, pda, seedsOk, pda-prog
+from svm.Runtime.Pda use Sha, NoCollision, create, pda, pdaBytes, seedsOk, pda-prog
 
 pub record Meta : Type 0 where
   pub key : ℕ
@@ -183,14 +186,16 @@ signPdas-ok S me (ss ∷ r) ps h k m = go (leb (length ss) 16) refl (create S ss
         go2 qs true u ih2 pa m3 = rw ((eqb-eq-true_iff k a).0 u) pa
         go2 qs false u ih2 pa m3 = ih2 (unfold mem in grind_qf (m3, u))
 
--- A CPI NEVER SIGNS FOR ANOTHER PROGRAM'S PDA (any seeds): from the injectivity assumption on SHA-256
+-- A CPI NEVER SIGNS FOR ANOTHER PROGRAM'S PDA (any seeds), unless SHA-256 collides between that
+-- PDA's preimage and the preimage of one the caller derives
 pub signPdas-foreign : (S : Sha) (me q : ℕ) (seeds : List (List (List ℕ))) (ps : List ℕ) → signPdas S me seeds ≡ ok ps
-  → me < 2 ^ 256 → q < 2 ^ 256 → (q ≡ me → ⊥) → (ss : List (List ℕ)) → mem (pda S ss q) ps ≡ false
-signPdas-foreign S me q seeds ps h hm hq ne ss = go (mem (pda S ss q) ps) refl
+  → me < 2 ^ 256 → q < 2 ^ 256 → (q ≡ me → ⊥) → (ss : List (List ℕ))
+  → ((ss' : List (List ℕ)) → NoCollision S (pdaBytes ss q) (pdaBytes ss' me)) → mem (pda S ss q) ps ≡ false
+signPdas-foreign S me q seeds ps h hm hq ne ss nc = go (mem (pda S ss q) ps) refl
   where
     go : (t : Bool) → mem (pda S ss q) ps ≡ t → mem (pda S ss q) ps ≡ false
     go false t = t
-    go true t = let d = signPdas-ok S me seeds ps h (pda S ss q) t in absurd (ne (pda-prog S ss d.0 q me hq hm d.3))
+    go true t = let d = signPdas-ok S me seeds ps h (pda S ss q) t in absurd (ne (pda-prog S ss d.0 q me (nc d.0) hq hm d.3))
 
 -- what a CPI that passed every check has established
 pub record CpiOk (S : Sha) (stack : List ℕ) (caller : Ix) (cid : ℕ) (ms : List Meta) (seeds : List (List (List ℕ))) : Type 0 where

@@ -1,18 +1,20 @@
 -- Program-derived addresses (solana-address 2.7.0 syscalls.rs:392-423, solana-syscalls 4.3.2
--- lib.rs:795-910). SHA-256 is NOT modeled: it is a parameter `Sha` with two properties stated as
--- named TRUST ASSUMPTIONS (record fields, no axioms): its values are 256-bit numbers, and it is
--- injective (idealized collision resistance). The Ed25519 curve test is a parameter too.
+-- lib.rs:795-910). SHA-256 is NOT modeled: it is a parameter `Sha` whose one stated property is
+-- that its values are 256-bit numbers (`Sha` is inhabited, e.g. by a constant). Collision
+-- resistance is NOT a field (an injective map into 256-bit numbers does not exist): a theorem that
+-- needs it takes, as a named hypothesis, that the two concrete preimages it compares do not
+-- collide (`NoCollision`). The Ed25519 curve test is a parameter too.
 --   address = sha256(seed_0 ‖ … ‖ seed_n ‖ program_id ‖ "ProgramDerivedAddress"), refused when the
 --   result is a curve point; at most 16 seeds of at most 32 bytes;
 --   try_find_program_address appends one bump byte, trying 255 DOWN TO 1 (bump 0 is never tried
 --   by the syscall, unlike the off-chain helper), and charges 1500 CU per attempt.
--- Proved here: an address derived for program p determines p (`pda-prog`): no seeds make a PDA of
--- one program a PDA of another.
+-- Proved here: unless SHA-256 collides on the two preimages, an address derived for program p
+-- determines p (`pda-prog`): no seeds make a PDA of one program a PDA of another.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌
 from native.Bool use leb
 from native.List use length, drop, take, length-append, take_left
 from native.Nat use add-zero
-from std.Bool use Bool, true, cond, ◌&&◌, not
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, some, none
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
@@ -21,10 +23,16 @@ from svm.Bytes use le, rd, rd-le, length-le, drop-app
 pub record Sha : Type 0 where
   pub h : List ℕ → ℕ
   pub onCurve : ℕ → Bool
-  -- TRUST ASSUMPTION: a SHA-256 value is a 256-bit number
+  -- a SHA-256 value is a 256-bit number
   pub lt : (a : List ℕ) → h a < 2 ^ 256
-  -- TRUST ASSUMPTION (idealized collision resistance): equal hashes come from equal inputs
-  pub inj : (a b : List ℕ) → h a ≡ h b → a ≡ b
+
+-- `Sha` is inhabited, so no theorem over it is vacuous
+pub sha-inhabited : Sha
+sha-inhabited = record { h = λ a. 0; onCurve = λ k. false; lt = λ a. omega }
+
+-- TRUST ASSUMPTION, per use: the inputs `a` and `b` do not collide under SHA-256
+abbrev pub NoCollision : Sha → List ℕ → List ℕ → Type 0
+NoCollision S a b = S.h a ≡ S.h b → a ≡ b
 
 -- "ProgramDerivedAddress"
 abbrev pub MARKER : List ℕ
@@ -77,11 +85,13 @@ app-tail x y x' y' e l =
 pub take-le : (p : ℕ) (t : List ℕ) → take 32 (le 32 p ++ t) ≡ le 32 p
 take-le p t = rw (length-le 32 p) at (take_left (le 32 p) t)
 
--- A PDA DETERMINES ITS PROGRAM: equal addresses derived for programs p and p' (any seeds) mean p = p'
-pub pda-prog : (S : Sha) (ss ss' : List (List ℕ)) (p p' : ℕ) → p < 2 ^ 256 → p' < 2 ^ 256 → pda S ss p ≡ pda S ss' p' → p ≡ p'
+-- A PDA DETERMINES ITS PROGRAM: equal addresses derived for programs p and p' (any seeds) mean
+-- p = p', unless SHA-256 collides on the two preimages
+pub pda-prog : (S : Sha) (ss ss' : List (List ℕ)) (p p' : ℕ) → NoCollision S (pdaBytes ss p) (pdaBytes ss' p')
+  → p < 2 ^ 256 → p' < 2 ^ 256 → pda S ss p ≡ pda S ss' p' → p ≡ p'
 unfolding pda pdaBytes
-pda-prog S ss ss' p p' hp hp' h =
-  let e : cat ss ++ (le 32 p ++ MARKER) ≡ cat ss' ++ (le 32 p' ++ MARKER) = S.inj _ _ h in
+pda-prog S ss ss' p p' nc hp hp' h =
+  let e : cat ss ++ (le 32 p ++ MARKER) ≡ cat ss' ++ (le 32 p' ++ MARKER) = nc h in
   let t : le 32 p ++ MARKER ≡ le 32 p' ++ MARKER =
     app-tail (cat ss) (le 32 p ++ MARKER) (cat ss') (le 32 p' ++ MARKER) e (rw (length-append (le 32 p) MARKER, length-append (le 32 p') MARKER, length-le 32 p, length-le 32 p') refl) in
   let u : le 32 p ≡ le 32 p' = sym (take-le p MARKER) ∙ ap (take 32) t ∙ take-le p' MARKER in
