@@ -2,8 +2,8 @@
 -- code never faults. Syscall-free pieces are lifted from the reference machine whose host refuses
 -- everything (svm.sBPF.RtLift.refCfgZ: the runtime's run is the reference's, exactly); clock and
 -- log5 are the runtime host's own (rtHost-clock / rtHost-log64, given their 140 / 100 CU).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, eqb
 from native.List use length
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
@@ -179,3 +179,265 @@ logS {K = K} S X code ro cp a b c d f o cl db L wx wf kk h =
     nofault : (A : Db) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → (((⊥ × FA X cl A db) × (svm.sBPF.RtLift.RtIA X cp A t.hs × (K ≤ t.hs.hs.cu))) ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × ⊥)) → FailI true X (log5 a b c d f) db L t
     nofault A t (inl z) = absurd z.0.0
     nofault A t (inr f) = absurd f.1
+
+-- ---- the table flag along a split of an invoke-free piece
+pub postCl-ni : (cl : Bool) (p : Prog) → svm.sBPF.Opt.Fast.noInv p ≡ true → postCl cl p ≡ (cl && pureP p)
+unfolding postCl svm.sBPF.Opt.Fast.noInv
+postCl-ni cl (seq a b) h = rw h refl
+postCl-ni cl (ite v a b) h = rw h refl
+postCl-ni cl (invoke pid ms ds sd) h = ff h
+postCl-ni cl skip h = refl
+postCl-ni cl (set n v) h = refl
+postCl-ni cl (fail c) h = refl
+postCl-ni cl (wfld i w o v) h = refl
+postCl-ni cl (wkey i o r) h = refl
+postCl-ni cl (wlam i v) h = refl
+postCl-ni cl (loop n k b) h = refl
+postCl-ni cl (clock a b) h = refl
+postCl-ni cl (log5 a b c d f) h = refl
+
+pub and-l2 : {a b : Bool} → (a && b) ≡ true → a ≡ true
+and-l2 {a = true} e = refl
+and-l2 {a = false} e = e
+
+pub and-r2 : {a b : Bool} → (a && b) ≡ true → b ≡ true
+and-r2 {a = true} e = e
+and-r2 {a = false} e = ff e
+
+pub assoc3 : (a b c : Bool) → ((a && b) && c) ≡ (a && (b && c))
+assoc3 true b c = refl
+assoc3 false b c = refl
+
+pub dist3 : (a b c : Bool) → (a && (b && c)) ≡ ((a && b) && (a && c))
+dist3 true b c = refl
+dist3 false b c = refl
+
+pub pc-seq-all : (cl : Bool) (a b : Prog) → postCl cl (seq a b) ≡ postCl (postCl cl a) b
+unfolding svm.sBPF.Opt.Fast.noInv pureP
+pc-seq-all cl a b = svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (seq a b))
+  (λ e. postCl-ni cl (seq a b) e ∙ sym (assoc3 cl (pureP a) (pureP b))
+     ∙ ap (λ x. x && pureP b) (sym (postCl-ni cl a (and-l2 e))) ∙ sym (postCl-ni (postCl cl a) b (and-r2 {a = svm.sBPF.Opt.Fast.noInv a} e)))
+  (λ e. svm.sBPF.CorrectI.pc-seq cl a b e)
+
+pub pc-ite-all : (cl : Bool) (v : svm.sBPF.Prog.Val) (a b : Prog) → postCl cl (ite v a b) ≡ (postCl cl a && postCl cl b)
+unfolding svm.sBPF.Opt.Fast.noInv pureP
+pc-ite-all cl v a b = svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (ite v a b))
+  (λ e. postCl-ni cl (ite v a b) e ∙ dist3 cl (pureP a) (pureP b)
+     ∙ sym (rw (postCl-ni cl a (and-l2 e), postCl-ni cl b (and-r2 {a = svm.sBPF.Opt.Fast.noInv a} e)) refl))
+  (λ e. svm.sBPF.CorrectI.pc-ite cl v a b e)
+
+-- ---- THE PROGRAMS: syscall-free invoke-free pieces as compile-ok takes them, clock / log5 alone
+abbrev pub lf : Prog → Bool
+lf p = svm.sBPF.Opt.Fast.noInv p && not (svm.sBPF.CorrectP.hasSys p)
+
+unfoldable pub okS : Bool → Prog → Bool
+okS cl (seq a b) = cond (lf (seq a b)) (svm.sBPF.CorrectP.wfP (seq a b)) (okS cl a && okS (postCl cl a) b)
+okS cl (ite v a b) = cond (lf (ite v a b)) (svm.sBPF.CorrectP.wfP (ite v a b))
+  (svm.sBPF.Correct.wfV v 0 && (ltb (suc (length (svm.sBPF.Compile.cp a))) 32768 && (ltb (length (svm.sBPF.Compile.cp b)) 32768 && (okS cl a && okS cl b))))
+okS cl (clock a b) = svm.sBPF.CorrectP.wfP (clock a b)
+okS cl (log5 a b c d f) = svm.sBPF.CorrectP.wfP (log5 a b c d f)
+okS cl (invoke pid ms ds sd) = cl && svm.sBPF.CorrectI.wfInvB pid ms ds sd
+okS cl p = lf p && svm.sBPF.CorrectP.wfP p
+
+-- no invoke on the path the program takes (path-sensitive, as CorrectI.CallOkI)
+unfoldable pub NoInvAt : svm.sBPF.Sim.Ctx → Prog → Db → svm.sBPF.Prog.Loc → Type 0
+NoInvAt X (seq a b) db L = NoInvAt X a db L × ((r : PS) → exec (svm.sBPF.Sim.envOf X) a (db, L) ≡ ok r → NoInvAt X b r.0 r.1)
+NoInvAt X (ite v a b) db L = (x : ℕ) → svm.sBPF.Prog.ev (svm.sBPF.Sim.envOf X) db L v ≡ ok x → cond (eqb x 0) (NoInvAt X b db L) (NoInvAt X a db L)
+NoInvAt X (invoke pid ms ds sd) db L = ⊥
+NoInvAt X p db L = svm.sBPF.Isa.One
+
+pub lf-split : (p : Prog) → lf p ≡ true → (svm.sBPF.Opt.Fast.noInv p ≡ true) × (svm.sBPF.CorrectP.hasSys p ≡ false)
+lf-split p e = (and-l2 e, go (svm.sBPF.CorrectP.hasSys p) (and-r2 {a = svm.sBPF.Opt.Fast.noInv p} e))
+  where
+    go : (b : Bool) → not b ≡ true → b ≡ false
+    go true h = ff h
+    go false h = refl
+
+pub leafS2 : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn) (ro : List ℕ) (cp : CPT) (p : Prog) (o : ℕ) (cl : Bool)
+  (db : Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.Correct.WfX X → lf p ≡ true → svm.sBPF.CorrectP.wfP p ≡ true
+  → svm.sBPF.Hoare.In (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp p)
+  → svm.sBPF.Hoare.Spec (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp p) (PreI true K X cp cl db L) (PostI true K X cp cl p db L) (FailI true X p db L)
+leafS2 S X code ro cp p o cl db L wx e wf h = let q = lf-split p e in leafS S X code ro cp p o cl db L wx wf q.1 (postCl-ni cl p q.0) h
+
+-- ==== STRICT: with costP p compute units, the compiled code of p (no invoke on its path) never faults
+pub cpS-ok : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn) (cp : CPT)
+  (p : Prog) (o : ℕ) (cl : Bool) (db : Db) (L : svm.sBPF.Prog.Loc)
+  → svm.sBPF.Correct.WfX X → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → NoInvAt X p db L → okS cl p ≡ true → costP p ≤ K
+  → svm.sBPF.Hoare.In (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp p)
+  → svm.sBPF.Hoare.Spec (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp p) (PreI true K X cp cl db L) (PostI true K X cp cl p db L) (FailI true X p db L)
+unfolding okS NoInvAt svm.sBPF.Compile.cp costP
+cpS-ok {K = K} S ro X code cp (seq a b) o cl db L wx hs ht ck okh kb h =
+  let C2 = svm.Runtime.sBPFHost.rtCfg S code ro in
+  svm.sBPF.Tail.by-cases (lf (seq a b))
+    (λ e. leafS2 S X code ro cp (seq a b) o cl db L wx e (svm.sBPF.CorrectI.cond-t _ _ _ _ e okh) h)
+    (λ e. let o2 = svm.sBPF.CorrectI.cond-f _ _ _ _ e okh in
+      svm.sBPF.CorrectI.seqI S code ro X cp cl a b o db L (pc-seq-all cl a b)
+        (cpS-ok {K = K} S ro X code cp a o cl db L wx hs ht ck.0 (and-l2 o2) (omega kb) (svm.sBPF.Hoare.in-l C2 o (svm.sBPF.Compile.cp a) (svm.sBPF.Compile.cp b) h))
+        (λ r ea. cpS-ok {K = K - costP a} S ro X code cp b (o + length (svm.sBPF.Compile.cp a)) (postCl cl a) r.0 r.1 wx hs ht (ck.1 r ea) (and-r2 {a = okS cl a} o2) (omega kb)
+           (svm.sBPF.Hoare.in-r C2 o (svm.sBPF.Compile.cp a) (svm.sBPF.Compile.cp b) h)))
+cpS-ok {K = K} S ro X code cp (ite v a b) o cl db L wx hs ht ck okh kb h =
+  let C2 = svm.Runtime.sBPFHost.rtCfg S code ro in
+  svm.sBPF.Tail.by-cases (lf (ite v a b))
+    (λ e. leafS2 S X code ro cp (ite v a b) o cl db L wx e (svm.sBPF.CorrectI.cond-t _ _ _ _ e okh) h)
+    (λ e. let o2 = svm.sBPF.CorrectI.cond-f _ _ _ _ e okh in
+      let w1 = and-r2 {a = svm.sBPF.Correct.wfV v 0} o2 in
+      let w2 = and-r2 {a = ltb (suc (length (svm.sBPF.Compile.cp a))) 32768} w1 in
+      let w3 = and-r2 {a = ltb (length (svm.sBPF.Compile.cp b)) 32768} w2 in
+      let ci = svm.sBPF.CorrectI.cost-ite v a b in
+      let A : List svm.sBPF.Isa.Insn = svm.sBPF.Compile.cv v 0 in
+      let hB = svm.sBPF.Hoare.in-r C2 o A (svm.sBPF.Hoare.iteB svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (svm.sBPF.Compile.cp a) (svm.sBPF.Compile.cp b)) h in
+      svm.sBPF.CorrectI.iteI S code ro X cp cl v a b o db L wx hs ht (pc-ite-all cl v a b) (and-l2 o2)
+        ((native.Bool.ltb-eq-true_iff _ _).0 (and-l2 w1)) ((native.Bool.ltb-eq-true_iff _ _).0 (and-l2 w2)) h
+        (λ f. cpS-ok {K = K} S ro X code cp a (o + length A + 1) cl db L wx hs ht (svm.sBPF.CorrectI.cond-F (eqb f.0 0) _ _ (ck f.0 f.1) f.2) (and-l2 w3) (omega (ci.0, kb))
+          (svm.sBPF.Hoare.in-eq C2 _ _ _ (svm.sBPF.Hoare.in-l C2 (o + length A + 1) (svm.sBPF.Compile.cp a) _ (svm.sBPF.Hoare.in-r C2 (o + length A) [ svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.Compile.cp a))) ] _ hB)) refl))
+        (λ f. cpS-ok {K = K} S ro X code cp b (o + length A + 1 + length (svm.sBPF.Compile.cp a) + 1) cl db L wx hs ht (svm.sBPF.CorrectI.cond-T (eqb f.0 0) _ _ (ck f.0 f.1) f.2) (and-r2 {a = okS cl a} w3) (omega (ci.1, kb))
+          (svm.sBPF.Hoare.in-r C2 _ [ svm.sBPF.Isa.ja (length (svm.sBPF.Compile.cp b)) ] _
+            (svm.sBPF.Hoare.in-r C2 (o + length A + 1) (svm.sBPF.Compile.cp a) _ (svm.sBPF.Hoare.in-r C2 (o + length A) [ svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.Compile.cp a))) ] _ hB)))))
+cpS-ok S ro X code cp (clock a b) o cl db L wx hs ht ck okh kb h = clkS S X code ro cp a b o cl db L wx hs ht okh kb h
+cpS-ok S ro X code cp (log5 a b c d f) o cl db L wx hs ht ck okh kb h = logS S X code ro cp a b c d f o cl db L wx okh kb h
+cpS-ok S ro X code cp (invoke pid ms ds sd) o cl db L wx hs ht ck okh kb h = absurd ck
+cpS-ok S ro X code cp p o cl db L wx hs ht ck okh kb h =
+  leafS2 S X code ro cp p o cl db L wx (and-l2 okh) (and-r2 {a = lf p} okh) h
+
+-- ==== THE STRICT THEOREM: from a host state with at least costP p compute units, whose region table
+-- is Load's and whose table is the accounts, the compiled bytes of a program that takes no invoke
+-- HALT, with the program's result (accounts imaged, r0 = 0) or its error code: never an abort
+abbrev pub RtOutS : svm.sBPF.Sim.Ctx → Prog → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
+RtOutS X p t = (t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0)))
+
+pub out-s : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → svm.sBPF.CorrectI.OutR true X p t → RtOutS X p t
+out-s X p t (inl h) = h
+out-s X p t (inr f) = absurd f.1
+
+pub compile-ok-S : (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog) (cp : CPT) (h0 : svm.Runtime.sBPFHost.RtH)
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → NoInvAt X p X.db0 (λ m. 0) → okS true p ≡ true → costP p ≤ h0.hs.cu
+  → svm.sBPF.RtLift.RtIA X cp X.db0 h0
+  → (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.Hoare.Reach (svm.sBPF.CorrectI.CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOutS X p t
+unfolding svm.sBPF.Compile.compile svm.sBPF.Isa.fetch svm.sBPF.Isa.start svm.sBPF.Isa.startH
+compile-ok-S S ro X p cp h0 wx lam hs ht ck okh kb i0 =
+  let K = h0.hs.cu in
+  let C1 = svm.sBPF.RtLift.refCfgZ X (svm.sBPF.Compile.compile p) ro in
+  let C2 = svm.sBPF.CorrectI.CfgI S ro p in
+  let P = svm.sBPF.Compile.prologue in
+  let B = svm.sBPF.Compile.cp p in
+  let E : List svm.sBPF.Isa.Insn = [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ] in
+  let I0 : svm.Runtime.sBPFHost.RtH → Type 0 = λ hh. svm.sBPF.RtLift.RtIA X cp X.db0 hh × (K ≤ hh.hs.cu) in
+  let h : svm.sBPF.Hoare.In C2 0 (P ++ (B ++ E)) = λ j jl. ap (svm.sBPF.Isa.fetch C2.code) (native.Nat.zero-add j) in
+  let sm : svm.sBPF.Sim.Same X.db0 X.db0 = λ k. (refl, refl, refl, lam k) in
+  let s0 = svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0) in
+  let pr = svm.sBPF.Prologue.prologue-ok X C1 wx (svm.sBPF.RtLift.refCfgZ-ok X (svm.sBPF.Compile.compile p) ro) sm (svm.sBPF.Hoare.in-l C2 0 P (B ++ E) h) s0 refl (svm.sBPF.Prologue.start-ok X) in
+  let hB : svm.sBPF.Hoare.In C2 38 B = svm.sBPF.Hoare.in-l C2 38 B E (svm.sBPF.Hoare.in-r C2 0 P (B ++ E) h) in
+  let hE : svm.sBPF.Hoare.In C2 (38 + length B) E = svm.sBPF.Hoare.in-r C2 38 B E (svm.sBPF.Hoare.in-r C2 0 P (B ++ E) h) in
+  let nf : (svm.sBPF.Isa.run C1 pr.1.0 s0).stat ≡ svm.sBPF.Isa.faulted → ⊥ = λ f. svm.sBPF.CorrectI.run-nf pr.0 pr.3.0 (ap (λ x. x.stat) (sym pr.1.1) ∙ f) in
+  go pr (svm.sBPF.Lift.run-u C1 C2 I0 ⊥ refl refl (svm.sBPF.RtLift.iqZ S X (svm.sBPF.Compile.compile p) ro I0 (λ hh i. i.0.0)) (svm.sBPF.RtLift.hqZ S X (svm.sBPF.Compile.compile p) ro I0 ⊥)
+         pr.1.0 s0 h0 (i0, omega) nf) hB hE
+  where
+    go : (pr : (t : svm.sBPF.Isa.St) × svm.sBPF.Hoare.Reach (svm.sBPF.RtLift.refCfgZ X (svm.sBPF.Compile.compile p) ro) (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) t
+              × (t.pc ≡ 38) × svm.sBPF.Sim.Rep X X.db0 (λ m. 0) t)
+      → svm.sBPF.Lift.OkN (svm.sBPF.RtLift.refCfgZ X (svm.sBPF.Compile.compile p) ro) (svm.sBPF.CorrectI.CfgI S ro p) (λ hh. svm.sBPF.RtLift.RtIA X cp X.db0 hh × (h0.hs.cu ≤ hh.hs.cu)) ⊥
+           pr.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0
+      → svm.sBPF.Hoare.In (svm.sBPF.CorrectI.CfgI S ro p) 38 (svm.sBPF.Compile.cp p)
+      → svm.sBPF.Hoare.In (svm.sBPF.CorrectI.CfgI S ro p) (38 + length (svm.sBPF.Compile.cp p)) [ svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 0 (svm.sBPF.Isa.imm 0), svm.sBPF.Isa.exit ]
+      → (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.Hoare.Reach (svm.sBPF.CorrectI.CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOutS X p t
+    go pr (inr f) hB hE = absurd f.1
+    go pr (inl r) hB hE =
+      let u1 = svm.sBPF.Lift.up pr.0 r.0 in
+      let reach1 : svm.sBPF.Hoare.Reach (svm.sBPF.CorrectI.CfgI S ro p) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) u1 = (pr.1.0, r.1 ∙ ap (λ x. svm.sBPF.Lift.up x r.0) pr.1.1) in
+      let pre : PreI true h0.hs.cu X cp true X.db0 (λ m. 0) u1 =
+        (pr.3, r.2.0.0, r.2.0.1, (λ e. std.Path.subst (λ a. svm.sBPF.RtLift.AgB X.ix a X.db0) (sym r.2.0.2) (svm.sBPF.RtLift.agb-refl X.ix X.db0)), λ e. r.2.1) in
+      let body = cpS-ok {K = h0.hs.cu} S ro X (svm.sBPF.Compile.compile p) cp p 38 true X.db0 (λ m. 0) wx hs ht ck okh kb hB u1 pr.2 pre in
+      let e = svm.sBPF.CorrectI.epi-ok S ro X cp p _ body.0
+        (svm.sBPF.Hoare.reach-trans (svm.sBPF.CorrectI.CfgI S ro p) _ u1 body.0 reach1 body.1) body.2 hE in
+      (e.0, e.1, out-s X p e.0 e.2)
+
+pub outS-stop : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → RtOutS X p t → svm.sBPF.Lift.isRunning t.stat ≡ false
+unfolding svm.sBPF.Lift.isRunning
+outS-stop X p t h = rw h.0 refl
+
+-- ==== ON antt-rt's MACHINE: with at least costP p compute units, for all fuel past some N the run
+-- ends HALTED with the program's result or its error code (no abort), for a program taking no invoke
+pub runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog)
+  → c.code ≡ svm.sBPF.Compile.compile p → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → NoInvAt X p X.db0 (λ m. 0) → okS true p ≡ true → costP p ≤ cu
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × RtOutS X p t
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+unfolding svm.Runtime.Machine.runCode svm.sBPF.Isa.startH
+runCode-S S clk c call tx stack cu X p ec ee ek wx lam nx hs ht ck okh kb =
+  let CP = svm.Runtime.CpiGlue.rtCpi S call tx stack c.ro X.ix X.db0 in
+  let h0 : svm.Runtime.sBPFHost.RtH = record
+    { hs = record { cu = cu; prog = X.ix.prog; retProg = X.ix.prog; ret = []; clock = clk; logs = [] }
+    ; inOk = svm.Runtime.CpiGlue.regions X.ix X.db0 X.db0; acc = X.db0; cpi = CP
+    ; fault = svm.Runtime.CpiGlue.rtFaultCode X.ix X.db0 } in
+  let i0 : svm.sBPF.RtLift.RtIA X CP X.db0 h0 = ((svm.sBPF.RtLift.regions-inOk X.ix X.db0 nx, ek), refl, refl) in
+  let r = compile-ok-S S c.ro X p CP h0 wx lam hs ht ck okh kb i0 in
+  (r.1.0, r.0, r.2, λ m. rw (ec, ee) (ap (svm.Runtime.Machine.endM X.ix X.db0)
+     (svm.sBPF.Lift.run-past (svm.sBPF.CorrectI.CfgI S c.ro p) r.1.0 m _ (rw (r.1.1) (outS-stop X p r.0 r.2)) ∙ r.1.1)))
+
+-- ---- THE INSURANCE MODULE: its strict form, and an instruction for ops 3 / 4 / 5 takes no invoke
+pub insFull-okS : okS true svm.sBPF.InsFull.insFull ≡ true
+unfolding okS postCl pureP svm.sBPF.Opt.Fast.noInv svm.sBPF.CorrectP.hasSys svm.sBPF.CorrectI.wfInvB svm.sBPF.CorrectP.wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen svm.sBPF.CpiEnc.wfMs svm.sBPF.CpiEnc.wfDs svm.sBPF.CpiEnc.wfSd svm.sBPF.CpiEnc.simpleV svm.sBPF.InsFull.insFull svm.sBPF.InsFull.initP svm.sBPF.InsFull.depositP svm.sBPF.InsFull.withdrawP svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs
+insFull-okS = refl
+
+-- every instruction's compute bound: 30,100 (InitPool's three CPIs and its event)
+pub insFull-cost : costP svm.sBPF.InsFull.insFull ≡ 30100
+unfolding costP svm.sBPF.InsFull.insFull svm.sBPF.InsFull.initP svm.sBPF.InsFull.depositP svm.sBPF.InsFull.withdrawP svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs
+insFull-cost = refl
+
+pub noInv-at : (X : svm.sBPF.Sim.Ctx) (p : Prog) → svm.sBPF.Opt.Fast.noInv p ≡ true → (db : Db) (L : svm.sBPF.Prog.Loc) → NoInvAt X p db L
+unfolding svm.sBPF.Opt.Fast.noInv NoInvAt
+noInv-at X (seq a b) h db L = (noInv-at X a (and-l2 h) db L, λ r e. noInv-at X b (and-r2 {a = svm.sBPF.Opt.Fast.noInv a} h) r.0 r.1)
+noInv-at X (ite v a b) h db L = λ x e. svm.sBPF.Tail.by-cases (eqb x 0)
+  (λ q. std.Path.subst (λ c. cond c (NoInvAt X b db L) (NoInvAt X a db L)) (sym q) (noInv-at X b (and-r2 {a = svm.sBPF.Opt.Fast.noInv a} h) db L))
+  (λ q. std.Path.subst (λ c. cond c (NoInvAt X b db L) (NoInvAt X a db L)) (sym q) (noInv-at X a (and-l2 h) db L))
+noInv-at X (invoke pid ms ds sd) h db L = ff h
+noInv-at X skip h db L = svm.sBPF.Isa.u0
+noInv-at X (set n v) h db L = svm.sBPF.Isa.u0
+noInv-at X (fail c) h db L = svm.sBPF.Isa.u0
+noInv-at X (wfld i w o v) h db L = svm.sBPF.Isa.u0
+noInv-at X (wkey i o r) h db L = svm.sBPF.Isa.u0
+noInv-at X (wlam i v) h db L = svm.sBPF.Isa.u0
+noInv-at X (loop n k b) h db L = svm.sBPF.Isa.u0
+noInv-at X (clock a b) h db L = svm.sBPF.Isa.u0
+noInv-at X (log5 a b c d f) h db L = svm.sBPF.Isa.u0
+
+-- an instruction whose op byte is not 0, 1, 2 (CloseReceipt 3, RequestWithdraw 4, CancelWithdraw 5, or
+-- rejected) takes no invoke
+pub insFull-noInv : (X : svm.sBPF.Sim.Ctx) (n : ℕ) → svm.Bytes.rd 1 X.ix.ixd 0 ≡ n → 2 < n
+  → (db : Db) (L : svm.sBPF.Prog.Loc) → NoInvAt X svm.sBPF.InsFull.insFull db L
+unfolding svm.sBPF.InsFull.insFull svm.sBPF.Examples.seqs NoInvAt svm.sBPF.Prog.b2n svm.sBPF.Opt.Fast.noInv svm.sBPF.Ins.closeP svm.sBPF.Ins.requestP svm.sBPF.Ins.cancelP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP
+insFull-noInv X n op gt db L =
+  (noInv-at X (svm.sBPF.Examples.req (svm.sBPF.Ins.vle (svm.sBPF.Prog.lit 1) svm.sBPF.Prog.ixlen) svm.sBPF.Ins.E_IXDATA) refl db L,
+   λ r1 e1. (noInv-at X (set 0 (svm.sBPF.Prog.ixd 1 (svm.sBPF.Prog.lit 0))) refl r1.0 r1.1,
+   λ r2 e2. let o0 : r2.1 0 ≡ n = svm.sBPF.InsCpi.set-op X r1.0 r1.1 r2 e2 ∙ op in
+     let K : Prog → Type 0 = λ q. NoInvAt X q r2.0 r2.1 in
+     let E = svm.sBPF.Ins.veq (svm.sBPF.Prog.loc 0) in
+     let D3 : Prog = ite (E (svm.sBPF.Prog.lit 3)) svm.sBPF.Ins.closeP (ite (E (svm.sBPF.Prog.lit 4)) svm.sBPF.Ins.requestP
+       (ite (E (svm.sBPF.Prog.lit 5)) svm.sBPF.Ins.cancelP (svm.sBPF.Prog.fail svm.sBPF.Ins.E_INSTR))) in
+     let sk : (k : ℕ) (a b : Prog) → k < n → K b → K (ite (E (svm.sBPF.Prog.lit k)) a b) =
+       λ k a b lk kb x e.
+         let ex : x ≡ svm.sBPF.Prog.b2n (eqb n k) = svm.sBPF.CpiDec.ok-inj _ _ (sym e ∙ svm.sBPF.InsCpi.ev-op X r2.0 r2.1 k n o0) in
+         let z : eqb x 0 ≡ true = rw (ex, (native.Bool.eqb-eq-false_iff n k).1 (λ q. absurd (omega (lk, q)))) refl in
+         std.Path.subst (λ c. cond c (K b) (K a)) (sym z) kb in
+     let D2 : Prog = ite (E (svm.sBPF.Prog.lit 2)) svm.sBPF.InsFull.withdrawP D3 in
+     let D1 : Prog = ite (E (svm.sBPF.Prog.lit 1)) svm.sBPF.InsFull.depositP D2 in
+     (sk 0 svm.sBPF.InsFull.initP D1 (omega gt) (sk 1 svm.sBPF.InsFull.depositP D2 (omega gt) (sk 2 svm.sBPF.InsFull.withdrawP D3 gt (noInv-at X D3 refl r2.0 r2.1))),
+      λ r3 e3. svm.sBPF.Isa.u0)))
+
+-- ==== THE SHIPPED INSURANCE MODULE, ops 3 / 4 / 5 (and every rejected op byte past 2), on antt-rt's
+-- machine with at least 30,100 compute units: the run HALTS with the Prog handlers' result or their
+-- error code. No abort, no premise on any callee.
+pub insFull-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → 2 < svm.Bytes.rd 1 X.ix.ixd 0 → 30100 ≤ cu
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × RtOutS X svm.sBPF.InsFull.insFull t
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+insFull-runCode-S S clk c call tx stack cu X ec ee ek wx lam nx hs ht op kb =
+  runCode-S S clk c call tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
+    (insFull-noInv X (svm.Bytes.rd 1 X.ix.ixd 0) refl op X.db0 (λ m. 0)) insFull-okS (rw insFull-cost kb)
