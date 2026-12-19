@@ -525,3 +525,28 @@ insFull-okAt-wd X S tx stack op wc wa L z =
         (λ y ey. std.Path.subst (λ c. cond c (K D2) (K svm.sBPF.InsFull.depositP)) (sym (EV 1 y ey))
            (λ w ew. std.Path.subst (λ c. cond c (K D3) (K svm.sBPF.InsFull.withdrawP)) (sym (EV 2 w ew)) wk)),
       λ r3 e3. svm.sBPF.Isa.u0)))
+
+pub ixLen-op : (ix : Ix) (n : ℕ) → svm.Bytes.rd 1 ix.ixd 0 ≡ n → 0 < n → 1 ≤ svm.Account.ixLen ix
+unfolding svm.Bytes.rd svm.Bytes.byte
+ixLen-op ix n h hn = go ix.ixd h
+  where
+    go : (d : List ℕ) → svm.Bytes.rd 1 d 0 ≡ n → 1 ≤ native.List.length d
+    go [] q = absurd (omega (q, hn))
+    go (x ∷ xs) q = omega
+
+-- ==== WITHDRAW ON THE SHIPPED BYTES, NO ABORT: on antt-rt's machine, a Withdraw instruction with 30,100
+-- compute units, the payout CPI's stages passing (its PDA under S, privileges, transaction, stack, sizes):
+-- the bytes HALT with InsSpec.withdraw's result (the burn, the queue, the pool-signed Core payout) or its
+-- error, aborting only where it errs
+pub withdraw-runCode-S : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
+  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
+  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
+  → svm.Bytes.rd 1 X.ix.ixd 0 ≡ 2 → 30100 ≤ cu
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.callee) tx stack → WdAcc X S tx stack
+  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × svm.sBPF.InsS.OutG X (svm.sBPF.InsSpec.withdraw X.callee X.ix X.db0) t
+    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
+withdraw-runCode-S S clk c tx stack cu X ec ee ek wx lam nx hs ht op kb wc wa =
+  let r = svm.sBPF.CorrectS.runCode-S S clk c (svm.Runtime.CpiStep.liftC X.callee) tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht
+    (insFull-okAt-wd X S tx stack op wc wa (λ m. 0) refl) svm.sBPF.CorrectS.insFull-okS (rw svm.sBPF.CorrectS.insFull-cost kb) in
+  let eq = svm.sBPF.InsBridgeW.insFull-withdraw (svm.sBPF.Sim.envOf X) X.db0 nx wx.2 (ixLen-op X.ix 2 op omega) op in
+  (r.0, r.1, svm.sBPF.InsS.out-to X svm.sBPF.InsFull.insFull _ r.1 eq r.2, r.3)
