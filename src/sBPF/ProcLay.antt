@@ -94,3 +94,24 @@ lay-at N T p j l =
    ap length tk ∙ S.2,
    d2 ∙ ap (λ z. alu64 amov 0 (imm 0) ∷ (exit ∷ z)) (sym d4),
    addr-next N T p j)
+
+-- body j's reference code: the code with body j's region holding its base-10 block, then a self-loop
+abbrev pub crefB : ℕ → (ℕ → Prog) → Prog → ℕ → List Insn
+crefB N T p j = take (AT N T p j) (compileT N T p) ++ (cB N T p j ++ (svm.sBPF.Isa.ja 65535 ∷ (exit ∷ drop (suc (suc (AT N T p j + length (cB N T p j)))) (compileT N T p))))
+
+-- the checks the code passes (evaluated once per program)
+abbrev pub chkT : ℕ → (ℕ → Prog) → Prog → ℕ → Bool
+chkT N T p j = svm.sBPF.Proc.chkBody (compileT N T p) (cB N T p j) (AT N T p 0) (AT N T p j)
+
+pub layB : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N → svm.sBPF.Proc.chkLow (compileT N T p) (AT N T p) N ≡ true → chkT N T p j ≡ true
+  → svm.sBPF.ProcRun.Lay (compileT N T p) (crefB N T p j) (cB N T p j) (AT N T p) j
+layB N T p j l hL hB =
+  let Lt = lay-at N T p j l in
+  let P = take (AT N T p j) (compileT N T p) in let c = cB N T p j in
+  let R1 = exit ∷ drop (suc (suc (AT N T p j + length c))) (compileT N T p) in
+  let R2 = drop (AT N T p j + length c) (compileT N T p) in
+  let lL = svm.sBPF.ProcRun.chkLow-pre (compileT N T p) (AT N T p) N j hL (omega l) in
+  std.Path.subst (λ z. svm.sBPF.ProcRun.Lay z (crefB N T p j) c (AT N T p) j) (sym Lt.0)
+    (svm.sBPF.ProcRun.mkLay P c R1 R2 (AT N T p) j Lt.1 (ap length Lt.2)
+      (std.Path.subst (λ z. svm.sBPF.Proc.chkLow z (AT N T p) j ≡ true) Lt.0 lL)
+      (std.Path.subst (λ z. svm.sBPF.Proc.chkBody z c (AT N T p 0) (AT N T p j) ≡ true) Lt.0 hB))
