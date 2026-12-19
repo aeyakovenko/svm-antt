@@ -138,6 +138,48 @@ unfolding resL gthen
 res-L (ok a) d = refl
 res-L (err c) d = refl
 
+-- a CPI's checks before the call: the metas' accounts, the data's values, the program account, the seeds'
+unfoldable pub metaL : Ix → List (ℕ × ℕ × ℕ) → Lg (List ℕ)
+metaL ix [] = ([], [])
+metaL ix ((i, w, g) ∷ ms) = (accT ix i ++ (metaL ix ms).0, key ix i ∷ (metaL ix ms).1)
+
+unfoldable pub dataL : Env → Db → Loc → List svm.sBPF.Prog.DField → Lg (List ℕ)
+dataL e db l [] = ([], [])
+dataL e db l (svm.sBPF.Prog.dv w v ∷ ds) = ((evL e db l v).0 ++ (dataL e db l ds).0, svm.Bytes.le w (evL e db l v).1 ++ (dataL e db l ds).1)
+dataL e db l (svm.sBPF.Prog.dk r ∷ ds) = ((kL e db r).0 ++ (dataL e db l ds).0, svm.Bytes.le 32 (kL e db r).1 ++ (dataL e db l ds).1)
+
+unfoldable pub seedL : Env → Db → Loc → List svm.sBPF.Prog.Seed → List (Bool × ℕ)
+seedL e db l [] = []
+seedL e db l (svm.sBPF.Prog.sVal v ∷ sd) = (evL e db l v).0 ++ seedL e db l sd
+seedL e db l (svm.sBPF.Prog.sKey a ∷ sd) = accT e.ix a ++ seedL e db l sd
+seedL e db l (svm.sBPF.Prog.sFld a o w ∷ sd) = accT e.ix a ++ seedL e db l sd
+seedL e db l (svm.sBPF.Prog.sIxd o w ∷ sd) = seedL e db l sd
+
+pub meta-L : (ix : Ix) (ms : List (ℕ × ℕ × ℕ)) → svm.sBPF.Prog.metaKeys ix ms ≡ gthen (metaL ix ms).0 (ok (metaL ix ms).1)
+unfolding svm.sBPF.Prog.metaKeys metaL gthen
+meta-L ix [] = refl
+meta-L ix ((i, w, g) ∷ ms) = acc-bind ix i _ ∙ ap (gthen (accT ix i)) (gbind (metaL ix ms).0 (metaL ix ms).1 _ _ (meta-L ix ms)) ∙ gg (accT ix i) (metaL ix ms).0 (key ix i ∷ (metaL ix ms).1)
+
+pub data-L : (e : Env) (db : Db) (l : Loc) (ds : List svm.sBPF.Prog.DField) → svm.sBPF.Prog.evData e db l ds ≡ gthen (dataL e db l ds).0 (ok (dataL e db l ds).1)
+unfolding svm.sBPF.Prog.evData dataL gthen
+data-L e db l [] = refl
+data-L e db l (svm.sBPF.Prog.dv w v ∷ ds) = gbind (evL e db l v).0 (evL e db l v).1 _ _ (ev-evL e db l v)
+  ∙ ap (gthen (evL e db l v).0) (gbind (dataL e db l ds).0 (dataL e db l ds).1 _ _ (data-L e db l ds)) ∙ gg (evL e db l v).0 _ _
+data-L e db l (svm.sBPF.Prog.dk r ∷ ds) = gbind (kL e db r).0 (kL e db r).1 _ _ (kref-kL e db r)
+  ∙ ap (gthen (kL e db r).0) (gbind (dataL e db l ds).0 (dataL e db l ds).1 _ _ (data-L e db l ds)) ∙ gg (kL e db r).0 _ _
+
+pub seed-L : (e : Env) (db : Db) (l : Loc) (sd : List svm.sBPF.Prog.Seed) → svm.sBPF.Prog.seedChk e db l sd ≡ gthen (seedL e db l sd) (ok 0)
+unfolding svm.sBPF.Prog.seedChk seedL gthen
+seed-L e db l [] = refl
+seed-L e db l (svm.sBPF.Prog.sVal v ∷ sd) = gbind (evL e db l v).0 (evL e db l v).1 _ _ (ev-evL e db l v) ∙ ap (gthen (evL e db l v).0) (seed-L e db l sd) ∙ gg (evL e db l v).0 _ _
+seed-L e db l (svm.sBPF.Prog.sKey a ∷ sd) = acc-bind e.ix a _ ∙ ap (gthen (accT e.ix a)) (seed-L e db l sd) ∙ gg (accT e.ix a) (seedL e db l sd) 0
+seed-L e db l (svm.sBPF.Prog.sFld a o w ∷ sd) = acc-bind e.ix a _ ∙ ap (gthen (accT e.ix a)) (seed-L e db l sd) ∙ gg (accT e.ix a) (seedL e db l sd) 0
+seed-L e db l (svm.sBPF.Prog.sIxd o w ∷ sd) = seed-L e db l sd
+
+-- the call itself: the callee's result under the CPI boundary (svm.Cpi.invoke), as one result
+abbrev pub cpiR : Env → ℕ → List (ℕ × ℕ × ℕ) → List svm.sBPF.Prog.DField → PS → Res PS
+cpiR e pid ms ds s = bind (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix (key e.ix pid) ms (metaL e.ix ms).1 (dataL e s.0 s.1 ds).1) s.0) (λ db'. ok (db', s.1))
+
 -- a loop: the rounds' tests in order
 unfoldable pub iterLg : (PS → Lg PS) → ℕ → ℕ → ℕ → PS → Lg PS
 iterLg f n k zero t = ([], t)
@@ -179,7 +221,8 @@ ex e (svm.sBPF.Prog.wlam i v) s = ((evL e s.0 s.1 v).0 ++ accT e.ix i, (upd s.0 
 ex e (svm.sBPF.Prog.loop n k b) s = iterLg (λ t. ex e b t) n k n (s.0, setL s.1 k 0)
 ex e (svm.sBPF.Prog.clock a b) s = ([], (s.0, setL (setL s.1 a e.ix.slot) b e.ts))
 ex e (svm.sBPF.Prog.log5 a b c d f) s = ([], s)
-ex e (svm.sBPF.Prog.invoke pid ms ds sd) s = resL (exec e (svm.sBPF.Prog.invoke pid ms ds sd) s) s
+ex e (svm.sBPF.Prog.invoke pid ms ds sd) s = ((metaL e.ix ms).0 ++ ((dataL e s.0 s.1 ds).0 ++ (accT e.ix pid ++ (seedL e s.0 s.1 sd ++ (resL (cpiR e pid ms ds s) s).0))),
+  (resL (cpiR e pid ms ds s) s).1)
 
 pub cond-g : (c : Bool) (P Q : Res PS) (X Y : Lg PS) → P ≡ gthen X.0 (ok X.1) → Q ≡ gthen Y.0 (ok Y.1)
   → cond c P Q ≡ gthen (cond c X Y).0 (ok (cond c X Y).1)
@@ -227,7 +270,12 @@ exec-ex e (svm.sBPF.Prog.wlam i v) s = gbind (evL e s.0 s.1 v).0 (evL e s.0 s.1 
 exec-ex e (svm.sBPF.Prog.loop n k b) s = iter-g (λ t. exec e b t) (λ t. ex e b t) (λ t. exec-ex e b t) n k n _
 exec-ex e (svm.sBPF.Prog.clock a b) s = refl
 exec-ex e (svm.sBPF.Prog.log5 a b c d f) s = refl
-exec-ex e (svm.sBPF.Prog.invoke pid ms ds sd) s = res-L _ s
+exec-ex e (svm.sBPF.Prog.invoke pid ms ds sd) s =
+  let M = metaL e.ix ms in let Dd = dataL e s.0 s.1 ds in
+  gbind M.0 M.1 _ _ (meta-L e.ix ms) ∙ ap (gthen M.0) (gbind Dd.0 Dd.1 _ _ (data-L e s.0 s.1 ds)
+    ∙ ap (gthen Dd.0) (acc-bind e.ix pid _ ∙ ap (gthen (accT e.ix pid)) (gbind (seedL e s.0 s.1 sd) 0 _ _ (seed-L e s.0 s.1 sd)
+      ∙ ap (gthen (seedL e s.0 s.1 sd)) (res-L (cpiR e pid ms ds s) s) ∙ gg (seedL e s.0 s.1 sd) (resL (cpiR e pid ms ds s) s).0 (resL (cpiR e pid ms ds s) s).1)
+      ∙ gg (accT e.ix pid) (seedL e s.0 s.1 sd ++ (resL (cpiR e pid ms ds s) s).0) (resL (cpiR e pid ms ds s) s).1) ∙ gg Dd.0 _ _) ∙ gg M.0 _ _
 
 -- a program's result: its tests from the initial state, then its final accounts
 pub runP-ex : (e : Env) (p : Prog) (db : Db) → svm.sBPF.Prog.runP e p db ≡ gthen (ex e p (db, λ j. 0)).0 (ok (ex e p (db, λ j. 0)).1.0)
