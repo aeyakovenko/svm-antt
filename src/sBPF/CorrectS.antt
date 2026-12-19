@@ -2,7 +2,7 @@
 -- code never faults. Syscall-free pieces are lifted from the reference machine whose host refuses
 -- everything (svm.sBPF.RtLift.refCfgZ: the runtime's run is the reference's, exactly); clock and
 -- log5 are the runtime host's own (rtHost-clock / rtHost-log64, given their 140 / 100 CU).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use ltb, eqb
 from native.List use length
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
@@ -231,6 +231,34 @@ abbrev pub AccS : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → List ℕ → List
 AccS X S tx stack pid ms ds db L = (cu : ℕ) → svm.sBPF.CorrectI.CPI_COST ≤ cu
   → (c3 : ℕ) × svm.Runtime.CpiImage.Stages S tx stack X.ix (λ k. length (X.db0 k).bytes) cu db (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds) [] c3
     × (cu - svm.sBPF.CorrectI.CPI_COST ≤ c3)
+
+pub charge-ok : (m c : ℕ) → c ≤ m → svm.Runtime.Budget.charge m c ≡ ok (m - c)
+unfolding svm.Runtime.Budget.charge
+charge-ok m c h = rw ((native.Bool.ltb-eq-false_iff m c).1 h) refl
+
+-- the stages pass from facts about the instruction, the transaction, the stack and the lengths
+pub acc-of : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (db : Db) (L : svm.sBPF.Prog.Loc)
+  → svm.Runtime.Invoke.known tx (svm.sBPF.CpiDec.expMetas X.ix ms) ≡ ok 0
+  → svm.Runtime.Invoke.privAll X.ix [] (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiDec.expMetas X.ix ms) ≡ ok 0
+  → svm.Account.mem (key X.ix pid) X.ix.accs ≡ true
+  → svm.Runtime.Invoke.push stack (key X.ix pid) true ≡ ok 0
+  → (y : ℕ) × (svm.Runtime.CpiStep.translate db (λ k. length (X.db0 k).bytes) (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) (λ k. length (db k).bytes) (λ k. false)
+       (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms))) ≡ ok y)
+  → svm.Runtime.Budget.INVOKE_UNITS + (length (svm.sBPF.CpiEnc.datB X db L ds) / 250 + 34 * length (svm.sBPF.CpiDec.expMetas X.ix ms) / 250)
+      + (80 * length (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)) / 250
+         + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf (svm.sBPF.CpiDec.expMetas X.ix ms)))) ≤ svm.sBPF.CorrectI.CPI_COST
+  → AccS X S tx stack pid ms ds db L
+unfolding svm.Runtime.Invoke.cpiChecks svm.Runtime.Invoke.signPdas
+acc-of X S tx stack pid ms ds db L kn pv pk ps tr cb cu kc =
+  let mt = svm.sBPF.CpiDec.expMetas X.ix ms in
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf mt) in
+  let a1 = svm.Runtime.Budget.INVOKE_UNITS in
+  let a2 = length (svm.sBPF.CpiEnc.datB X db L ds) / 250 + 34 * length mt / 250 in
+  let a3 = 80 * length (svm.Runtime.Invoke.keysOf mt) / 250 + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) ks in
+  let c1 = cu - a1 in let c2 = c1 - a2 in let c3 = c2 - a3 in
+  (c3, (c1, charge-ok cu a1 (omega (cb, kc)), c2, charge-ok c1 a2 (omega (cb, kc)), [],
+        rw (kn, pv, pk) refl, charge-ok c2 a3 (omega (cb, kc)), tr.0, tr.1, 0,
+        rw (svm.Account.eqb-refl (svm.Runtime.Ixn.lsum db [] ks)) ps), omega (cb, kc))
 
 pub sys-okS : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (tx stack ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (code : List svm.sBPF.Isa.Insn)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (q : ℕ) (db : Db) (L : svm.sBPF.Prog.Loc) (A : Db) (st0 : List ℕ)
