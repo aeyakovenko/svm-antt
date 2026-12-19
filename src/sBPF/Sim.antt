@@ -11,7 +11,7 @@ from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use rd, wr, rd-wr_other, rd-wr_same, length-wr
 from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen
 from svm.Serial use image, slotAddr, firstIdx, SameLens
-from svm.sBPF.Isa use Cfg, St, Stat, running, halted, Mem, setR, STACK_SIZE
+from svm.sBPF.Isa use Cfg, St, CfgH, StH, Stat, running, halted, Mem, setR, STACK_SIZE
 from svm.sBPF.Load use inOk
 from svm.sBPF.Layout use ixdOff
 from svm.sBPF.Prog use Loc, Env
@@ -50,11 +50,13 @@ Frm X L st = (length st ≡ STACK_SIZE)
 abbrev pub Same : Db → Db → Type 0
 Same db0 db = (k : ℕ) → (length (db k).bytes ≡ length (db0 k).bytes) × ((db k).owner ≡ (db0 k).owner)
   × ((db k).executable ≡ (db0 k).executable) × ((db k).lamports < 18446744073709551616)
+mod _ {H : Type 0} where
 
--- THE simulation relation: machine state s represents the Prog state (db, L)
-abbrev pub Rep : Ctx → Db → Loc → St → Type 0
-Rep X db L s = (s.stat ≡ running) × (s.frames ≡ []) × (s.regs 10 ≡ TOP) × (s.mem.input ≡ image X.ix db)
-  × Frm X L s.mem.stack × Same X.db0 db × ((n : ℕ) → L n < 18446744073709551616)
+  -- THE simulation relation: machine state s represents the Prog state (db, L)
+  abbrev pub Rep : Ctx → Db → Loc → StH H → Type 0
+  Rep X db L s = (s.stat ≡ running) × (s.frames ≡ []) × (s.regs 10 ≡ TOP) × (s.mem.input ≡ image X.ix db)
+    × Frm X L s.mem.stack × Same X.db0 db × ((n : ℕ) → L n < 18446744073709551616)
+
 
 -- expression temporaries below depth d hold T
 abbrev pub Tmp : (ℕ → ℕ) → ℕ → List ℕ → Type 0
@@ -68,15 +70,17 @@ setR-other rs r v j h = rw ((eqb-eq-false_iff j r).1 h) refl
 pub setR-same : (rs : ℕ → ℕ) (r v : ℕ) → setR rs r v r ≡ v
 unfolding setR
 setR-same rs r v = rw (svm.Account.eqb-refl r) refl
+mod _ {H : Type 0} where
 
--- a register write (not r10) keeps the relation
-pub rep-reg : (X : Ctx) (db : Db) (L : Loc) (s : St) (p r v : ℕ) → (r ≡ 10 → ⊥) → Rep X db L s
-  → Rep X db L (record s { pc = p; regs = setR s.regs r v })
-rep-reg X db L s p r v ne h = (h.0, h.1, setR-other s.regs r v 10 (λ e. ne (sym e)) ∙ h.2, h.3, h.4, h.5, h.6)
+  -- a register write (not r10) keeps the relation
+  pub rep-reg : (X : Ctx) (db : Db) (L : Loc) (s : StH H) (p r v : ℕ) → (r ≡ 10 → ⊥) → Rep X db L s
+    → Rep X db L (record s { pc = p; regs = setR s.regs r v })
+  rep-reg X db L s p r v ne h = (h.0, h.1, setR-other s.regs r v 10 (λ e. ne (sym e)) ∙ h.2, h.3, h.4, h.5, h.6)
 
--- a pc change keeps it
-pub rep-pc : (X : Ctx) (db : Db) (L : Loc) (s : St) (p : ℕ) → Rep X db L s → Rep X db L (record s { pc = p })
-rep-pc X db L s p h = h
+  -- a pc change keeps it
+  pub rep-pc : (X : Ctx) (db : Db) (L : Loc) (s : StH H) (p : ℕ) → Rep X db L s → Rep X db L (record s { pc = p })
+  rep-pc X db L s p h = h
+
 
 -- a stack write outside the frame's facts (temporaries, scratch) keeps Frm
 abbrev pub Free : ℕ → ℕ → Type 0
@@ -127,38 +131,40 @@ tmp-wr T d st w o v f h t c = rd-wr_other 8 w st o v (TMPB + 8 * t) omega ∙ h 
 
 pub tmp-mono : (T : ℕ → ℕ) (d e : ℕ) (st : List ℕ) → e ≤ d → Tmp T d st → Tmp T e st
 tmp-mono T d e st a h t c = h t omega
+mod _ {H : Type 0} where
 
--- ---- machine steps on represented states
-pub ld-frame : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (s : St) (r b : ℕ) → b + 8 ≤ 4096 → Rep X db L s
-  → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx 8 r 10 (61440 + b)) ≡ record s { pc = suc s.pc; regs = setR s.regs r (rd 8 s.mem.stack b) }
-ld-frame X C db L s r b lt h =
-  svm.sBPF.Hoare.exec-ldx C s 8 r 10 (61440 + b) _
-    (rw (h.2, svm.sBPF.Hoare.frame-addr b omega) (svm.sBPF.Hoare.load-stack C s.mem 8 b (rw h.4.0 omega) omega))
+  -- ---- machine steps on represented states
+  pub ld-frame : (X : Ctx) (C : CfgH H) (db : Db) (L : Loc) (s : StH H) (r b : ℕ) → b + 8 ≤ 4096 → Rep X db L s
+    → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx 8 r 10 (61440 + b)) ≡ record s { pc = suc s.pc; regs = setR s.regs r (rd 8 s.mem.stack b) }
+  ld-frame X C db L s r b lt h =
+    svm.sBPF.Hoare.exec-ldx C s 8 r 10 (61440 + b) _
+      (rw (h.2, svm.sBPF.Hoare.frame-addr b omega) (svm.sBPF.Hoare.load-stack C s.mem 8 b (rw h.4.0 omega) omega))
 
-pub st-frame : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (s : St) (r b : ℕ) → b + 8 ≤ 4096 → Rep X db L s
-  → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx 8 10 r (61440 + b)) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b (s.regs r) } }
-st-frame X C db L s r b lt h =
-  svm.sBPF.Hoare.exec-stx C s 8 10 r (61440 + b) _
-    (rw (h.2, svm.sBPF.Hoare.frame-addr b omega) (svm.sBPF.Hoare.store-stack C s.mem 8 b (s.regs r) (rw h.4.0 omega) omega))
+  pub st-frame : (X : Ctx) (C : CfgH H) (db : Db) (L : Loc) (s : StH H) (r b : ℕ) → b + 8 ≤ 4096 → Rep X db L s
+    → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx 8 10 r (61440 + b)) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b (s.regs r) } }
+  st-frame X C db L s r b lt h =
+    svm.sBPF.Hoare.exec-stx C s 8 10 r (61440 + b) _
+      (rw (h.2, svm.sBPF.Hoare.frame-addr b omega) (svm.sBPF.Hoare.store-stack C s.mem 8 b (s.regs r) (rw h.4.0 omega) omega))
 
-pub stimm-frame : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (s : St) (b : ℕ) → b + 8 ≤ 4096 → Rep X db L s
-  → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.st 8 10 (61440 + b) 0) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b 0 } }
-stimm-frame X C db L s b lt h =
-  svm.sBPF.Hoare.exec-st C s 8 10 (61440 + b) 0 _
-    (rw (h.2, svm.sBPF.Hoare.frame-addr b omega) (unfold svm.sBPF.Isa.sext32 in svm.sBPF.Hoare.store-stack C s.mem 8 b 0 (rw h.4.0 omega) omega))
+  pub stimm-frame : (X : Ctx) (C : CfgH H) (db : Db) (L : Loc) (s : StH H) (b : ℕ) → b + 8 ≤ 4096 → Rep X db L s
+    → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.st 8 10 (61440 + b) 0) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b 0 } }
+  stimm-frame X C db L s b lt h =
+    svm.sBPF.Hoare.exec-st C s 8 10 (61440 + b) 0 _
+      (rw (h.2, svm.sBPF.Hoare.frame-addr b omega) (unfold svm.sBPF.Isa.sext32 in svm.sBPF.Hoare.store-stack C s.mem 8 b 0 (rw h.4.0 omega) omega))
 
--- an input load through a register holding MMI + x
-pub ld-input : (C : Cfg) (s : St) (w d b off x : ℕ) → s.regs b ≡ MMI + x → off < 32768 → x + off < 4294967296
-  → x + off + w ≤ length s.mem.input → C.inOk svm.sBPF.Isa.u0 (x + off) w false ≡ true
-  → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx w d b off) ≡ record s { pc = suc s.pc; regs = setR s.regs d (rd w s.mem.input (x + off)) }
-ld-input C s w d b off x e a c l k =
-  svm.sBPF.Hoare.exec-ldx C s w d b off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.load-input C s.mem w (x + off) l c k))
+  -- an input load through a register holding MMI + x
+  pub ld-input : (C : CfgH H) (s : StH H) (w d b off x : ℕ) → s.regs b ≡ MMI + x → off < 32768 → x + off < 4294967296
+    → x + off + w ≤ length s.mem.input → C.inOk s.hs (x + off) w false ≡ true
+    → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx w d b off) ≡ record s { pc = suc s.pc; regs = setR s.regs d (rd w s.mem.input (x + off)) }
+  ld-input C s w d b off x e a c l k =
+    svm.sBPF.Hoare.exec-ldx C s w d b off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.load-input C s.mem w (x + off) l c k))
 
-pub st-input : (C : Cfg) (s : St) (w b r off x : ℕ) → s.regs b ≡ MMI + x → off < 32768 → x + off < 4294967296
-  → x + off + w ≤ length s.mem.input → C.inOk svm.sBPF.Isa.u0 (x + off) w true ≡ true
-  → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = record s.mem { input = wr w s.mem.input (x + off) (s.regs r) } }
-st-input C s w b r off x e a c l k =
-  svm.sBPF.Hoare.exec-stx C s w b r off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.store-input C s.mem w (x + off) (s.regs r) l c k))
+  pub st-input : (C : CfgH H) (s : StH H) (w b r off x : ℕ) → s.regs b ≡ MMI + x → off < 32768 → x + off < 4294967296
+    → x + off + w ≤ length s.mem.input → C.inOk s.hs (x + off) w true ≡ true
+    → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = record s.mem { input = wr w s.mem.input (x + off) (s.regs r) } }
+  st-input C s w b r off x e a c l k =
+    svm.sBPF.Hoare.exec-stx C s w b r off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.store-input C s.mem w (x + off) (s.regs r) l c k))
+
 
 -- the temporaries below d of an extended frame
 pub tmp-pop : (T : ℕ → ℕ) (d x : ℕ) (st : List ℕ) → Tmp (svm.sBPF.Prog.setL T d x) (suc d) st → Tmp T d st

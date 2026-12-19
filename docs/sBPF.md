@@ -334,7 +334,7 @@ CU: InitPool 6.3K vs 4.5K, Deposit 6.9K vs 4.6K, Withdraw 6.2K vs 4.7K.
 
 | build | target | commit | size | sha256 |
 |---|---|---|---|---|
-| ops 3-5, plain compile (devnet-tested 42/42) | `src/sBPF/Ins.antt insElf` | f9b6e11 | 23,320 B | 09a84d47… |
+| ops 3-5, plain compile (devnet-tested 42/42) | `src/sBPF/Ins.antt insElf` | f9b6e11 | 23,320 B | 09a84d474e063f2ea8a08bd23162cfaae0403e951649ebb681e061d315b9771b |
 | ops 3-5, plain compile | `src/sBPF/Ins.antt insElf` | c2eb333 | 32,416 B | 20d0d7b1d32f265911eca292d9bbe92a905291a345f19e4c73c44fc5210c7238 |
 | ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | c2eb333 | 17,080 B | 2bdcf484ea0b0bb4af483d8672de0bdec08946b8ee349b1a58c2eb5722896d1b |
 | ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | 1b7af25 | 180,592 B | 74d8793fdfab5d5eeecbb8d2e8d90fe0698700cb87cdd9ed117150cede1ccf45 |
