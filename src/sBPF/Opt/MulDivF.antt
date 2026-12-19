@@ -10,7 +10,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff, leb-eq-true_iff, leb-eq-false_iff
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
-from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from std.Path use refl, sym, ap, fun_ext, ◌≡◌, ◌∙◌
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
 from svm.Account use Db, Res, ok, err, bind
@@ -334,28 +334,28 @@ wide-ok e db L ia ib id dst ec ha hb hid hd hx hy hz hz0 = go (ltb (HIf (L ia) (
       fin-ok e db L L10 ia ib id dst ec q ha hb hid hd hx hy hz hz0 e10 kp k32 ql (rw k40' lm.1) (rw (k41', k40') (lm.0 ∙ eq2)) k39'
         (rw k41' (omega (hhi, ez))) (sumMap tr chk.3)
 
--- ==== mulDivF: the 64-bit product in one multiply and one divide, the 128-bit one through the checked
+-- ==== mulDivF0: the 64-bit product in one multiply and one divide, the 128-bit one through the checked
 -- candidate, mulDivP only when the check fails. Its contract is mulDivP's (MDRes).
-unfoldable pub mulDivF : ℕ → ℕ → ℕ → ℕ → ℕ → Prog
-mulDivF ia ib id dst ec = seq (req (bin cne (loc id) (lit 0)) ec)
+abbrev pub mulDivF0 : ℕ → ℕ → ℕ → ℕ → ℕ → Prog
+mulDivF0 ia ib id dst ec = seq (req (bin cne (loc id) (lit 0)) ec)
   (ite (bin ceq (loc ib) (lit 0)) (set dst (lit 0))
     (ite (bin cle (loc ia) (bin odiv (lit MAX64) (loc ib)))
        (set dst (bin odiv (bin omul (loc ia) (loc ib)) (loc id)))
        (wideP ia ib id dst ec)))
 
-abbrev pub MDResF : Env → Db → Loc → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-MDResF e db L ia ib id dst ec = (L' : Loc)
-  × (exec e (mulDivF ia ib id dst ec) (db, L) ≡ cond (ltb 0 (L id) && ltb (L ia * L ib / L id) U) (ok (db, L')) (err ec))
+abbrev pub MDRes0 : Env → Db → Loc → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+MDRes0 e db L ia ib id dst ec = (L' : Loc)
+  × (exec e (mulDivF0 ia ib id dst ec) (db, L) ≡ cond (ltb 0 (L id) && ltb (L ia * L ib / L id) U) (ok (db, L')) (err ec))
   × (L' dst ≡ L ia * L ib / L id) × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ L m)
 
 -- the product fits 64 bits
 pub fits64 : (x y : ℕ) → 0 < y → x ≤ MAX64 / y → x * y < U
 fits64 x y hy h = let a = native.Nat.mul-le-mul_right y h in let b = native.Nat.div-mul-le_self MAX64 y in omega (a, b)
 
-pub mulDivF-ok : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → ia < 20 → ib < 20 → id < 20 → dst < 20
-  → L ia < U → L ib < U → L id < U → MDResF e db L ia ib id dst ec
-unfolding mulDivF ev binop b2n svm.sBPF.Isa.wmul
-mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
+pub mulDivF0-ok : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → ia < 20 → ib < 20 → id < 20 → dst < 20
+  → L ia < U → L ib < U → L id < U → MDRes0 e db L ia ib id dst ec
+unfolding ev binop b2n svm.sBPF.Isa.wmul
+mulDivF0-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
   where
     x : ℕ
     x = L ia
@@ -364,7 +364,7 @@ mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
       (ite (bin cle (loc ia) (bin odiv (lit MAX64) (loc ib)))
          (set dst (bin odiv (bin omul (loc ia) (loc ib)) (loc id)))
          (wideP ia ib id dst ec))
-    go : (b : Bool) → eqb (L id) 0 ≡ b → MDResF e db L ia ib id dst ec
+    go : (b : Bool) → eqb (L id) 0 ≡ b → MDRes0 e db L ia ib id dst ec
     go true ez =
       let z0 : L id ≡ 0 = (eqb-eq-true_iff _ 0).0 ez in
       let Ld = setL L dst (L ia * L ib / L id) in
@@ -374,11 +374,11 @@ mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
     go false ez =
       let zp : 0 < L id = omega ((eqb-eq-false_iff _ 0).0 ez) in
       let ok1 = ex-req-t e (bin cne (loc id) (lit 0)) ec db L (not (eqb (L id) 0)) refl (ap not ez) in
-      let e1 : exec e (mulDivF ia ib id dst ec) (db, L) ≡ exec e rest (db, L) = ex-seq e _ rest (db, L) (db, L) ok1 in
+      let e1 : exec e (mulDivF0 ia ib id dst ec) (db, L) ≡ exec e rest (db, L) = ex-seq e _ rest (db, L) (db, L) ok1 in
       goY (eqb (L ib) 0) refl e1 zp
       where
-        goY : (c : Bool) → eqb (L ib) 0 ≡ c → exec e (mulDivF ia ib id dst ec) (db, L) ≡ exec e rest (db, L) → 0 < L id
-          → MDResF e db L ia ib id dst ec
+        goY : (c : Bool) → eqb (L ib) 0 ≡ c → exec e (mulDivF0 ia ib id dst ec) (db, L) ≡ exec e rest (db, L) → 0 < L id
+          → MDRes0 e db L ia ib id dst ec
         goY true ey e1 zp =
           let y0 : L ib ≡ 0 = (eqb-eq-true_iff _ 0).0 ey in
           let q0 : L ia * L ib / L id ≡ 0 = rw y0 (ap (λ t. t / L id) (let z : L ia * 0 ≡ 0 = omega in z) ∙ native.Nat.zero-div (L id)) in
@@ -390,8 +390,8 @@ mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
           let yp : 0 < L ib = omega ((eqb-eq-false_iff _ 0).0 ey) in
           goX (leb (L ia) (MAX64 / L ib)) refl e1 zp yp
           where
-            goX : (c : Bool) → leb (L ia) (MAX64 / L ib) ≡ c → exec e (mulDivF ia ib id dst ec) (db, L) ≡ exec e rest (db, L)
-              → 0 < L id → 0 < L ib → MDResF e db L ia ib id dst ec
+            goX : (c : Bool) → leb (L ia) (MAX64 / L ib) ≡ c → exec e (mulDivF0 ia ib id dst ec) (db, L) ≡ exec e rest (db, L)
+              → 0 < L id → 0 < L ib → MDRes0 e db L ia ib id dst ec
             goX true ex e1 zp yp =
               let fx : L ia * L ib < U = fits64 (L ia) (L ib) yp ((leb-eq-true_iff _ _).0 ex) in
               let q = L ia * L ib / L id in
@@ -410,3 +410,118 @@ mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
                 rw (ey, ex) refl in
               (md.0, e1 ∙ ex-ite e _ _ _ db L false (ap (λ t. ok (b2n t)) ey) ∙ ex-ite e _ _ _ db L false ev1 ∙ md.1, md.2, md.3)
 
+
+-- ==== mulDivF: arguments copied to locals 56-58, the work done by one argument-free body (mulDivF0 on
+-- 56-59, so every call contains the same statement and Opt.Outline can share it), the result copied out.
+-- Its contract is mulDivF0's for arguments below 20 (MDResF), proved by renaming 16-19 <-> 56-59
+-- (Opt.Rename) and the body's frame (it never mentions 56-59).
+abbrev pub mdCore : ℕ → Prog
+mdCore ec = mulDivF0 56 57 58 59 ec
+
+unfoldable pub mulDivF : ℕ → ℕ → ℕ → ℕ → ℕ → Prog
+mulDivF ia ib id dst ec = seq (set 56 (loc ia)) (seq (set 57 (loc ib)) (seq (set 58 (loc id)) (seq (mdCore ec) (set dst (loc 59)))))
+
+abbrev pub MDResF : Env → Db → Loc → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+MDResF e db L ia ib id dst ec = (L' : Loc)
+  × (exec e (mulDivF ia ib id dst ec) (db, L) ≡ cond (ltb 0 (L id) && ltb (L ia * L ib / L id) U) (ok (db, L')) (err ec))
+  × (L' dst ≡ L ia * L ib / L id) × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ L m)
+
+-- the swap 16-19 <-> 56-59
+unfoldable pub sw : ℕ → ℕ
+sw j = cond (leb 16 j && leb j 19) (j + 40) (cond (leb 56 j && leb j 59) (j - 40) j)
+
+pub sw-inv : svm.sBPF.Opt.Rename.Inv sw
+unfolding sw
+sw-inv j = grind
+
+pub sw-lo : (m : ℕ) → m < 16 → sw m ≡ m
+unfolding sw
+sw-lo m h = rw ((leb-eq-false_iff 16 m).1 omega, (leb-eq-false_iff 56 m).1 omega) refl
+
+pub sw-hi : (m : ℕ) → 16 ≤ m → m ≤ 19 → sw m ≡ m + 40
+unfolding sw
+sw-hi m a b = rw ((leb-eq-true_iff 16 m).1 a, (leb-eq-true_iff m 19).1 b) refl
+
+pub sw-up : (m : ℕ) → 16 ≤ m → m ≤ 19 → sw (m + 40) ≡ m
+sw-up m a b = ap sw (sym (sw-hi m a b)) ∙ sw-inv m
+
+-- the body mentions only locals below 56; renamed, it is mdCore
+pub md-bel : (ec : ℕ) → svm.sBPF.Opt.Frame.belP 56 (mulDivF0 16 17 18 19 ec) ≡ true
+unfolding svm.sBPF.Opt.Frame.belP svm.sBPF.Opt.Frame.belV seqs
+md-bel ec = refl
+
+pub md-rn : (ec : ℕ) → svm.sBPF.Opt.Rename.rnP sw (mulDivF0 16 17 18 19 ec) ≡ mdCore ec
+unfolding svm.sBPF.Opt.Rename.rnP svm.sBPF.Opt.Rename.rnV sw seqs
+md-rn ec = refl
+
+pub rn-rn : (L : Loc) → svm.sBPF.Opt.Rename.rnL sw (svm.sBPF.Opt.Rename.rnL sw L) ≡ L
+rn-rn L = fun_ext (λ j. ap L (sw-inv j))
+
+pub cond-mapR-bind : (b : Bool) (x : PS) (ec : ℕ) (f : PS → Res PS)
+  → bind (svm.sBPF.Opt.Rename.mapR sw (cond b (ok x) (err ec))) f ≡ cond b (f (x.0, svm.sBPF.Opt.Rename.rnL sw x.1)) (err ec)
+unfolding svm.sBPF.Opt.Rename.mapR
+cond-mapR-bind true x ec f = refl
+cond-mapR-bind false x ec f = refl
+
+-- after an ok run of the body on the renamed locals, the renamed result agrees with L below 20 (except 19's twin)
+pub md-pres : (e : Env) (db : Db) (L1 M' L : Loc) (ec : ℕ)
+  → exec e (mulDivF0 16 17 18 19 ec) (db, svm.sBPF.Opt.Rename.rnL sw L1) ≡ ok (db, M')
+  → ((m : ℕ) → m < 20 → (m ≡ 19 → ⊥) → M' m ≡ svm.sBPF.Opt.Rename.rnL sw L1 m) → ((m : ℕ) → m < 20 → L1 m ≡ L m)
+  → (m : ℕ) → m < 20 → M' (sw m) ≡ L m
+md-pres e db L1 M' L ec ex k3 k1 m h = go (ltb m 16) refl
+  where
+    go : (b : Bool) → ltb m 16 ≡ b → M' (sw m) ≡ L m
+    go true eb =
+      let lt : m < 16 = (ltb-eq-true_iff m 16).0 eb in
+      rw (sw-lo m lt) (k3 m h (λ z. absurd omega) ∙ ap L1 (sw-lo m lt) ∙ k1 m h)
+    go false eb =
+      let ge : 16 ≤ m = omega ((ltb-eq-false_iff m 16).0 eb) in
+      let K = m + 40 in
+      let kk : M' K ≡ L1 (sw K) =
+        svm.sBPF.Opt.Frame.exec-keeps e K (mulDivF0 16 17 18 19 ec) (svm.sBPF.Opt.Frame.belP-ok 56 K _ (md-bel ec) omega)
+          (db, svm.sBPF.Opt.Rename.rnL sw L1) (db, M') ex in
+      rw (sw-hi m ge (omega h)) (kk ∙ ap L1 (sw-up m ge (omega h)) ∙ k1 m h)
+
+pub md-fin : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) (L1 M' : Loc) (b : Bool)
+  → (ltb 0 (L id) && ltb (L ia * L ib / L id) U) ≡ b
+  → exec e (mulDivF ia ib id dst ec) (db, L) ≡ cond b (ok (db, setL (svm.sBPF.Opt.Rename.rnL sw M') dst (M' 19))) (err ec)
+  → exec e (mulDivF0 16 17 18 19 ec) (db, svm.sBPF.Opt.Rename.rnL sw L1) ≡ cond b (ok (db, M')) (err ec)
+  → M' 19 ≡ svm.sBPF.Opt.Rename.rnL sw L1 16 * svm.sBPF.Opt.Rename.rnL sw L1 17 / svm.sBPF.Opt.Rename.rnL sw L1 18
+  → ((m : ℕ) → m < 20 → (m ≡ 19 → ⊥) → M' m ≡ svm.sBPF.Opt.Rename.rnL sw L1 m) → ((m : ℕ) → m < 20 → L1 m ≡ L m)
+  → svm.sBPF.Opt.Rename.rnL sw L1 16 ≡ L ia → svm.sBPF.Opt.Rename.rnL sw L1 17 ≡ L ib → svm.sBPF.Opt.Rename.rnL sw L1 18 ≡ L id
+  → MDResF e db L ia ib id dst ec
+md-fin e db L ia ib id dst ec L1 M' true eb run ex0 m2 m3 k1 eA eB eD =
+  (setL (svm.sBPF.Opt.Rename.rnL sw M') dst (M' 19), run ∙ ap (λ x. cond x (ok (db, setL (svm.sBPF.Opt.Rename.rnL sw M') dst (M' 19))) (err ec)) (sym eb),
+   setL-same _ dst (M' 19) ∙ m2 ∙ rw (eA, eB, eD) refl,
+   λ m h ne. frame _ dst (M' 19) m h ne ∙ md-pres e db L1 M' L ec ex0 m3 k1 m h)
+md-fin e db L ia ib id dst ec L1 M' false eb run ex0 m2 m3 k1 eA eB eD =
+  (setL L dst (L ia * L ib / L id), run ∙ ap (λ x. cond x (ok (db, setL L dst (L ia * L ib / L id))) (err ec)) (sym eb),
+   setL-same L dst _, frame L dst _)
+
+pub mulDivF-ok : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → ia < 20 → ib < 20 → id < 20 → dst < 20
+  → L ia < U → L ib < U → L id < U → MDResF e db L ia ib id dst ec
+unfolding mulDivF exec ev sw
+mulDivF-ok e db L ia ib id dst ec ha hb hid hd hx hy hz =
+  let La = setL L 56 (L ia) in
+  let Lb = setL La 57 (La ib) in
+  let L1 = setL Lb 58 (Lb id) in
+  let eb : La ib ≡ L ib = fr20 L 56 (L ia) ib hb omega in
+  let ed : Lb id ≡ L id = fr20 La 57 (La ib) id hid omega ∙ fr20 L 56 (L ia) id hid omega in
+  let k1 : (m : ℕ) → m < 20 → L1 m ≡ L m = λ m h. fr20 Lb 58 (Lb id) m h omega ∙ fr20 La 57 (La ib) m h omega ∙ fr20 L 56 (L ia) m h omega in
+  let M = svm.sBPF.Opt.Rename.rnL sw L1 in
+  let eA : M 16 ≡ L ia = unfold sw setL in refl in
+  let eB : M 17 ≡ L ib = (unfold sw setL in refl) ∙ eb in
+  let eD : M 18 ≡ L id = (unfold sw setL in refl) ∙ ed in
+  let md = mulDivF0-ok e db M 16 17 18 19 ec omega omega omega omega (rw eA hx) (rw eB hy) (rw eD hz) in
+  let core : exec e (mdCore ec) (db, L1) ≡ svm.sBPF.Opt.Rename.mapR sw (exec e (mulDivF0 16 17 18 19 ec) (db, M)) =
+    ap (λ p. exec e p (db, L1)) (sym (md-rn ec))
+    ∙ ap (λ l. exec e (svm.sBPF.Opt.Rename.rnP sw (mulDivF0 16 17 18 19 ec)) (db, l)) (sym (rn-rn L1))
+    ∙ svm.sBPF.Opt.Rename.exec-rn sw sw-inv e (mulDivF0 16 17 18 19 ec) (db, M) in
+  let q = L ia * L ib / L id in
+  let c = ltb 0 (L id) && ltb q U in
+  let ec0 : (ltb 0 (M 18) && ltb (M 16 * M 17 / M 18) U) ≡ c = rw (eA, eB, eD) refl in
+  let ex0 : exec e (mulDivF0 16 17 18 19 ec) (db, M) ≡ cond c (ok (db, md.0)) (err ec) = md.1 ∙ ap (λ x. cond x (ok (db, md.0)) (err ec)) ec0 in
+  let f : PS → Res PS = λ t. exec e (set dst (loc 59)) t in
+  let run : exec e (mulDivF ia ib id dst ec) (db, L) ≡ cond c (ok (db, setL (svm.sBPF.Opt.Rename.rnL sw md.0) dst (md.0 19))) (err ec) =
+    ap (λ r. bind r f) core ∙ ap (λ r. bind (svm.sBPF.Opt.Rename.mapR sw r) f) ex0 ∙ cond-mapR-bind c (db, md.0) ec f in
+  md-fin e db L ia ib id dst ec L1 md.0 c refl run ex0 md.2 md.3 k1 eA eB eD

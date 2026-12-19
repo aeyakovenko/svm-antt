@@ -2,7 +2,8 @@
 -- as a loop counter or Clock target, or passes it to a CPI) runs the same whatever K holds, and leaves
 -- K as it found it (`exec-frame`). Opt.Outline keeps a return id in such a local.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff
+from svm.sBPF.Correct use and-l, and-r
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, fun_ext, ◌≡◌, ◌∙◌
@@ -187,3 +188,77 @@ exec-keeps e K p h s r ex =
   let z : exec e p s ≡ mapK K (s.1 K) (exec e p s) = ap (λ l. exec e p (s.0, l)) (sym (setL-self s.1 K)) ∙ exec-frame e K (s.1 K) p h s in
   let w : ok r ≡ ok (r.0, setL r.1 K (s.1 K)) = sym ex ∙ z ∙ ap (mapK K (s.1 K)) ex in
   ap (λ q. locOf q K 0) w ∙ setL-at r.1 K (s.1 K)
+
+-- ---- every local a program mentions is below B (decided on the program): then it mentions no K ≥ B
+unfoldable pub belV : ℕ → Val → Bool
+belV B (loc n) = ltb n B
+belV B (ixd w o) = belV B o
+belV B (dat i w o) = belV B o
+belV B (bin op a b) = belV B a && belV B b
+belV B v = true
+
+unfoldable pub belD : ℕ → List DField → Bool
+belD B [] = true
+belD B (dv w v ∷ ds) = belV B v && belD B ds
+belD B (dk r ∷ ds) = belD B ds
+
+unfoldable pub belS : ℕ → List svm.sBPF.Prog.Seed → Bool
+belS B [] = true
+belS B (svm.sBPF.Prog.sVal v ∷ sd) = belV B v && belS B sd
+belS B (svm.sBPF.Prog.sKey a ∷ sd) = belS B sd
+belS B (svm.sBPF.Prog.sFld a o w ∷ sd) = belS B sd
+belS B (svm.sBPF.Prog.sIxd o w ∷ sd) = belS B sd
+
+unfoldable pub belP : ℕ → Prog → Bool
+belP B (seq p q) = belP B p && belP B q
+belP B (set n v) = ltb n B && belV B v
+belP B (ite v p q) = belV B v && (belP B p && belP B q)
+belP B (wfld i w o v) = belV B o && belV B v
+belP B (wlam i v) = belV B v
+belP B (loop n k b) = ltb k B && belP B b
+belP B (clock a b) = ltb a B && ltb b B
+belP B (log5 a b c d f) = belV B a && (belV B b && (belV B c && (belV B d && belV B f)))
+belP B (invoke pid ms ds sd) = belD B ds && belS B sd
+belP B p = true
+
+pub bel-eq : (n B K : ℕ) → ltb n B ≡ true → B ≤ K → eqb n K ≡ false
+bel-eq n B K h l = (eqb-eq-false_iff n K).1 (λ e. absurd (let z = (ltb-eq-true_iff n B).0 h in omega (z, e, l)))
+
+pub belV-ok : (B K : ℕ) (v : Val) → belV B v ≡ true → B ≤ K → mentV K v ≡ false
+unfolding belV mentV
+belV-ok B K (loc n) h l = bel-eq n B K h l
+belV-ok B K (ixd w o) h l = belV-ok B K o h l
+belV-ok B K (dat i w o) h l = belV-ok B K o h l
+belV-ok B K (bin op a b) h l = rw (belV-ok B K a (and-l h) l, belV-ok B K b (and-r {a = belV B a} h) l) refl
+belV-ok B K v h l = refl
+
+pub belD-ok : (B K : ℕ) (ds : List DField) → belD B ds ≡ true → B ≤ K → mentD K ds ≡ false
+unfolding belD mentD
+belD-ok B K [] h l = refl
+belD-ok B K (dv w v ∷ ds) h l = rw (belV-ok B K v (and-l h) l, belD-ok B K ds (and-r {a = belV B v} h) l) refl
+belD-ok B K (dk r ∷ ds) h l = belD-ok B K ds h l
+
+pub belS-ok : (B K : ℕ) (sd : List svm.sBPF.Prog.Seed) → belS B sd ≡ true → B ≤ K → mentS K sd ≡ false
+unfolding belS mentS
+belS-ok B K [] h l = refl
+belS-ok B K (svm.sBPF.Prog.sVal v ∷ sd) h l = rw (belV-ok B K v (and-l h) l, belS-ok B K sd (and-r {a = belV B v} h) l) refl
+belS-ok B K (svm.sBPF.Prog.sKey a ∷ sd) h l = belS-ok B K sd h l
+belS-ok B K (svm.sBPF.Prog.sFld a o w ∷ sd) h l = belS-ok B K sd h l
+belS-ok B K (svm.sBPF.Prog.sIxd o w ∷ sd) h l = belS-ok B K sd h l
+
+pub belP-ok : (B K : ℕ) (p : Prog) → belP B p ≡ true → B ≤ K → mentP K p ≡ false
+unfolding belP mentP
+belP-ok B K (seq p q) h l = rw (belP-ok B K p (and-l h) l, belP-ok B K q (and-r {a = belP B p} h) l) refl
+belP-ok B K (set n v) h l = rw (bel-eq n B K (and-l h) l, belV-ok B K v (and-r {a = ltb n B} h) l) refl
+belP-ok B K (ite v p q) h l =
+  let r = and-r {a = belV B v} h in
+  rw (belV-ok B K v (and-l h) l, belP-ok B K p (and-l r) l, belP-ok B K q (and-r {a = belP B p} r) l) refl
+belP-ok B K (wfld i w o v) h l = rw (belV-ok B K o (and-l h) l, belV-ok B K v (and-r {a = belV B o} h) l) refl
+belP-ok B K (wlam i v) h l = belV-ok B K v h l
+belP-ok B K (loop n k b) h l = rw (bel-eq k B K (and-l h) l, belP-ok B K b (and-r {a = ltb k B} h) l) refl
+belP-ok B K (clock a b) h l = rw (bel-eq a B K (and-l h) l, bel-eq b B K (and-r {a = ltb a B} h) l) refl
+belP-ok B K (log5 a b c d f) h l =
+  let r1 = and-r {a = belV B a} h in let r2 = and-r {a = belV B b} r1 in let r3 = and-r {a = belV B c} r2 in
+  rw (belV-ok B K a (and-l h) l, belV-ok B K b (and-l r1) l, belV-ok B K c (and-l r2) l, belV-ok B K d (and-l r3) l, belV-ok B K f (and-r {a = belV B d} r3) l) refl
+belP-ok B K (invoke pid ms ds sd) h l = rw (belD-ok B K ds (and-l h) l, belS-ok B K sd (and-r {a = belD B ds} h) l) refl
+belP-ok B K p h l = refl

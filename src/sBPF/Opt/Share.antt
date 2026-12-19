@@ -156,3 +156,7 @@ aliasReq (suc m) = ite (bin ceq (orK (suc m) 0 m) (lit 0)) skip (fail 109)
 unfoldable pub aliasReqs : ℕ → ℕ → List Tpl
 aliasReqs k zero = []
 aliasReqs k (suc n) = (aliasReq k, fN (suc k) ∷ []) ∷ aliasReqs (suc k) n
+
+-- mulDivF's shared body (as the unrolled program contains it), assuming nothing
+abbrev pub mdTpl : ℕ → Tpl
+mdTpl ec = (svm.sBPF.Opt.Unroll.unrollP (svm.sBPF.Opt.MulDivF.mdCore ec), [])
