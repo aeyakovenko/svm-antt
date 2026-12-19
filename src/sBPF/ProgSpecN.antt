@@ -461,3 +461,80 @@ allOk-r A B h = svm.sBPF.CorrectS.and-r2 (sym (svm.sBPF.ProgSpec.allOk-app A B) 
 -- a passing run: the state the tests lead to
 pub spec-run : (e : Env) (p : Prog) (s : PS) (X : Ln) → exec e p s ≡ gthen X.0 (ok X.1) → allOk X.0 ≡ true → exec e p s ≡ ok X.1
 spec-run e p s X h pa = h ∙ gthen-pass X.0 _ pa
+
+pub not-not : (b : Bool) → not (not b) ≡ b
+not-not true = refl
+not-not false = refl
+
+-- cond on a value's zero test as a one-test list
+pub cnd-fail-r : {A : Type 0} (x : ℕ) (c : ℕ) (r : Res A) → cond (eqb x 0) (err c) r ≡ gthen ((not (eqb x 0), c) ∷ []) r
+unfolding gthen
+cnd-fail-r x c r = svm.sBPF.StepB.bcase (eqb x 0) (λ q. rw q refl) (λ q. rw q refl)
+
+pub cnd-fail-l : {A : Type 0} (x : ℕ) (c : ℕ) (r : Res A) → cond (eqb x 0) r (err c) ≡ gthen ((eqb x 0, c) ∷ []) r
+unfolding gthen
+cnd-fail-l x c r = svm.sBPF.StepB.bcase (eqb x 0) (λ q. rw q refl) (λ q. rw q refl)
+
+-- ---- a fork: the taken side's run; write-free sides join their locals
+pub fork-run : (e : Env) (p q : Prog) (s : PS) (X Y : Ln) (b nwr : Bool) → (b ≡ true → SpecN e p s X) → SpecN e q s Y
+  → (nwr ≡ true → noWrite p ≡ true) → (nwr ≡ true → noWrite q ≡ true)
+  → cond (not b) (exec e q s) (exec e p s) ≡ gthen (cond b X.0 Y.0) (ok (cond nwr (s.0, λ j. cond b (X.1.1 j) (Y.1.1 j)) (cond b X.1 Y.1)))
+fork-run e p q s X Y b nwr ip iq np nq = svm.sBPF.StepB.bcase b
+  (λ bt. let S = ip bt in rw bt (S.0 ∙ svm.sBPF.ProgSpec.gthen-under X.0 _ _ (λ pa. svm.sBPF.StepB.bcase nwr
+     (λ w. rw w (ap ok (ap (λ d. (d, X.1.1)) (nw-db e p s X.1 (np w) (spec-run e p s X S.0 pa)))))
+     (λ w. rw w refl))))
+  (λ bf. rw bf (iq.0 ∙ svm.sBPF.ProgSpec.gthen-under Y.0 _ _ (λ pa. svm.sBPF.StepB.bcase nwr
+     (λ w. rw w (ap ok (ap (λ d. (d, Y.1.1)) (nw-db e q s Y.1 (nq w) (spec-run e q s Y iq.0 pa)))))
+     (λ w. rw w refl))))
+
+pub fork-holds : (e : Env) (p q : Prog) (s : PS) (G : Fs) (X Y : Ln) (b nwr ncp : Bool) → Holds G e s.0 → (b ≡ true → SpecN e p s X) → SpecN e q s Y
+  → allOk (cond b X.0 Y.0) ≡ true → (ncp ≡ true → svm.sBPF.ProgSpec.noCpi p ≡ true) → (ncp ≡ true → svm.sBPF.ProgSpec.noCpi q ≡ true)
+  → Holds (cond ncp G (reset G)) e (cond nwr (s.0, λ j. cond b (X.1.1 j) (Y.1.1 j)) (cond b X.1 Y.1)).0
+fork-holds e p q s G X Y b nwr ncp h ip iq pa cp cq = svm.sBPF.StepB.bcase ncp
+  (λ c. rw c (svm.sBPF.StepB.bcase nwr (λ w. rw w h) (λ w. rw w (svm.sBPF.StepB.bcase b
+     (λ bt. rw bt (holds-run G e p s X.1 (cp c) (spec-run e p s X (ip bt).0 (rw bt at pa)) h))
+     (λ bf. rw bf (holds-run G e q s Y.1 (cq c) (spec-run e q s Y iq.0 (rw bf at pa)) h))))))
+  (λ c. rw c (holds-reset G e s.0 _ h))
+
+-- ---- a branch
+pub iteN-ok : (F : Fs) (e : Env) (v : Val) (p q : Prog) (s : PS) → Holds F e s.0
+  → (Holds (learnC (evN F e s.0 s.1 v).1 v) e s.0 → SpecN e p s (exN (learnC (evN F e s.0 s.1 v).1 v) e p s))
+  → (Holds (evN F e s.0 s.1 v).1 e s.0 → SpecN e q s (exN (evN F e s.0 s.1 v).1 e q s))
+  → (fp fq : Option ℕ) → svm.sBPF.ProgSpec.failOf p ≡ fp → svm.sBPF.ProgSpec.failOf q ≡ fq
+  → SpecN e (svm.sBPF.Prog.ite v p q) s (iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) e p s) (exN (evN F e s.0 s.1 v).1 e q s)
+      fp fq (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s)
+unfolding exec svm.Account.allOk
+iteN-ok F e v p q s h ip iq fp (some c) ep eq =
+  let x = evN F e s.0 s.1 v in let xv = (evL e s.0 s.1 v).1 in let b = bval e s.0 s.1 v in
+  let X = exN (learnC x.1 v) e p s in
+  let bq : not (eqb xv 0) ≡ b = sym (bv e s.0 s.1 v).0 in
+  let qf : q ≡ svm.sBPF.Prog.fail c = svm.sBPF.ProgSpec.failOf-some q c eq in
+  (seqG x.0 ((b, c) ∷ X.0) _ xv _ X.1 (valN F e s.0 s.1 v h) (λ pa.
+     ap (λ z. cond (eqb xv 0) (exec e z s) (exec e p s)) qf ∙ cnd-fail-r xv c (exec e p s) ∙ ap (λ z. gthen ((z, c) ∷ []) (exec e p s)) bq
+       ∙ svm.sBPF.ProgSpec.gthen-under ((b, c) ∷ []) _ _ (λ pb. (ip (learn-ok _ e s.0 s.1 v (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h pa) (svm.sBPF.Correct.and-l pb))).0)
+       ∙ svm.sBPF.ProgSpec.gg ((b, c) ∷ []) X.0 X.1),
+   λ pa. let px = allOk-l x.0 _ pa in let pr : allOk ((b, c) ∷ X.0) ≡ true = allOk-r x.0 _ pa in
+     (ip (learn-ok _ e s.0 s.1 v (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h px) (svm.sBPF.Correct.and-l pr))).1 (svm.sBPF.CorrectS.and-r2 pr))
+iteN-ok F e v p q s h ip iq (some c) none ep eq =
+  let x = evN F e s.0 s.1 v in let xv = (evL e s.0 s.1 v).1 in let b = bval e s.0 s.1 v in
+  let Y = exN x.1 e q s in
+  let bq : eqb xv 0 ≡ not b = sym (not-not (eqb xv 0)) ∙ ap not (sym (bv e s.0 s.1 v).0) in
+  let pf : p ≡ svm.sBPF.Prog.fail c = svm.sBPF.ProgSpec.failOf-some p c ep in
+  (seqG x.0 ((not b, c) ∷ Y.0) _ xv _ Y.1 (valN F e s.0 s.1 v h) (λ pa.
+     ap (λ z. cond (eqb xv 0) (exec e q s) (exec e z s)) pf ∙ cnd-fail-l xv c (exec e q s) ∙ ap (λ z. gthen ((z, c) ∷ []) (exec e q s)) bq
+       ∙ svm.sBPF.ProgSpec.gthen-under ((not b, c) ∷ []) _ _ (λ pb. (iq (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h pa)).0)
+       ∙ svm.sBPF.ProgSpec.gg ((not b, c) ∷ []) Y.0 Y.1),
+   λ pa. let px = allOk-l x.0 _ pa in let pr : allOk ((not b, c) ∷ Y.0) ≡ true = allOk-r x.0 _ pa in
+     (iq (eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h px)).1 (svm.sBPF.CorrectS.and-r2 pr))
+iteN-ok F e v p q s h ip iq none none ep eq =
+  let x = evN F e s.0 s.1 v in let xv = (evL e s.0 s.1 v).1 in let b = bval e s.0 s.1 v in
+  let X = exN (learnC x.1 v) e p s in let Y = exN x.1 e q s in
+  let nwr = noWrite p && noWrite q in let ncp = svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q in
+  let ST = cond nwr (s.0, λ j. cond b (X.1.1 j) (Y.1.1 j)) (cond b X.1 Y.1) in
+  let hx : allOk x.0 ≡ true → Holds x.1 e s.0 = λ pa. eqt-ok F _ e s.0 _ _ (evN-eqt F e s.0 s.1 v) h pa in
+  let ez : eqb xv 0 ≡ not b = sym (not-not (eqb xv 0)) ∙ ap not (sym (bv e s.0 s.1 v).0) in
+  (seqG x.0 (cond b X.0 Y.0) _ xv _ ST (valN F e s.0 s.1 v h) (λ pa.
+     ap (λ z. cond z (exec e q s) (exec e p s)) ez ∙ fork-run e p q s X Y b nwr (λ bt. ip (learn-ok _ e s.0 s.1 v (hx pa) bt)) (iq (hx pa))
+       (λ w. svm.sBPF.Correct.and-l w) (λ w. svm.sBPF.CorrectS.and-r2 w)),
+   λ pa. fork-holds e p q s x.1 X Y b nwr ncp (hx (allOk-l x.0 _ pa)) (λ bt. ip (learn-ok _ e s.0 s.1 v (hx (allOk-l x.0 _ pa)) bt)) (iq (hx (allOk-l x.0 _ pa)))
+       (allOk-r x.0 _ pa) (λ w. svm.sBPF.Correct.and-l w) (λ w. svm.sBPF.CorrectS.and-r2 w))
