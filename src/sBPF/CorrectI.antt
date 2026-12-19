@@ -712,11 +712,6 @@ compile-ok-I S call tx stack ro X p h0 wx lam nx hs ht cr ck okh i0 =
       let e = epi-ok S ro X (svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0) p rr.0 _ body.0 (rr.0, omega, rr.1) body.2 hE in
       (e.0, (e.1.0, e.1.2), out-rt X p e.0 e.2)
 
--- ---- THE INSURANCE MODULE (all six ops, ops 0-2 with their CPIs) meets okI
-pub insFull-okI : okI true svm.sBPF.InsFull.insFull ≡ true
-unfolding okI postCl pureP svm.sBPF.Opt.Fast.noInv wfInvB svm.sBPF.CorrectP.wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen svm.sBPF.CpiEnc.wfMs svm.sBPF.CpiEnc.wfDs svm.sBPF.CpiEnc.wfSd svm.sBPF.CpiEnc.simpleV svm.sBPF.InsFull.insFull svm.sBPF.InsFull.initP svm.sBPF.InsFull.depositP svm.sBPF.InsFull.withdrawP svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs
-insFull-okI = refl
-
 pub outI-stop : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → RtOutI X p t → svm.sBPF.Lift.isRunning t.stat ≡ false
 unfolding svm.sBPF.Lift.isRunning
 outI-stop X p t (inl h) = rw h.0 refl
@@ -743,15 +738,3 @@ runCode-I S clk c call tx stack cu X p ec ee ek wx lam nx hs ht cr ck okh =
   let r = compile-ok-I S call tx stack c.ro X p h0 wx lam nx hs ht cr ck okh i0 in
   (r.1.0, r.0, r.2, λ m. rw (ec, ee) (ap (svm.Runtime.Machine.endM X.ix X.db0)
      (svm.sBPF.Lift.run-past (CfgI S c.ro p) r.1.0 m _ (rw (r.1.1) (outI-stop X p r.0 r.2)) ∙ r.1.1)))
-
--- THE FULL INSURANCE MODULE (all six ops) on antt-rt's machine: its result is percolator-antt's
--- handlers' (Prog semantics) or the transaction aborts, given the per-call callee premises
-pub insFull-runCode : (S : svm.Runtime.Pda.Sha) (clk : List ℕ) (c : svm.Runtime.Machine.Code) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
-  (tx stack : List ℕ) (cu : ℕ) (X : svm.sBPF.Sim.Ctx)
-  → c.code ≡ svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull → c.entry ≡ 0 → clk ≡ (X.ix.slot ∷ 0 ∷ 0 ∷ 0 ∷ X.ts ∷ [])
-  → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → svm.sBPF.RtLift.NX X.db0 X.ix.prog → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → CallRef call X.callee → CallOkI X S call tx stack svm.sBPF.InsFull.insFull X.db0 (λ m. 0)
-  → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × RtOutI X svm.sBPF.InsFull.insFull t
-    × ((m : ℕ) → svm.Runtime.Machine.runCode S clk c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
-insFull-runCode S clk c call tx stack cu X ec ee ek wx lam nx hs ht cr ck =
-  runCode-I S clk c call tx stack cu X svm.sBPF.InsFull.insFull ec ee ek wx lam nx hs ht cr ck insFull-okI

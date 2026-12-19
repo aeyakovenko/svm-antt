@@ -2,14 +2,15 @@
 """emit SRC NAME OUT.so: evaluate the AnTT definition NAME (a `List ℕ` of bytes, e.g.
 `elf (compile p)`) with `antt nf` and write the bytes to OUT.so. The checker is $ANTT, else
 /home/ubuntu/build-tree/rattle-src/rattle/antt/target/release/antt if present, else `antt` on PATH.
-Runs from the repository root (SRC relative to it or absolute).
-Shipped builds: `emit src/sBPF/Ins.antt insElf` (plain compile) and `emit src/sBPF/Opt/Pilot.antt insOptElf`
-(antt-opt's compileOpt, insOpt-ok); the full module: `emit src/sBPF/InsFull.antt insFullElf`."""
+Runs from the current directory when it holds an antt-project.json (e.g. percolator-antt, where
+the programs live), else from svm-antt's root (SRC relative to it or absolute).
+Shipped builds (from percolator-antt): `emit src/Prog/InsFull.antt insFullElf`; the pilot `emit src/Prog/Ins.antt insElf`
+and `emit src/Prog/Pilot.antt insOptElf` (compileOpt)."""
 import os, re, subprocess, sys
 
 src, name, out = sys.argv[1:4]
 out = os.path.abspath(out)
-root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+root = os.getcwd() if os.path.exists("antt-project.json") else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEF = "/home/ubuntu/build-tree/rattle-src/rattle/antt/target/release/antt"
 antt = os.environ.get("ANTT") or (DEF if os.path.exists(DEF) else "antt")
 os.chdir(root)

@@ -14,6 +14,3 @@ pub mod Hoist
 pub mod MulDivF
 pub mod Pipeline
 pub mod Share
-pub mod Pilot
-pub mod OraclePilot
-pub mod FullPilot

@@ -26,7 +26,7 @@ The `wfO` hypothesis holds by `refl` on a concrete program. It plays the same ro
 it bounds jump offsets and table indices. There are no axioms, and the trusted base is the one listed in
 docs/sBPF.md: Isa, Load.inOk, HostOk, Serial.image and Prog's semantics.
 
-The pilot instance is `svm.sBPF.Opt.Pilot.insOpt-ok` (InsuranceModule ops 3/4/5); its binary is `insOptElf`.
+The pilot instance is `perc.Prog.Pilot.insOpt-ok` (InsuranceModule ops 3/4/5); its binary is `insOptElf`.
 
 ## The passes
 

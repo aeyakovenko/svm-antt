@@ -38,7 +38,7 @@ unfolding refHost
 refHost-ok X code ro = (λ rs m r1 ls. rw (r1, ls) refl, λ rs m. refl, λ h. refl)
 
 -- ---- the runtime's region table at the start is svm.sBPF.Load's (an account the program owns is
--- not executable: the `nx` runtime trust of svm.sBPF.InsBridge)
+-- not executable: the `nx` runtime trust of perc.Prog.InsBridge)
 abbrev pub NX : Db → ℕ → Type 0
 NX db prog = (k : ℕ) → (db k).owner ≡ prog → (db k).executable ≡ false
 
