@@ -1,0 +1,189 @@
+-- Trace.Frame OVER CPI CHAINS: an instruction never changes an account its instruction did not get
+-- writable, whatever it and its callees do. `FRun` is `Exec.Run` where each CPI carries the
+-- callee's instruction with writable keys among the caller's (`Runtime.Invoke.cpi-writable`
+-- establishes that for every CPI that passes Agave's checks); a builtin callee is any `Exec.BRun`.
+-- Proved: stores, the CPI pre-sync and builtins change only writable accounts, deserialization
+-- keeps Frame (`Ixn.post-frame`), and so every run and every chain does (`fchain-frame`).
+from Prim.Native.Nat use suc, zero, ℕ
+from native.Bool use eqb, ltb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind, upd, upd-same, upd-other, eqb-refl
+from svm.Runtime.Ixn use Out, postIx, setLam, setLamU, setLenU, setOwnU, canChange, post-frame
+from svm.Runtime.Mem use storeAt, store-ok, liveOf-refl
+from svm.Runtime.Exec use syncIn, BRun, bdone, blam, blen, bown, bdat
+
+-- accounts outside `ws` are unchanged
+abbrev pub FrameW : List ℕ → Db → Db → Type 0
+FrameW ws a b = (k : ℕ) → mem k ws ≡ false → b k ≡ a k
+
+pub frameW-refl : (ws : List ℕ) (a : Db) → FrameW ws a a
+frameW-refl ws a k n = refl
+
+pub frameW-trans : (ws : List ℕ) (a b c : Db) → FrameW ws a b → FrameW ws b c → FrameW ws a c
+frameW-trans ws a b c f g k n = g k n ∙ f k n
+
+-- a frame for the callee's writable keys is one for the caller's when they are among them
+pub frameW-sub : (cw ws : List ℕ) (a b : Db) → ((k : ℕ) → mem k cw ≡ true → mem k ws ≡ true) → FrameW cw a b → FrameW ws a b
+frameW-sub cw ws a b sub f k n = go (mem k cw) refl
+  where
+    go : (t : Bool) → mem k cw ≡ t → b k ≡ a k
+    go false t = f k t
+    go true t = absurd (let e = rw (sub k t) at n in cc)
+
+-- changing one account that is writable keeps the frame
+pub upd-frame : (ws : List ℕ) (db : Db) (k : ℕ) (a : Account) → mem k ws ≡ true → FrameW ws db (upd db k a)
+upd-frame ws db k a w j n = upd-other db k j a (λ q. let e = rw (q, w) at n in cc)
+
+-- each BorrowedAccount call that changes something needs the account writable
+pub setLam-w : (p : ℕ) (w : Bool) (a b : Account) (v : ℕ) → setLam p w a v ≡ ok b → (w ≡ true) ⊎ (b ≡ a)
+unfolding setLam
+setLam-w p w a b v h = go (eqb a.lamports v) refl
+  where
+    go : (t : Bool) → eqb a.lamports v ≡ t → (w ≡ true) ⊎ (b ≡ a)
+    go true t = inr (sym (cc (rw t at h)))
+    go false t = go2 w refl
+      where
+        go2 : (x : Bool) → w ≡ x → (w ≡ true) ⊎ (b ≡ a)
+        go2 true x = inl x
+        go2 false x = go3 (not (eqb a.owner p) && ltb v a.lamports) refl
+          where
+            go3 : (y : Bool) → (not (eqb a.owner p) && ltb v a.lamports) ≡ y → (w ≡ true) ⊎ (b ≡ a)
+            go3 true y = absurd (let r = rw (t, y) at h in cc)
+            go3 false y = absurd (let r = rw (t, y, x) at h in cc)
+
+pub setLamU-w : (p : ℕ) (w : Bool) (a b : Account) (v : ℕ) → setLamU p w a v ≡ ok b → w ≡ true
+unfolding setLamU
+setLamU-w p w a b v h = go (not (eqb a.owner p) && ltb v a.lamports) refl
+  where
+    go : (y : Bool) → (not (eqb a.owner p) && ltb v a.lamports) ≡ y → w ≡ true
+    go true y = absurd (let r = rw y at h in cc)
+    go false y = go2 w refl
+      where
+        go2 : (x : Bool) → w ≡ x → w ≡ true
+        go2 true x = x
+        go2 false x = absurd (let r = rw (y, x) at h in cc)
+
+pub canChange-w : (p : ℕ) (w : Bool) (a b : Account) → canChange p w a ≡ ok b → w ≡ true
+unfolding canChange
+canChange-w p w a b h = go w refl
+  where
+    go : (x : Bool) → w ≡ x → w ≡ true
+    go true x = x
+    go false x = absurd (let r = rw x at h in cc)
+
+pub setLenU-w : (p : ℕ) (w : Bool) (a b : Account) (n : ℕ) → setLenU p w a n ≡ ok b → w ≡ true
+unfolding setLenU
+setLenU-w p w a b n h = go (ltb svm.Runtime.Ixn.MAX_LEN n) refl
+  where
+    go : (t : Bool) → ltb svm.Runtime.Ixn.MAX_LEN n ≡ t → w ≡ true
+    go true t = absurd (let r = rw t at h in cc)
+    go false t = let s = svm.Account.bind-ok (canChange p w a) _ b (rw t at h) in canChange-w p w a s.0 s.1
+
+pub setOwnU-w : (p : ℕ) (w : Bool) (a b : Account) (o : ℕ) → setOwnU p w a o ≡ ok b → w ≡ true
+unfolding setOwnU
+setOwnU-w p w a b o h = go (eqb a.owner p && w && svm.Trace.zeros a.bytes) refl
+  where
+    go : (t : Bool) → (eqb a.owner p && w && svm.Trace.zeros a.bytes) ≡ t → w ≡ true
+    go true t = grind_qf t
+    go false t = absurd (let r = rw t at h in cc)
+
+pub upd-frame2 : (ws : List ℕ) (db : Db) (k : ℕ) (a : Account) → (mem k ws ≡ true) ⊎ (a ≡ db k) → FrameW ws db (upd db k a)
+upd-frame2 ws db k a (inl w) = upd-frame ws db k a w
+upd-frame2 ws db k a (inr e) = λ j n. go j (eqb j k) refl
+  where
+    go : (j : ℕ) (t : Bool) → eqb j k ≡ t → upd db k a j ≡ db j
+    go j true t = let q = (eqb-eq-true_iff j k).0 t in rw (q, upd-same db k a) e
+    go j false t = upd-other db k j a (λ q. let r = rw q at t in let r2 = rw (eqb-refl k) at r in cc)
+
+-- one key's sync: changed only if writable
+pub sync1-w : (p : ℕ) (w : Bool) (a : Account) (h : Out) (a3 : Account)
+  → bind (setLam p w a h.lam) (λ a1.
+      bind (cond (eqb (length a1.bytes) h.len) (ok a1) (setLenU p w a1 h.len)) (λ a2.
+      cond (eqb a2.owner h.own) (ok a2) (setOwnU p w a2 h.own))) ≡ ok a3
+  → (w ≡ true) ⊎ (a3 ≡ a)
+sync1-w p w a h a3 e =
+  let s1 = svm.Account.bind-ok (setLam p w a h.lam) _ a3 e in
+  let s2 = svm.Account.bind-ok (cond (eqb (length s1.0.bytes) h.len) (ok s1.0) (setLenU p w s1.0 h.len)) _ a3 s1.2 in
+  comb (setLam-w p w a s1.0 h.lam s1.1) (len (eqb (length s1.0.bytes) h.len) s1.0 s2.0 s2.1) (own (eqb s2.0.owner h.own) s2.0 a3 s2.2)
+  where
+    len : (t : Bool) (x y : Account) → cond t (ok x) (setLenU p w x h.len) ≡ ok y → (w ≡ true) ⊎ (y ≡ x)
+    len true x y q = inr (sym (cc q))
+    len false x y q = inl (setLenU-w p w x y h.len q)
+    own : (t : Bool) (x y : Account) → cond t (ok x) (setOwnU p w x h.own) ≡ ok y → (w ≡ true) ⊎ (y ≡ x)
+    own true x y q = inr (sym (cc q))
+    own false x y q = inl (setOwnU-w p w x y h.own q)
+    comb : {x y z : Account} → (w ≡ true) ⊎ (x ≡ a) → (w ≡ true) ⊎ (y ≡ x) → (w ≡ true) ⊎ (z ≡ y) → (w ≡ true) ⊎ (z ≡ a)
+    comb (inl q) b c = inl q
+    comb (inr q) (inl r) c = inl r
+    comb (inr q) (inr r) (inl u) = inl u
+    comb (inr q) (inr r) (inr u) = inr (u ∙ r ∙ q)
+
+-- the CPI pre-sync changes only accounts the caller has writable
+pub syncIn-frame : (p : ℕ) (ws : List ℕ) (h : ℕ → Out) (ks : List ℕ) (db db1 : Db) → syncIn p ws h ks db ≡ ok db1 → FrameW ws db db1
+unfolding syncIn
+syncIn-frame p ws h [] db db1 e = rw (let r : db ≡ db1 = cc e in r) (frameW-refl ws db1)
+syncIn-frame p ws h (k ∷ ks) db db1 e = go (λ d d'. syncIn-frame p ws h ks d d')
+  where
+    go : ((d d' : Db) → syncIn p ws h ks d ≡ ok d' → FrameW ws d d') → FrameW ws db db1
+    go ih =
+      let s1 = svm.Account.bind-ok (setLam p (mem k ws) (db k) (h k).lam) _ db1 e in
+      let s2 = svm.Account.bind-ok (cond (eqb (length s1.0.bytes) (h k).len) (ok s1.0) (setLenU p (mem k ws) s1.0 (h k).len)) _ db1 s1.2 in
+      let s3 = svm.Account.bind-ok (cond (eqb s2.0.owner (h k).own) (ok s2.0) (setOwnU p (mem k ws) s2.0 (h k).own)) _ db1 s2.2 in
+      let one : bind (setLam p (mem k ws) (db k) (h k).lam) (λ a1.
+            bind (cond (eqb (length a1.bytes) (h k).len) (ok a1) (setLenU p (mem k ws) a1 (h k).len)) (λ a2.
+            cond (eqb a2.owner (h k).own) (ok a2) (setOwnU p (mem k ws) a2 (h k).own))) ≡ ok s3.0
+          = rw (s1.1) (rw (s2.1) s3.1) in
+      frameW-trans ws db (upd db k s3.0) db1 (upd-frame2 ws db k s3.0 (sync1-w p (mem k ws) (db k) (h k) s3.0 one)) (ih (upd db k s3.0) db1 s3.2)
+
+-- a store changes only a writable account
+pub store-frame : (ix : Ix) (n0 : ℕ → ℕ) (live live' : Db) (k off : ℕ) (bs : List ℕ) → storeAt ix n0 live k off bs ≡ ok live' → FrameW ix.writable live live'
+unfolding storeAt
+store-frame ix n0 live live' k off bs e =
+  let s = svm.Account.bind-ok (svm.Runtime.Mem.store ix.prog (mem k ix.writable) (n0 k) (live k) off bs) _ live' e in
+  let r = store-ok ix.prog (mem k ix.writable) (n0 k) (live k) s.0 off bs s.1 in
+  rw (let q : upd live k s.0 ≡ live' = cc s.2 in q) at (upd-frame ix.writable live k s.0 r.0)
+
+-- any builtin changes only its writable accounts
+pub brun-frame : (p : ℕ) (ws : List ℕ) (d d' : Db) → BRun p ws d d' → FrameW ws d d'
+brun-frame p ws d d' bdone = frameW-refl ws d
+brun-frame p ws d d' (blam k v e r) = frameW-trans ws d _ d' (upd-frame ws d k _ (setLamU-w p _ _ _ v e)) (brun-frame p ws _ d' r)
+brun-frame p ws d d' (blen k n e r) = frameW-trans ws d _ d' (upd-frame ws d k _ (setLenU-w p _ _ _ n e)) (brun-frame p ws _ d' r)
+brun-frame p ws d d' (bown k o e r) = frameW-trans ws d _ d' (upd-frame ws d k _ (setOwnU-w p _ _ _ o e)) (brun-frame p ws _ d' r)
+brun-frame p ws d d' (bdat {a = a0} k dat e r) = frameW-trans ws d _ d' (upd-frame ws d k _ (canChange-w p _ _ a0 e)) (brun-frame p ws _ d' r)
+
+-- a run in which every CPI carries the callee's instruction, writable within the caller's
+pub data FRun (R : Ix → Db → Db → Type 0) (ix : Ix) : Db → Db → Type 0 where
+  ffin : {live db' : Db} (n0 : ℕ → ℕ) (o : ℕ → Out) → postIx ix n0 o live ≡ ok db' → FRun R ix live db'
+  fst : {live live' db' : Db} (n0 : ℕ → ℕ) (k off : ℕ) (bs : List ℕ) → storeAt ix n0 live k off bs ≡ ok live' → FRun R ix live' db' → FRun R ix live db'
+  fcall : {live db1 db2 db' : Db} (h : ℕ → Out) (ks : List ℕ) (cix : Ix) → ((k : ℕ) → mem k cix.writable ≡ true → mem k ix.writable ≡ true)
+    → syncIn ix.prog ix.writable h ks live ≡ ok db1 → R cix db1 db2 → FRun R ix db2 db' → FRun R ix live db'
+
+pub frun-frame : (R : Ix → Db → Db → Type 0) → ((c : Ix) (d d' : Db) → R c d d' → FrameW c.writable d d')
+  → (ix : Ix) (d d' : Db) → FRun R ix d d' → FrameW ix.writable d d'
+frun-frame R hr ix d d' (ffin n0 o e) = post-frame ix n0 o d d d' (liveOf-refl ix d) e
+frun-frame R hr ix d d' (fst n0 k off bs e r) = frameW-trans ix.writable d _ d' (store-frame ix n0 d _ k off bs e) (frun-frame R hr ix _ d' r)
+frun-frame R hr ix d d' (fcall h ks cix sub e rc r) =
+  frameW-trans ix.writable d _ d' (syncIn-frame ix.prog ix.writable h ks d _ e)
+    (frameW-trans ix.writable _ _ d' (frameW-sub cix.writable ix.writable _ _ sub (hr cix _ _ rc)) (frun-frame R hr ix _ d' r))
+
+-- CPI chains at most `n` deep: each callee an sBPF `FRun` or any builtin
+unfoldable pub FChain : ℕ → Ix → Db → Db → Type 0
+FChain zero c d d' = ⊥
+FChain (suc n) c d d' = FRun (FChain n) c d d' ⊎ BRun c.prog c.writable d d'
+
+pub fchain-frame : (n : ℕ) (c : Ix) (d d' : Db) → FChain n c d d' → FrameW c.writable d d'
+unfolding FChain
+fchain-frame zero c d d' h = absurd h
+fchain-frame (suc n) c d d' h = go (fchain-frame n) h
+  where
+    go : ((c' : Ix) (e e' : Db) → FChain n c' e e' → FrameW c'.writable e e') → (FRun (FChain n) c d d' ⊎ BRun c.prog c.writable d d') → FrameW c.writable d d'
+    go ih (inl r) = frun-frame (FChain n) ih c d d' r
+    go ih (inr b) = brun-frame c.prog c.writable d d' b
+
+-- svm.Trace.Frame FOR ANY TOP-LEVEL INSTRUCTION AND ALL ITS CPIs
+pub top-frame : (n : ℕ) (ix : Ix) (d d' : Db) → FRun (FChain n) ix d d' → svm.Trace.Frame ix d d'
+top-frame n ix d d' r = frun-frame (FChain n) (fchain-frame n) ix d d' r
