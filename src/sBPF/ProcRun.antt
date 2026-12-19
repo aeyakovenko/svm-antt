@@ -419,8 +419,12 @@ pub a0N : (cs : List Insn) (a : ℕ → ℕ) (N : ℕ) → chkLow cs a N ≡ tru
 a0N cs a N h = std.Path.subst (λ z. a 0 ≤ a z) (let e : 0 + N ≡ N = omega in e) (mono cs a N h 0 N omega)
 
 -- ---- the premises of the simulation
-pub record Env (H : Type 0) (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) : Type 0 where
-  pub L : Lay Cr.code cref c a N
+-- (the bytes Cr.code agree with the checked code cs up to body j's end: a callee's simulation runs inside
+-- its caller's reference code)
+pub record Env (H : Type 0) (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) : Type 0 where
+  pub L : Lay cs cref c a N
+  pub ag : (p : ℕ) → p < a N + length c → fetch Cr.code p ≡ fetch cs p
+  pub lb : length Cr.code ≡ length cs
   pub nt : svm.sBPF.Hoare.NT Cr
   pub hi : svm.sBPF.Proc.HI Cr (svm.sBPF.Isa.wadd B D)
   pub hi10 : (R : ℕ) → svm.sBPF.Proc.HI10 Cr R
@@ -445,15 +449,15 @@ mod _ {H : Type 0} where
     (sr, std.Path.subst (λ z. stop cref e z ≡ false → Inv cref a N e B z) (sym (svm.sBPF.Hoare.step-exec (C0 Cr cref) u i nt r fc)) k)
 
   -- depth 0, a plain instruction (r9 = B after it)
-  pub fin0 : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+  pub fin0 : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) (i : Insn) → u.stat ≡ svm.sBPF.Isa.running → u.frames ≡ [] → u.regs 10 ≡ B
     → fetch cref u.pc ≡ some i → svm.sBPF.Proc.noD10 i ≡ true
-    → stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true
+    → stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true
     → (svm.sBPF.Isa.exec (C0 Cr cref) u i).regs 9 ≡ B
     → svm.sBPF.Isa.step Cr (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.step (C0 Cr cref) u)
     → Res Cr cref a N (a N + length c) B D G u
   unfolding Pos
-  fin0 Cr cref c a N B D G V u i r f t fc nd ok r9 sr = res-exec Cr cref a N (a N + length c) B D G u i V.nt r fc sr k
+  fin0 Cr cs cref c a N B D G V u i r f t fc nd ok r9 sr = res-exec Cr cref a N (a N + length c) B D G u i V.nt r fc sr k
     where
       k : stop cref (a N + length c) (svm.sBPF.Isa.exec (C0 Cr cref) u i) ≡ false → Inv cref a N (a N + length c) B (svm.sBPF.Isa.exec (C0 Cr cref) u i)
       k st =
@@ -463,7 +467,7 @@ mod _ {H : Type 0} where
         let tf : t2.frames ≡ [] = k10.0 ∙ f in
         let P = plain V.L (C0 Cr cref) u i ok9 10 (a N) (a N + length c) (a N + length c) (a 0) (a N) fc nd ok omega (ap isRun rr) in
         sc-of (a N) (a N + length c) (a N + length c) t2.pc P.0
-          (λ lo hi. (rr, r9, P.1 (omega (lo, a0N Cr.code a N V.L.hL)) hi,
+          (λ lo hi. (rr, r9, P.1 (omega (lo, a0N cs a N V.L.hL)) hi,
             std.Path.subst (λ z. Pos cref a N (a N + length c) B t2.regs t2.pc z) (sym tf) (k10.1 ∙ t, lo, hi)))
           (λ eq. svm.sBPF.CorrectI.ff (sym st ∙ stop-e cref (a N + length c) t2 tf eq))
 
@@ -502,55 +506,55 @@ mod _ {H : Type 0} where
       go none e h = svm.sBPF.CorrectI.ff h
 
   -- ---- depth 0: one step of body j
-  pub pres0 : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+  pub pres0 : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) → u.stat ≡ svm.sBPF.Isa.running → u.regs 9 ≡ B → Cx cref u → u.frames ≡ [] → u.regs 10 ≡ B
     → a N ≤ u.pc → u.pc < a N + length c → stop cref (a N + length c) u ≡ false → Res Cr cref a N (a N + length c) B D G u
   unfolding stepOk Pos Fr svm.sBPF.Proc.noD10 svm.sBPF.Proc.rn svm.sBPF.Proc.rnS svm.sBPF.Isa.exec svm.sBPF.Isa.callTo ok9 isExit
-  pres0 Cr cref c a N B D G V u r b9 cx f t lo hi st = let A = bodyAt V.L u.pc lo hi in go A.0 A.1 A.2 A.3
+  pres0 Cr cs cref c a N B D G V u r b9 cx f t lo hi st = let A = bodyAt V.L u.pc lo hi in go A.0 A.1 (V.ag u.pc hi ∙ A.2) A.3
     where
       body : (i : Insn) → fetch cref u.pc ≡ some i → fetch Cr.code u.pc ≡ some (svm.sBPF.Proc.rn i)
-        → stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true → ok9 i ≡ true
+        → stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true → ok9 i ≡ true
         → Res Cr cref a N (a N + length c) B D G u
-      body i fc fr ok o = fin0 Cr cref c a N B D G V u i r f t fc (svm.sBPF.Proc.ok9-noD10 i o) ok
+      body i fc fr ok o = fin0 Cr cs cref c a N B D G V u i r f t fc (svm.sBPF.Proc.ok9-noD10 i o) ok
         ((svm.sBPF.Proc.exec-keep9 (C0 Cr cref) u i (svm.sBPF.Proc.ok9-noD10 i o) (svm.sBPF.Proc.ok9-noW9 {H = H} i o)).1 ∙ b9)
         (svm.sBPF.Proc.step-body Cr cref B D G u i V.nt V.hi r f t fc fr o)
       site : fetch cref u.pc ≡ some (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 10))
         → fetch Cr.code u.pc ≡ some (svm.sBPF.Proc.rn (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 10)))
-        → stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 10)) ≡ true
+        → stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 10)) ≡ true
         → Res Cr cref a N (a N + length c) B D G u
-      site fc fr ok = fin0 Cr cref c a N B D G V u _ r f t fc refl ok (site-r9 (C0 Cr cref) u 10 B t V.bl)
+      site fc fr ok = fin0 Cr cs cref c a N B D G V u _ r f t fc refl ok (site-r9 (C0 Cr cref) u 10 B t V.bl)
         (svm.sBPF.Proc.step-site Cr cref B D G u 10 V.nt V.bl r t fc fr)
       gen : (i : Insn) → fetch cref u.pc ≡ some i → fetch Cr.code u.pc ≡ some (svm.sBPF.Proc.rn i)
-        → stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true → (ok9 i || svm.sBPF.Proc.isSite 10 i) ≡ true
+        → stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true → (ok9 i || svm.sBPF.Proc.isSite 10 i) ≡ true
         → Res Cr cref a N (a N + length c) B D G u
       gen i fc fr ok h = bcase (ok9 i) (λ o. body i fc fr ok o)
         (λ o. let e = site-dec 10 i (std.Path.subst (λ z. (z || svm.sBPF.Proc.isSite 10 i) ≡ true) o h) in
-          site (rw e at fc) (rw e at fr) (std.Path.subst (λ j. stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc j ≡ true) e ok))
+          site (rw e at fc) (rw e at fr) (std.Path.subst (λ j. stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc j ≡ true) e ok))
       cx1 : fetch cref u.pc ≡ some (svm.sBPF.Isa.callx 1) → fetch Cr.code u.pc ≡ some (svm.sBPF.Isa.callx 1)
-        → CxF 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc 1 → Res Cr cref a N (a N + length c) B D G u
+        → CxF 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc 1 → Res Cr cref a N (a N + length c) B D G u
       cx1 fc fr X =
-        let T = cx-tgt Cr.code cref (a 0) (a N) u cx fc V.L.len X.tg in
+        let T = cx-tgt cs cref (a 0) (a N) u cx fc V.L.len X.tg in
         let tr = inR-of (a 0) (a N) T.0 T.2 in
         let dp : length u.frames + 1 < svm.sBPF.Isa.MAX_DEPTH = rw f (omega V.dp) in
         res-exec Cr cref a N (a N + length c) B D G u _ V.nt r fc
-          (svm.sBPF.Proc.step-callx Cr cref B D G u 1 V.nt r b9 refl V.L.len (rw f (omega V.dp)) fc fr)
+          (svm.sBPF.Proc.step-callx Cr cref B D G u 1 V.nt r b9 refl (V.L.len ∙ sym V.lb) (rw f (omega V.dp)) fc fr)
           (λ st2. let e2 : svm.sBPF.Isa.exec (C0 Cr cref) u (svm.sBPF.Isa.callx 1) ≡ _ = ap (svm.sBPF.Isa.callTo u) T.1 ∙ callTo-some u T.0 dp in
             std.Path.subst (λ z. Inv cref a N (a N + length c) B z) (sym e2) (inv1 T.0 tr.0 tr.1 T.3))
         where
-          inv1 : (tg : ℕ) → a 0 ≤ tg → tg < a N → svm.sBPF.Proc.landOk Cr.code tg ≡ true
+          inv1 : (tg : ℕ) → a 0 ≤ tg → tg < a N → svm.sBPF.Proc.landOk cs tg ≡ true
             → Inv cref a N (a N + length c) B (record u { pc = tg; regs = svm.sBPF.Isa.setR u.regs 10 (svm.sBPF.Isa.wadd (u.regs 10) svm.sBPF.Isa.FRAME); frames = newF u ∷ u.frames })
           inv1 tg l0 lN ld =
-            let k = lookup Cr.code a N V.L.hL N tg omega l0 lN in
+            let k = lookup cs a N V.L.hL N tg omega l0 lN in
             let w = record u { pc = tg; regs = svm.sBPF.Isa.setR u.regs 10 (svm.sBPF.Isa.wadd (u.regs 10) svm.sBPF.Isa.FRAME); frames = newF u ∷ u.frames } in
             (r, svm.sBPF.Proc.setR-other u.regs 10 _ 9 refl ∙ b9, land-Cx V.L w ld (omega lN),
               std.Path.subst (λ z. Pos cref a N (a N + length c) B w.regs tg (newF u ∷ z)) (sym f)
                 (k.0, omega k.1, k.2, k.3, (b9, t, u.pc, refl, fc, lo, sc-of (a N) (a N + length c) (a N + length c) (suc u.pc) X.sc (λ l2 h2. omega h2) (λ q. omega q))))
       go : (i : Insn) → fetch cref u.pc ≡ some i → fetch Cr.code u.pc ≡ some (svm.sBPF.Proc.rn i)
-        → stepOk ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true → Res Cr cref a N (a N + length c) B D G u
+        → stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc i ≡ true → Res Cr cref a N (a N + length c) B D G u
       go exit fc fr ok = svm.sBPF.CorrectI.ff (sym (stop-ex cref (a N + length c) u f st) ∙ ap (svm.sBPF.Proc.isO isExit) fc)
       go (svm.sBPF.Isa.call k) fc fr ok = svm.sBPF.CorrectI.ff ok
-      go (svm.sBPF.Isa.callx d) fc fr ok = let X = cxu ok9 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc d ok in
-        cx1 (rw X.d1 at fc) (rw X.d1 at fr) (std.Path.subst (λ z. CxF 10 Cr.code cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc z) X.d1 X)
+      go (svm.sBPF.Isa.callx d) fc fr ok = let X = cxu ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc d ok in
+        cx1 (rw X.d1 at fc) (rw X.d1 at fr) (std.Path.subst (λ z. CxF 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) u.pc z) X.d1 X)
       go (svm.sBPF.Isa.ja off) fc fr ok = body _ fc fr ok refl
       go (svm.sBPF.Isa.jmp k d src off) fc fr ok = body _ fc fr ok (and-l (and-l ok))
       go (svm.sBPF.Isa.lddw d v) fc fr ok = body _ fc fr ok (and-l ok)
@@ -563,24 +567,24 @@ mod _ {H : Type 0} where
       go (svm.sBPF.Isa.st w b off im) fc fr ok = gen _ fc fr ok (and-l ok)
       go (svm.sBPF.Isa.syscall n) fc fr ok = gen _ fc fr ok (and-l ok)
 
-  pub fin1 : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+  pub fin1 : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) (i : Insn) (k : ℕ) (f : Frame) (fs : List Frame) → u.stat ≡ svm.sBPF.Isa.running → u.frames ≡ f ∷ fs
     → k < N → a k ≤ u.pc → u.pc < a (suc k) → Fr cref a N (a N + length c) B k f fs
     → fetch cref u.pc ≡ some i → svm.sBPF.Proc.noD10 i ≡ true
-    → stepOk cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true
+    → stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true
     → (svm.sBPF.Isa.exec (C0 Cr cref) u i).regs 9 ≡ B
     → svm.sBPF.Isa.step Cr (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.step (C0 Cr cref) u)
     → Res Cr cref a N (a N + length c) B D G u
   unfolding Pos
-  fin1 Cr cref c a N B D G V u i k f fs r fe kN lo hi fr fc nd ok r9 sr = res-exec Cr cref a N (a N + length c) B D G u i V.nt r fc sr kk
+  fin1 Cr cs cref c a N B D G V u i k f fs r fe kN lo hi fr fc nd ok r9 sr = res-exec Cr cref a N (a N + length c) B D G u i V.nt r fc sr kk
     where
       kk : stop cref (a N + length c) (svm.sBPF.Isa.exec (C0 Cr cref) u i) ≡ false → Inv cref a N (a N + length c) B (svm.sBPF.Isa.exec (C0 Cr cref) u i)
       kk st =
         let t2 = svm.sBPF.Isa.exec (C0 Cr cref) u i in
         let rr = stop-run cref (a N + length c) t2 st in
         let k10 = svm.sBPF.Proc.exec-keep10 (C0 Cr cref) u i nd in
-        let m1 = mono Cr.code a N V.L.hL (suc k) (N - suc k) omega in
-        let m0 : a 0 ≤ a k = std.Path.subst (λ z. a 0 ≤ a z) (let e : 0 + k ≡ k = omega in e) (mono Cr.code a N V.L.hL 0 k omega) in
+        let m1 = mono cs a N V.L.hL (suc k) (N - suc k) omega in
+        let m0 : a 0 ≤ a k = std.Path.subst (λ z. a 0 ≤ a z) (let e : 0 + k ≡ k = omega in e) (mono cs a N V.L.hL 0 k omega) in
         let hN : a (suc k) ≤ a N + length c = std.Path.subst (λ z. a (suc k) ≤ z + length c) (ap a (let e : suc k + (N - suc k) ≡ N = omega in e)) (omega m1) in
         let P = plain V.L (C0 Cr cref) u i cls9 9 (a k) (a (suc k)) (a k) (a 0) (a k) fc nd ok hN (ap isRun rr) in
         let fin : a k ≤ t2.pc → t2.pc < a (suc k) → Inv cref a N (a N + length c) B t2 =
@@ -605,35 +609,35 @@ mod _ {H : Type 0} where
   rest-10 rs f = refl
 
   -- ---- depth >= 1: one step of a lower body
-  pub pres1 : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+  pub pres1 : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) (k : ℕ) (f : Frame) (fs : List Frame) → u.stat ≡ svm.sBPF.Isa.running → u.regs 9 ≡ B → Cx cref u → u.frames ≡ f ∷ fs
     → k < N → a k ≤ u.pc → u.pc < a (suc k) → Fr cref a N (a N + length c) B k f fs
     → stop cref (a N + length c) u ≡ false → Res Cr cref a N (a N + length c) B D G u
   unfolding stepOk Pos Fr svm.sBPF.Proc.noD10 svm.sBPF.Isa.exec svm.sBPF.Isa.callTo svm.sBPF.Isa.ret cls9 svm.sBPF.Proc.no10 svm.sBPF.Proc.noW9 svm.sBPF.Proc.isCallx svm.sBPF.Proc.isL2
-  pres1 Cr cref c a N B D G V u k f fs r b9 cx fe kN lo hi F0 st = let A = lowAt V.L k u.pc kN lo hi in go A.0 A.1 A.2 A.3
+  pres1 Cr cs cref c a N B D G V u k f fs r b9 cx fe kN lo hi F0 st = let A = lowAt V.L k u.pc kN lo hi in go A.0 A.1 (V.ag u.pc (omega (hi, m1)) ∙ A.2) A.3
     where
       m1 : a (suc k) ≤ a N
-      m1 = std.Path.subst (λ z. a (suc k) ≤ a z) (let e : suc k + (N - suc k) ≡ N = omega in e) (mono Cr.code a N V.L.hL (suc k) (N - suc k) omega)
+      m1 = std.Path.subst (λ z. a (suc k) ≤ a z) (let e : suc k + (N - suc k) ≡ N = omega in e) (mono cs a N V.L.hL (suc k) (N - suc k) omega)
       m0 : a 0 ≤ a k
-      m0 = std.Path.subst (λ z. a 0 ≤ a z) (let e : 0 + k ≡ k = omega in e) (mono Cr.code a N V.L.hL 0 k omega)
+      m0 = std.Path.subst (λ z. a 0 ≤ a z) (let e : 0 + k ≡ k = omega in e) (mono cs a N V.L.hL 0 k omega)
       low : (i : Insn) → fetch cref u.pc ≡ some i → fetch Cr.code u.pc ≡ some i
-        → stepOk cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true → cls9 i ≡ true → Res Cr cref a N (a N + length c) B D G u
+        → stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true → cls9 i ≡ true → Res Cr cref a N (a N + length c) B D G u
       low i fc fr ok o = let nd = svm.sBPF.Proc.no10-noD10 i (and-l o) in
-        fin1 Cr cref c a N B D G V u i k f fs r fe kN lo hi F0 fc nd ok
+        fin1 Cr cs cref c a N B D G V u i k f fs r fe kN lo hi F0 fc nd ok
           ((svm.sBPF.Proc.exec-keep9 (C0 Cr cref) u i nd (and-r2 o)).1 ∙ b9)
           (svm.sBPF.Proc.step-low Cr cref B D G u i V.nt V.hi10 r b9 fc fr o)
       site : fetch cref u.pc ≡ some (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 9))
         → fetch Cr.code u.pc ≡ some (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 9))
-        → stepOk cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 9)) ≡ true
+        → stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 9)) ≡ true
         → Res Cr cref a N (a N + length c) B D G u
-      site fc fr ok = fin1 Cr cref c a N B D G V u _ k f fs r fe kN lo hi F0 fc refl ok (site-r9 (C0 Cr cref) u 9 B b9 V.bl)
+      site fc fr ok = fin1 Cr cs cref c a N B D G V u _ k f fs r fe kN lo hi F0 fc refl ok (site-r9 (C0 Cr cref) u 9 B b9 V.bl)
         (svm.sBPF.Proc.step-site Cr cref B D G u 9 V.nt V.bl r b9 fc fr)
       gen : (i : Insn) → fetch cref u.pc ≡ some i → fetch Cr.code u.pc ≡ some i
-        → stepOk cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true → (cls9 i || svm.sBPF.Proc.isSite 9 i) ≡ true
+        → stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true → (cls9 i || svm.sBPF.Proc.isSite 9 i) ≡ true
         → Res Cr cref a N (a N + length c) B D G u
       gen i fc fr ok h = bcase (cls9 i) (λ o. low i fc fr ok o)
         (λ o. let e = site-dec 9 i (std.Path.subst (λ z. (z || svm.sBPF.Proc.isSite 9 i) ≡ true) o h) in
-          site (rw e at fc) (rw e at fr) (std.Path.subst (λ j. stepOk cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc j ≡ true) e ok))
+          site (rw e at fc) (rw e at fr) (std.Path.subst (λ j. stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc j ≡ true) e ok))
       -- the return: pop f, back to the callx after p'
       retI : (fc : fetch cref u.pc ≡ some exit) → (st2 : stop cref (a N + length c) (popS u f fs) ≡ false)
         → Inv cref a N (a N + length c) B (popS u f fs)
@@ -647,42 +651,42 @@ mod _ {H : Type 0} where
             let ne : eqb f.ret (a N + length c) ≡ false = stop-ne cref (a N + length c) (popS u f fs) e st2 in
             let nq : eqb (suc F.2) (a N + length c) ≡ false = std.Path.subst (λ z. eqb z (a N + length c) ≡ false) F.3 ne in
             let lt : suc F.2 < a N + length c = omega (F.6, (native.Bool.eqb-eq-false_iff _ _).0 nq) in
-            (r, rest-9 u.regs f ∙ F.0, noCx F.2 F.3 F.4 (omega (F.5, a0N Cr.code a N V.L.hL)) lt,
+            (r, rest-9 u.regs f ∙ F.0, noCx F.2 F.3 F.4 (omega (F.5, a0N cs a N V.L.hL)) lt,
               std.Path.subst (λ z. Pos cref a N (a N + length c) B (popS u f fs).regs f.ret z) (sym e) (rest-10 u.regs f ∙ F.1, rw F.3 (omega F.5), rw F.3 lt))
           go2 (g ∷ gs) e F =
-            let mk = std.Path.subst (λ z. a (suc F.1) ≤ a z) (let q : suc F.1 + (N - suc F.1) ≡ N = omega in q) (mono Cr.code a N V.L.hL (suc F.1) (N - suc F.1) (omega F.3)) in
-            let m0' = std.Path.subst (λ z. a 0 ≤ a z) (let q : 0 + F.1 ≡ F.1 = omega in q) (mono Cr.code a N V.L.hL 0 F.1 omega) in
+            let mk = std.Path.subst (λ z. a (suc F.1) ≤ a z) (let q : suc F.1 + (N - suc F.1) ≡ N = omega in q) (mono cs a N V.L.hL (suc F.1) (N - suc F.1) (omega F.3)) in
+            let m0' = std.Path.subst (λ z. a 0 ≤ a z) (let q : 0 + F.1 ≡ F.1 = omega in q) (mono cs a N V.L.hL 0 F.1 omega) in
             (r, rest-9 u.regs f ∙ F.0, noCx F.4 F.5 F.6 (omega (F.7, m0')) (omega (F.8, mk)),
               std.Path.subst (λ z. Pos cref a N (a N + length c) B (popS u f fs).regs f.ret z) (sym e) (F.1, F.3, rw F.5 (omega F.7), rw F.5 F.8, F.9))
       cx1 : fetch cref u.pc ≡ some (svm.sBPF.Isa.callx 1) → fetch Cr.code u.pc ≡ some (svm.sBPF.Isa.callx 1)
-        → CxF 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc 1 → Res Cr cref a N (a N + length c) B D G u
+        → CxF 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc 1 → Res Cr cref a N (a N + length c) B D G u
       cx1 fc fr X =
-        let T = cx-tgt Cr.code cref (a 0) (a k) u cx fc V.L.len X.tg in
+        let T = cx-tgt cs cref (a 0) (a k) u cx fc V.L.len X.tg in
         let tr = inR-of (a 0) (a k) T.0 T.2 in
         let dd = fr-depth cref a N (a N + length c) B k f fs F0 kN in
         let dp : length u.frames + 1 < svm.sBPF.Isa.MAX_DEPTH = rw fe (omega (dd, V.dp)) in
         res-exec Cr cref a N (a N + length c) B D G u _ V.nt r fc
-          (svm.sBPF.Proc.step-callx Cr cref B D G u 1 V.nt r b9 refl V.L.len (rw fe (omega (dd, V.dp))) fc fr)
+          (svm.sBPF.Proc.step-callx Cr cref B D G u 1 V.nt r b9 refl (V.L.len ∙ sym V.lb) (rw fe (omega (dd, V.dp))) fc fr)
           (λ st2. let e2 : svm.sBPF.Isa.exec (C0 Cr cref) u (svm.sBPF.Isa.callx 1) ≡ _ = ap (svm.sBPF.Isa.callTo u) T.1 ∙ callTo-some u T.0 dp in
             std.Path.subst (λ z. Inv cref a N (a N + length c) B z) (sym e2) (inv1 T.0 tr.0 tr.1 T.3))
         where
-          inv1 : (tg : ℕ) → a 0 ≤ tg → tg < a k → svm.sBPF.Proc.landOk Cr.code tg ≡ true
+          inv1 : (tg : ℕ) → a 0 ≤ tg → tg < a k → svm.sBPF.Proc.landOk cs tg ≡ true
             → Inv cref a N (a N + length c) B (record u { pc = tg; regs = svm.sBPF.Isa.setR u.regs 10 (svm.sBPF.Isa.wadd (u.regs 10) svm.sBPF.Isa.FRAME); frames = newF u ∷ u.frames })
           inv1 tg l0 lk ld =
-            let kk = lookup Cr.code a N V.L.hL k tg (omega kN) l0 lk in
+            let kk = lookup cs a N V.L.hL k tg (omega kN) l0 lk in
             let w = record u { pc = tg; regs = svm.sBPF.Isa.setR u.regs 10 (svm.sBPF.Isa.wadd (u.regs 10) svm.sBPF.Isa.FRAME); frames = newF u ∷ u.frames } in
             (r, svm.sBPF.Proc.setR-other u.regs 10 _ 9 refl ∙ b9, land-Cx V.L w ld (omega (lk, hi, m1)),
               std.Path.subst (λ z. Pos cref a N (a N + length c) B w.regs tg (newF u ∷ z)) (sym fe)
                 (kk.0, omega (kk.1, kN), kk.2, kk.3, (b9, k, kk.1, kN, u.pc, refl, fc, lo,
                   sc-of (a k) (a (suc k)) (a k) (suc u.pc) X.sc (λ l2 h2. h2) (λ q. absurd (omega (q, lo))), F0)))
       go : (i : Insn) → fetch cref u.pc ≡ some i → fetch Cr.code u.pc ≡ some i
-        → stepOk cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true → Res Cr cref a N (a N + length c) B D G u
+        → stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc i ≡ true → Res Cr cref a N (a N + length c) B D G u
       go exit fc fr2 ok = res-exec Cr cref a N (a N + length c) B D G u exit V.nt r fc
         (svm.sBPF.Proc.step-ret Cr cref B D G u f fs V.nt r fe (fr-r9 cref a N (a N + length c) B k f fs F0) fc fr2)
         (λ st2. std.Path.subst (λ z. Inv cref a N (a N + length c) B z) (sym (exec-pop (C0 Cr cref) u f fs fe)) (retI fc (std.Path.subst (λ z. stop cref (a N + length c) z ≡ false) (exec-pop (C0 Cr cref) u f fs fe) st2)))
       go (svm.sBPF.Isa.call n) fc fr2 ok = svm.sBPF.CorrectI.ff ok
-      go (svm.sBPF.Isa.callx d) fc fr2 ok = let X = cxu cls9 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc d ok in
-        cx1 (rw X.d1 at fc) (rw X.d1 at fr2) (std.Path.subst (λ z. CxF 9 Cr.code cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc z) X.d1 X)
+      go (svm.sBPF.Isa.callx d) fc fr2 ok = let X = cxu cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc d ok in
+        cx1 (rw X.d1 at fc) (rw X.d1 at fr2) (std.Path.subst (λ z. CxF 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) u.pc z) X.d1 X)
       go (svm.sBPF.Isa.ja off) fc fr2 ok = low _ fc fr2 ok refl
       go (svm.sBPF.Isa.jmp kk d src off) fc fr2 ok = low _ fc fr2 ok (and-l (and-l ok))
       go (svm.sBPF.Isa.lddw d v) fc fr2 ok = low _ fc fr2 ok (and-l ok)
@@ -696,23 +700,32 @@ mod _ {H : Type 0} where
       go (svm.sBPF.Isa.syscall n) fc fr2 ok = gen _ fc fr2 ok (and-l ok)
 
   -- ---- one step, either depth
-  pub pres : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+  pub pres : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) → Inv cref a N (a N + length c) B u → stop cref (a N + length c) u ≡ false → Res Cr cref a N (a N + length c) B D G u
   unfolding Pos
-  pres Cr cref c a N B D G V u I st = go u.frames refl (std.Path.subst (λ z. Pos cref a N (a N + length c) B u.regs u.pc z) refl I.3)
+  pres Cr cs cref c a N B D G V u I st = go u.frames refl (std.Path.subst (λ z. Pos cref a N (a N + length c) B u.regs u.pc z) refl I.3)
     where
       go : (fs : List Frame) → u.frames ≡ fs → Pos cref a N (a N + length c) B u.regs u.pc fs → Res Cr cref a N (a N + length c) B D G u
-      go [] e P = pres0 Cr cref c a N B D G V u I.0 I.1 I.2 e P.0 P.1 P.2 st
-      go (f ∷ fs) e P = pres1 Cr cref c a N B D G V u P.0 f fs I.0 I.1 I.2 e P.1 P.2 P.3 P.4 st
+      go [] e P = pres0 Cr cs cref c a N B D G V u I.0 I.1 I.2 e P.0 P.1 P.2 st
+      go (f ∷ fs) e P = pres1 Cr cs cref c a N B D G V u P.0 f fs I.0 I.1 I.2 e P.1 P.2 P.3 P.4 st
 
   -- ---- the run: up to the first stop, the bytes run the reference's TR image
-  pub run-sim : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+  pub run-sim : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (m : ℕ) (u : svm.sBPF.Isa.StH H) → (stop cref (a N + length c) u ≡ false → Inv cref a N (a N + length c) B u)
     → ((i : ℕ) → i < m → stop cref (a N + length c) (svm.sBPF.Isa.run (C0 Cr cref) i u) ≡ false)
     → svm.sBPF.Isa.run Cr m (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.run (C0 Cr cref) m u)
   unfolding svm.sBPF.Isa.run
-  run-sim Cr cref c a N B D G V zero u I ns = refl
-  run-sim Cr cref c a N B D G V (suc m) u I ns =
+  run-sim Cr cs cref c a N B D G V zero u I ns = refl
+  run-sim Cr cs cref c a N B D G V (suc m) u I ns =
     let s0 = ns 0 omega in
-    let R = pres Cr cref c a N B D G V u (I s0) s0 in
-    ap (svm.sBPF.Isa.run Cr m) R.0 ∙ run-sim Cr cref c a N B D G V m (svm.sBPF.Isa.step (C0 Cr cref) u) R.1 (λ i l. ns (suc i) omega)
+    let R = pres Cr cs cref c a N B D G V u (I s0) s0 in
+    ap (svm.sBPF.Isa.run Cr m) R.0 ∙ run-sim Cr cs cref c a N B D G V m (svm.sBPF.Isa.step (C0 Cr cref) u) R.1 (λ i l. ns (suc i) omega)
+
+pub allP-all : (f : ℕ → Bool) (a n : ℕ) → ((p : ℕ) → a ≤ p → p < a + n → f p ≡ true) → allP f a n ≡ true
+unfolding allP
+allP-all f a zero h = refl
+allP-all f a (suc n) h = rw (h a omega omega) (allP-all f (suc a) n (λ p l u. h p omega omega))
+
+-- one certificate serves every body: the lower check for N covers any k <= N
+pub chkLow-pre : (cs : List Insn) (a : ℕ → ℕ) (N k : ℕ) → chkLow cs a N ≡ true → k ≤ N → chkLow cs a k ≡ true
+chkLow-pre cs a N k h l = allP-all _ 0 k (λ j lo hi. allP-at _ 0 N j h lo (omega hi))
