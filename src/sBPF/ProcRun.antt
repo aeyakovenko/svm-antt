@@ -694,3 +694,25 @@ mod _ {H : Type 0} where
       go (svm.sBPF.Isa.stx w b rr off) fc fr2 ok = gen _ fc fr2 ok (and-l ok)
       go (svm.sBPF.Isa.st w b off im) fc fr2 ok = gen _ fc fr2 ok (and-l ok)
       go (svm.sBPF.Isa.syscall n) fc fr2 ok = gen _ fc fr2 ok (and-l ok)
+
+  -- ---- one step, either depth
+  pub pres : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+    → (u : svm.sBPF.Isa.StH H) → Inv cref a N (a N + length c) B u → stop cref (a N + length c) u ≡ false → Res Cr cref a N (a N + length c) B D G u
+  unfolding Pos
+  pres Cr cref c a N B D G V u I st = go u.frames refl (std.Path.subst (λ z. Pos cref a N (a N + length c) B u.regs u.pc z) refl I.3)
+    where
+      go : (fs : List Frame) → u.frames ≡ fs → Pos cref a N (a N + length c) B u.regs u.pc fs → Res Cr cref a N (a N + length c) B D G u
+      go [] e P = pres0 Cr cref c a N B D G V u I.0 I.1 I.2 e P.0 P.1 P.2 st
+      go (f ∷ fs) e P = pres1 Cr cref c a N B D G V u P.0 f fs I.0 I.1 I.2 e P.1 P.2 P.3 P.4 st
+
+  -- ---- the run: up to the first stop, the bytes run the reference's TR image
+  pub run-sim : (Cr : svm.sBPF.Isa.CfgH H) (cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cref c a N B D G
+    → (m : ℕ) (u : svm.sBPF.Isa.StH H) → (stop cref (a N + length c) u ≡ false → Inv cref a N (a N + length c) B u)
+    → ((i : ℕ) → i < m → stop cref (a N + length c) (svm.sBPF.Isa.run (C0 Cr cref) i u) ≡ false)
+    → svm.sBPF.Isa.run Cr m (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.run (C0 Cr cref) m u)
+  unfolding svm.sBPF.Isa.run
+  run-sim Cr cref c a N B D G V zero u I ns = refl
+  run-sim Cr cref c a N B D G V (suc m) u I ns =
+    let s0 = ns 0 omega in
+    let R = pres Cr cref c a N B D G V u (I s0) s0 in
+    ap (svm.sBPF.Isa.run Cr m) R.0 ∙ run-sim Cr cref c a N B D G V m (svm.sBPF.Isa.step (C0 Cr cref) u) R.1 (λ i l. ns (suc i) omega)
