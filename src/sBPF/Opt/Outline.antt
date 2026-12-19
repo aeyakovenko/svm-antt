@@ -15,9 +15,12 @@ from svm.Bytes use rd, wr
 from svm.Account use Db, Res, ok, err, bind
 from svm.sBPF.Isa use Cfg, St, Insn, running, halted, setR, U64, ldx, stx, st, jmp, ja, jne, imm, reg
 from svm.sBPF.Hoare use Spec, In, Reach, reach-trans, in-at, in-l, in-r, step-exec, exec-ja, jtgt-fwd, jtgt-bwd
-from svm.sBPF.Sim use Ctx, envOf, Rep, rep-reg, setR-same
+from svm.sBPF.Sim use Ctx, envOf, Rep, rep-reg, setR-same, ld-frame, stimm-frame
+from svm.sBPF.CorrectP use PostS, FailS, rep-loc
+from svm.sBPF.Correct use sext32-small
+from svm.Account use Db
 from svm.sBPF.Prog use Prog, Loc, PS, Env, Val, setL, exec, ev, lit, skip, seq, set, ite
-from svm.sBPF.Opt.Frame use mentP, mentV, mapK, exec-frame, exec-keeps, setL-setL, setL-self
+from svm.sBPF.Opt.Frame use mentP, mentV, mapK, exec-frame, exec-keeps, setL-setL, setL-self, setL-at
 from svm.sBPF.CorrectP use or-f-l, or-f-r
 
 abbrev pub KR : ℕ
@@ -138,3 +141,79 @@ pub runP-outP : (e : Env) (sel : Prog → Option ℕ) (p : Prog) → mentP KR p 
   → svm.sBPF.Prog.runP e (outP sel p) db ≡ svm.sBPF.Prog.runP e p db
 unfolding svm.sBPF.Prog.runP
 runP-outP e sel p h db = rw (outP-ok e sel p h (db, λ j. 0) refl) refl
+
+-- ---- the machine side
+-- the call site: KR := i; ja block; [the block's dispatch returns here] KR := 0
+abbrev pub siteC : ℕ → ℕ → List Insn
+siteC i off = st 8 10 (61440 + 8 * KR) i ∷ (ja off ∷ (st 8 10 (61440 + 8 * KR) 0 ∷ []))
+
+-- after a shared block (at d): r1 := KR, then the entries
+abbrev pub dispC : ℕ → List (ℕ × ℕ) → List Insn
+dispC d rs = ldx 8 1 10 (61440 + 8 * KR) ∷ entries (suc d) rs
+
+pub stimmv-frame : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (s : St) (b i : ℕ) → b + 8 ≤ 4096 → i < 2147483648 → Rep X db L s
+  → svm.sBPF.Isa.exec C s (st 8 10 (61440 + b) i) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack b i } }
+stimmv-frame X C db L s b i lt li h =
+  svm.sBPF.Hoare.exec-st C s 8 10 (61440 + b) i _
+    (rw (h.2, svm.sBPF.Hoare.frame-addr b omega, sext32-small i li) (svm.sBPF.Hoare.store-stack C s.mem 8 b i (rw h.4.0 omega) omega))
+
+-- the way back: from the block's end, dispatch to o + 2 and clear KR
+pub site-ret : (X : Ctx) (C : Cfg) (stmt : Prog) (Φ : Type 0) (i o b : ℕ) (Bc : List Insn) (rs : List (ℕ × ℕ))
+  → mentP KR stmt ≡ false → In C o (siteC i (b - (o + 2))) → In C (b + length Bc) (dispC (b + length Bc) rs)
+  → lookT i rs ≡ some (o + 2) → entWf (suc (b + length Bc)) rs ≡ true → (db : Db) (L : Loc) (t : St)
+  → t.pc ≡ b + length Bc → PostS X stmt db (setL L KR i) t → Φ
+  → (u : St) × Reach C t u × ((u.pc ≡ o + 3) × (PostS X (wrapP i stmt) db L u × Φ))
+unfolding exec ev svm.sBPF.Isa.fetch
+site-ret X C stmt Φ i o b Bc rs hm hs hd hl hw db L t tp ps fk =
+  let r = ps.0 in let zr = ps.2 in
+  let a = 8 * KR in
+  let ki : r.1 KR ≡ i = exec-keeps (envOf X) KR stmt hm (db, setL L KR i) r ps.1 ∙ setL-at L KR i in
+  let v = rd 8 t.mem.stack a in
+  let t3 = record t { pc = suc t.pc; regs = setR t.regs 1 v } in
+  let f3 : svm.sBPF.Isa.fetch C.code t.pc ≡ some (ldx 8 1 10 (61440 + a)) = in-at C (b + length Bc) (dispC (b + length Bc) rs) 0 t hd (tp ∙ omega) omega in
+  let x3 : svm.sBPF.Isa.exec C t (ldx 8 1 10 (61440 + a)) ≡ t3 = ld-frame X C r.0 r.1 t 1 a omega zr in
+  let z3 : Rep X r.0 r.1 t3 = rep-reg X r.0 r.1 t (suc t.pc) 1 v (λ q. absurd omega) zr in
+  let v1 : t3.regs 1 ≡ i = setR-same t.regs 1 v ∙ zr.4.1 KR omega ∙ ki in
+  let r4 : Reach C t3 (record t3 { pc = o + 2 }) =
+    ent-ok C (suc (b + length Bc)) rs i (o + 2) t3 (rw (let q : b + length Bc + 1 ≡ suc (b + length Bc) = omega in q) at (in-r C (b + length Bc) (ldx 8 1 10 (61440 + a) ∷ []) (entries (suc (b + length Bc)) rs) hd))
+      hl hw (ap suc tp) zr.0 v1 in
+  let t4 = record t3 { pc = o + 2 } in
+  let t5 = record t4 { pc = suc t4.pc; mem = record t4.mem { stack = wr 8 t4.mem.stack a 0 } } in
+  let f5 : svm.sBPF.Isa.fetch C.code t4.pc ≡ some (st 8 10 (61440 + a) 0) = in-at C o (siteC i (b - (o + 2))) 2 t4 hs refl omega in
+  let x5 : svm.sBPF.Isa.exec C t4 (st 8 10 (61440 + a) 0) ≡ t5 = stimm-frame X C r.0 r.1 t4 a omega z3 in
+  let z5 : Rep X r.0 (setL r.1 KR 0) t5 = rep-loc X r.0 r.1 t4 (suc t4.pc) KR 0 omega omega z3 in
+  (t5, reach-trans C t t3 t5 (step-to C t t3 _ zr.0 f3 x3) (reach-trans C t3 t4 t5 r4 (step-to C t4 t5 _ zr.0 f5 x5)),
+   (omega, (((r.0, setL r.1 KR 0), rw ps.1 refl, z5), fk)))
+
+pub site-go : (X : Ctx) (C : Cfg) (stmt : Prog) (Φ : Type 0) (i o b : ℕ) (Bc : List Insn) (rs : List (ℕ × ℕ))
+  → mentP KR stmt ≡ false → In C o (siteC i (b - (o + 2))) → In C (b + length Bc) (dispC (b + length Bc) rs)
+  → lookT i rs ≡ some (o + 2) → entWf (suc (b + length Bc)) rs ≡ true → (db : Db) (L : Loc) (s s2 : St) → Reach C s s2
+  → ((t : St) × Reach C s2 t × (((t.pc ≡ b + length Bc) × (PostS X stmt db (setL L KR i) t × Φ)) ⊎ FailS X stmt db (setL L KR i) t))
+  → (u : St) × Reach C s u × (((u.pc ≡ o + length (siteC i (b - (o + 2)))) × (PostS X (wrapP i stmt) db L u × Φ)) ⊎ FailS X (wrapP i stmt) db L u)
+unfolding exec ev
+site-go X C stmt Φ i o b Bc rs hm hs hd hl hw db L s s2 r12 (t, rt, inr fl) = (t, reach-trans C s s2 t r12 rt, inr (fl.0, rw fl.1 refl))
+site-go X C stmt Φ i o b Bc rs hm hs hd hl hw db L s s2 r12 (t, rt, inl q) =
+  let w = site-ret X C stmt Φ i o b Bc rs hm hs hd hl hw db L t q.0 q.1.0 q.1.1 in
+  (w.0, reach-trans C s t w.0 (reach-trans C s s2 t r12 rt) w.1, inl (w.2.0 ∙ omega, w.2.1))
+
+-- THE CALL SITE: given the shared block's spec (for the statement, from KR = i), the site at o runs the
+-- marked statement `KR := i; stmt; KR := 0`
+pub site-ok : (X : Ctx) (C : Cfg) (stmt : Prog) (Φ : Type 0) (i o b : ℕ) (Bc : List Insn) (rs : List (ℕ × ℕ))
+  → i < 2147483648 → o + 2 ≤ b → b - (o + 2) < 32768
+  → mentP KR stmt ≡ false → In C o (siteC i (b - (o + 2))) → In C (b + length Bc) (dispC (b + length Bc) rs)
+  → lookT i rs ≡ some (o + 2) → entWf (suc (b + length Bc)) rs ≡ true → (db : Db) (L : Loc)
+  → Spec C b Bc (Rep X db (setL L KR i)) (λ t. PostS X stmt db (setL L KR i) t × Φ) (FailS X stmt db (setL L KR i))
+  → Spec C o (siteC i (b - (o + 2))) (Rep X db L) (λ t. PostS X (wrapP i stmt) db L t × Φ) (FailS X (wrapP i stmt) db L)
+unfolding svm.sBPF.Isa.fetch
+site-ok X C stmt Φ i o b Bc rs li lb lo hm hs hd hl hw db L hb s e z =
+  let a = 8 * KR in
+  let s1 = record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack a i } } in
+  let f0 : svm.sBPF.Isa.fetch C.code s.pc ≡ some (st 8 10 (61440 + a) i) = in-at C o (siteC i (b - (o + 2))) 0 s hs (e ∙ omega) omega in
+  let x1 : svm.sBPF.Isa.exec C s (st 8 10 (61440 + a) i) ≡ s1 = stimmv-frame X C db L s a i omega li z in
+  let z1 : Rep X db (setL L KR i) s1 = rep-loc X db L s (suc s.pc) KR i omega omega z in
+  let s2 = record s1 { pc = b } in
+  let f1 : svm.sBPF.Isa.fetch C.code s1.pc ≡ some (ja (b - (o + 2))) = in-at C o (siteC i (b - (o + 2))) 1 s1 hs (ap suc e ∙ omega) omega in
+  let x2 : svm.sBPF.Isa.exec C s1 (ja (b - (o + 2))) ≡ s2 =
+    exec-ja C s1 _ b (ap (λ q. svm.sBPF.Isa.jtgt q (b - (o + 2))) (ap suc e) ∙ jtgt-fwd (suc o) (b - (o + 2)) lo ∙ ap some (omega lb)) in
+  site-go X C stmt Φ i o b Bc rs hm hs hd hl hw db L s s2
+    (reach-trans C s s1 s2 (step-to C s s1 _ z.0 f0 x1) (step-to C s1 s2 _ z.0 f1 x2)) (hb s2 refl z1)
