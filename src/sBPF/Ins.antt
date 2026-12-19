@@ -152,8 +152,21 @@ cancelP = seqs cancelL
 
 -- ---- Op 4 RequestWithdraw. Accounts: 0 pool, 1 receipt (W), 2 owner (S), 3 mkt. Data [4, shares u64].
 -- The pool kind (byte 5 of account 0, if present) is peeked first, as `peekPoolKind`.
-unfoldable pub requestP : Prog
-requestP = seqs
+-- the NAV at request (RequestWithdraw): I + F of a live market for an insurance pool, B for a buffer
+-- pool; 0 unless the market is a live Core market of the pool's bound instance
+abbrev pub navZ : Prog
+navZ = seqs [ set L_A (dat 3 8 (lit 184)), set L_B (dat 3 8 (lit 360))
+            , req (noCarry (loc L_A) (loc L_B)) E_OVERFLOW
+            , set L_NAV (bin oadd (loc L_A) (loc L_B)) ]
+abbrev pub navK : Prog
+navK = ite (veq (loc L_K) (lit 0)) navZ (set L_NAV (dat 3 8 (lit 400)))
+abbrev pub navIn : Prog
+navIn = ite (vand (veq (dat 3 4 (lit 0)) (lit MAGIC_MARKET)) (veq (dat 3 8 (lit 8)) (dat 0 8 (lit 160)))) navK skip
+abbrev pub navB : Prog
+navB = ite (vand (keq (kOwner 3) (kFld 0 24)) (vle (lit 464) (dlen 3))) navIn skip
+
+abbrev pub requestL : List Prog
+requestL =
   [ ite (vle (lit 1) nacc) (ite (vlt (lit 5) (dlen 0)) (set L_K (dat 0 1 (lit 5))) skip) skip
   , req (vle (lit 4) nacc) E_KEYS
   , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
@@ -182,15 +195,7 @@ requestP = seqs
   , req (vle (loc L_REQ) (dat 1 8 (lit 8))) E_FUNDS
   , req (veq (dat 1 8 (lit 88)) (lit 0)) E_PENDING
   -- NAV at request: 0 unless mkt is a live Core market of the pool's bound instance
-  , ite (vand (keq (kOwner 3) (kFld 0 24)) (vle (lit 464) (dlen 3)))
-      (ite (vand (veq (dat 3 4 (lit 0)) (lit MAGIC_MARKET)) (veq (dat 3 8 (lit 8)) (dat 0 8 (lit 160))))
-        (ite (veq (loc L_K) (lit 0))
-          (seqs [ set L_A (dat 3 8 (lit 184)), set L_B (dat 3 8 (lit 360))
-                , req (noCarry (loc L_A) (loc L_B)) E_OVERFLOW
-                , set L_NAV (bin oadd (loc L_A) (loc L_B)) ])
-          (set L_NAV (dat 3 8 (lit 400))))
-        skip)
-      skip
+  , navB
   , mulDivP (loc L_REQ) (loc L_NAV) (loc L_S) L_Q E_OVERFLOW
   , clock L_SLOT L_TS
   , req (noCarry (loc L_SLOT) (loc L_DELAY)) E_OVERFLOW
@@ -198,6 +203,9 @@ requestP = seqs
   , wfld 1 8 (lit 112) (loc L_SLOT)
   , wfld 1 8 (lit 96) (bin oadd (loc L_SLOT) (loc L_DELAY))
   , wfld 1 8 (lit 120) (loc L_Q) ]
+
+unfoldable pub requestP : Prog
+requestP = seqs requestL
 
 -- ---- the entrypoint
 unfoldable pub insProg : Prog
