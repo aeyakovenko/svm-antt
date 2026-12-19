@@ -1091,3 +1091,46 @@ sumv-delta v db db' r (s ∷ ss) nd h = by-eq (eqb s r) refl (sumv-delta v db db
       where
         by-sym : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
         by-sym a b x = grind_qf x
+
+-- ==== AN INVARIANT OF ONE PROGRAM'S ACCOUNTS: kept by everything that keeps them
+-- the accounts program P owns are kept, and an account P comes to own holds only zeros
+abbrev pub PKeep : ℕ → Db → Db → Type 0
+PKeep P d e = ((k : ℕ) → (d k).owner ≡ P → Kept (d k) (e k)) × ((k : ℕ) → ((d k).owner ≡ P → ⊥) → (e k).owner ≡ P → zeros (e k).bytes ≡ true)
+
+pub record PInv (w : World) (P : ℕ) (I : Db → Type 0) : Type 0 where
+  -- I reads only P's accounts (P's zeroed accounts not at all)
+  pub loc : (d e : Db) → PKeep P d e → I d → I e
+  -- P's own instructions keep I
+  pub own : (ix : Ix) (db post : Db) → ix.prog ≡ P → signersOk w ix.signers ≡ true → w.run P ix db ≡ ok post → Frame ix db post → I db → I post
+  -- the other registry programs keep I
+  pub others : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → (ix.prog ≡ P → ⊥) → signersOk w ix.signers ≡ true
+    → w.run ix.prog ix db ≡ ok post → Frame ix db post → I db → I post
+  pub reaps : (ws : List ℕ) (db : Db) → I db → I (reapWs ws db)
+  pub reg : mem P w.regIds ≡ true
+
+pub bcT : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+bcT true t f = t refl
+bcT false t f = f refl
+
+-- foreign programs keep a registry program's accounts (ForeignOk)
+pub foreign-new : (w : World) (P : ℕ) (d e : Db) → mem P w.regIds ≡ true → ForeignOk w d e → (k : ℕ) → ((d k).owner ≡ P → ⊥) → (e k).owner ≡ P → zeros (e k).bytes ≡ true
+foreign-new w P d e r f k nP eo = bcT (mem (d k).owner w.regIds)
+  (λ m. absurd (nP (sym (f.others k m).1 ∙ eo)))
+  (λ m. f.assign k m (rw eo r))
+
+pub foreign-pkeep : (w : World) (P : ℕ) (d e : Db) → mem P w.regIds ≡ true → ForeignOk w d e → PKeep P d e
+foreign-pkeep w P d e r f = (λ k o. f.others k (rw o r), foreign-new w P d e r f)
+
+-- THE LIFTING: an invariant of P's accounts, kept by P's instructions and by the other registry programs, holds along
+-- every trace (foreign programs, reaping and the database's pointwise equality handled once here)
+pub pinv-keeps : (w : World) (P : ℕ) (I : Db → Type 0) → PInv w P I → RelKeeps w I
+pinv-keeps w P I pi = record
+  { ours = λ ix db post m s h fr a. bcT (eqb ix.prog P)
+      (λ q. let e = (eqb-eq-true_iff ix.prog P).0 q in pi.own ix db post e s (std.Path.subst (λ z. w.run z ix db ≡ ok post) e h) fr a)
+      (λ q. pi.others ix db post m (λ e. let q2 : eqb P P ≡ false = std.Path.subst (λ z. eqb z P ≡ false) e q in absurd (grind_qf (q2, eqb-refl P))) s h fr a)
+  ; foreign = λ ix db post m s f sp fr a. pi.loc db post (foreign-pkeep w P db post pi.reg f) a
+  ; reaps = λ ws db a. pi.reaps ws db a
+  ; ext = λ d d' e a. pi.loc d d' (λ k o. rw (e k) (refl, refl, omega), λ k nP eo. absurd (nP (rw (e k) at eo))) a }
+
+pub pinv-trace : (w : World) (P : ℕ) (I : Db → Type 0) → PInv w P I → (g d : St) → I g.db → Reach w g d → I d.db
+pinv-trace w P I pi = rel-trace w I (pinv-keeps w P I pi)
