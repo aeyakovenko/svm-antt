@@ -126,17 +126,21 @@ pub holds0 : (e : Env) (db : Db) → Holds F0 e db
 holds0 e db = (omega, omega, λ i. omega, λ i h. svm.sBPF.CorrectI.ff h)
 
 -- two test lists alike under the facts F (the second one's facts F' hold once the first passed)
-abbrev pub EqT : Fs → Env → Db → List (Bool × ℕ) → List (Bool × ℕ) → Fs → Type 0
-EqT F e db A A' F' = Holds F e db → ((y : Res PS) → gthen A y ≡ gthen A' y) × (allOk A ≡ true → Holds F' e db)
+abbrev pub EqT : Fs → Env → Db → List (Bool × ℕ) → List (Bool × ℕ) → Fs → Type 1
+EqT F e db A A' F' = Holds F e db → ((X : Type 0) (y : Res X) → gthen A y ≡ gthen A' y) × (allOk A ≡ true → Holds F' e db)
+
+pub bcase1 : {A : Type 1} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+bcase1 true t f = t refl
+bcase1 false t f = f refl
 
 pub eqt-app : (F F1 F2 : Fs) (e : Env) (db : Db) (A A' B B' : List (Bool × ℕ)) → EqT F e db A A' F1 → EqT F1 e db B B' F2 → EqT F e db (A ++ B) (A' ++ B') F2
 eqt-app F F1 F2 e db A A' B B' ha hb h =
   let a = ha h in
-  (λ y. svm.sBPF.ProgSpec.gthen-app A B y ∙ svm.sBPF.ProgSpec.gthen-under A _ _ (λ ok. (hb (a.1 ok)).0 y) ∙ a.0 (gthen B' y) ∙ sym (svm.sBPF.ProgSpec.gthen-app A' B' y),
+  (λ X y. svm.sBPF.ProgSpec.gthen-app A B y ∙ svm.sBPF.ProgSpec.gthen-under A _ _ (λ ok. (hb (a.1 ok)).0 X y) ∙ a.0 X (gthen B' y) ∙ sym (svm.sBPF.ProgSpec.gthen-app A' B' y),
    λ ok. let o2 = svm.sBPF.ProgSpec.allOk-app A B in (hb (a.1 (svm.sBPF.Correct.and-l (sym o2 ∙ ok)))).1 (svm.sBPF.CorrectS.and-r2 (sym o2 ∙ ok)))
 
 pub eqt-refl : (F : Fs) (e : Env) (db : Db) (A : List (Bool × ℕ)) → EqT F e db A A F
-eqt-refl F e db A h = (λ y. refl, λ ok. h)
+eqt-refl F e db A h = (λ X y. refl, λ ok. h)
 
 -- ---- guards: dropped when the facts imply them, else kept and learned
 abbrev pub accN : Fs → Ix → ℕ → Lg Fs
@@ -144,10 +148,10 @@ accN F ix i = cond (ltb i F.na) ([], F) (accT ix i, record F { na = suc i })
 
 pub acc-eqt : (F : Fs) (e : Env) (db : Db) (i : ℕ) → EqT F e db (accT e.ix i) (accN F e.ix i).0 (accN F e.ix i).1
 unfolding gthen allOk
-acc-eqt F e db i h = svm.sBPF.StepB.bcase (ltb i F.na)
+acc-eqt F e db i h = bcase1 (ltb i F.na)
   (λ q. let t : ltb i (nAccs e.ix) ≡ true = (native.Bool.ltb-eq-true_iff _ _).1 (omega ((native.Bool.ltb-eq-true_iff _ _).0 q, h.0)) in
-    rw (q, t) (λ y. refl, λ ok. h))
-  (λ q. rw q (λ y. refl, λ ok. ((native.Bool.ltb-eq-true_iff i (nAccs e.ix)).0 (svm.sBPF.Correct.and-l ok), h.1, h.2, h.3)))
+    rw (q, t) (λ X y. refl, λ ok. h))
+  (λ q. rw q (λ X y. refl, λ ok. ((native.Bool.ltb-eq-true_iff i (nAccs e.ix)).0 (svm.sBPF.Correct.and-l ok), h.1, h.2, h.3)))
 
 unfoldable pub litOf : Val → Option ℕ
 litOf (svm.sBPF.Prog.lit n) = some n
@@ -170,13 +174,13 @@ fitsN F ix db i w oo off = elim oo
 pub fits-eqt : (F : Fs) (e : Env) (db : Db) (i w : ℕ) (oo : Option ℕ) (off : ℕ) → ((n : ℕ) → oo ≡ some n → off ≡ n)
   → EqT F e db ((fits off w (length (db (key e.ix i)).bytes), svm.sBPF.Prog.E_SMALL) ∷ []) (fitsN F e.ix db i w oo off).0 (fitsN F e.ix db i w oo off).1
 unfolding gthen allOk fits
-fits-eqt F e db i w (some n) off ho h = let on = ho n refl in svm.sBPF.StepB.bcase (leb (n + w) (F.lo i))
+fits-eqt F e db i w (some n) off ho h = let on = ho n refl in bcase1 (leb (n + w) (F.lo i))
   (λ q. let t : leb (off + w) (length (db (key e.ix i)).bytes) ≡ true = (native.Bool.leb-eq-true_iff _ _).1 (omega ((native.Bool.leb-eq-true_iff _ _).0 q, h.2 i, on)) in
-    rw (q, t) (λ y. refl, λ ok. h))
-  (λ q. rw q (λ y. refl, λ ok. (h.0, h.1, λ j. svm.sBPF.StepB.bcase (eqb j i)
+    rw (q, t) (λ X y. refl, λ ok. h))
+  (λ q. rw q (λ X y. refl, λ ok. (h.0, h.1, λ j. svm.sBPF.StepB.bcase (eqb j i)
       (λ ej. let jq : j ≡ i = (native.Bool.eqb-eq-true_iff j i).0 ej in rw (ej, jq) (omega ((native.Bool.leb-eq-true_iff (off + w) (length (db (key e.ix i)).bytes)).0 (svm.sBPF.Correct.and-l ok), on)))
       (λ ej. rw ej (h.2 j)), h.3)))
-fits-eqt F e db i w none off ho h = (λ y. refl, λ ok. h)
+fits-eqt F e db i w none off ho h = (λ X y. refl, λ ok. h)
 
 -- an instruction-data bounds guard at a literal offset
 abbrev pub ixN : Fs → Ix → ℕ → Option ℕ → ℕ → Lg Fs
@@ -187,11 +191,11 @@ ixN F ix w oo off = elim oo
 pub ix-eqt : (F : Fs) (e : Env) (db : Db) (w : ℕ) (oo : Option ℕ) (off : ℕ) → ((n : ℕ) → oo ≡ some n → off ≡ n)
   → EqT F e db ((fits off w (ixLen e.ix), svm.sBPF.Prog.E_IXDATA) ∷ []) (ixN F e.ix w oo off).0 (ixN F e.ix w oo off).1
 unfolding gthen allOk fits
-ix-eqt F e db w (some n) off ho h = let on = ho n refl in svm.sBPF.StepB.bcase (leb (n + w) F.il)
+ix-eqt F e db w (some n) off ho h = let on = ho n refl in bcase1 (leb (n + w) F.il)
   (λ q. let t : leb (off + w) (ixLen e.ix) ≡ true = (native.Bool.leb-eq-true_iff _ _).1 (omega ((native.Bool.leb-eq-true_iff _ _).0 q, h.1, on)) in
-    rw (q, t) (λ y. refl, λ ok. h))
-  (λ q. rw q (λ y. refl, λ ok. (h.0, omega ((native.Bool.leb-eq-true_iff (off + w) (ixLen e.ix)).0 (svm.sBPF.Correct.and-l ok), on), h.2, h.3)))
-ix-eqt F e db w none off ho h = (λ y. refl, λ ok. h)
+    rw (q, t) (λ X y. refl, λ ok. h))
+  (λ q. rw q (λ X y. refl, λ ok. (h.0, omega ((native.Bool.leb-eq-true_iff (off + w) (ixLen e.ix)).0 (svm.sBPF.Correct.and-l ok), on), h.2, h.3)))
+ix-eqt F e db w none off ho h = (λ X y. refl, λ ok. h)
 
 -- ---- values: their normalised tests and the facts after
 unfoldable pub kN : Fs → Env → Db → KRef → Lg Fs
@@ -276,7 +280,7 @@ gthen-pass ((false, c) ∷ cs) x h = svm.sBPF.CorrectI.ff h
 -- the facts after alike lists: from the normalised list passing
 pub eqt-ok : (F F' : Fs) (e : Env) (db : Db) (A A' : List (Bool × ℕ)) → EqT F e db A A' F' → Holds F e db → allOk A' ≡ true → Holds F' e db
 eqt-ok F F' e db A A' q h pa = let r = q h in
-  r.1 (svm.sBPF.ProgSpec.gthen-ok A (ok (db, λ j. 0)) (db, λ j. 0) (r.0 _ ∙ gthen-pass A' _ pa)).0
+  r.1 (svm.sBPF.ProgSpec.gthen-ok A (ok (db, λ j. 0)) (db, λ j. 0) (r.0 PS _ ∙ gthen-pass A' _ pa)).0
 
 -- ---- statements
 abbrev pub reset : Fs → Fs
@@ -348,9 +352,9 @@ ccN F e db i = cond {A = Lg Fs} (F.cc i) ([], F) ((svm.sBPF.Prog.canChange e db 
 
 pub cc-eqt : (F : Fs) (e : Env) (db : Db) (i : ℕ) → EqT F e db ((svm.sBPF.Prog.canChange e db i (key e.ix i), svm.sBPF.Prog.E_IMMUTABLE) ∷ []) (ccN F e db i).0 (ccN F e db i).1
 unfolding gthen allOk
-cc-eqt F e db i h = svm.sBPF.StepB.bcase (F.cc i)
-  (λ q. rw (q, h.3 i q) (λ y. refl, λ pa. h))
-  (λ q. rw q (λ y. refl, λ pa. (h.0, h.1, h.2, λ j c. svm.sBPF.StepB.bcase (eqb j i)
+cc-eqt F e db i h = bcase1 (F.cc i)
+  (λ q. rw (q, h.3 i q) (λ X y. refl, λ pa. h))
+  (λ q. rw q (λ X y. refl, λ pa. (h.0, h.1, h.2, λ j c. svm.sBPF.StepB.bcase (eqb j i)
      (λ ej. let jq : j ≡ i = (native.Bool.eqb-eq-true_iff j i).0 ej in rw jq (svm.sBPF.Correct.and-l pa))
      (λ ej. h.3 j (rw ej at c)))))
 
@@ -398,3 +402,62 @@ exE-nil e (svm.sBPF.Prog.log5 a b c d f) s h = refl
 pub nw-db : (e : Env) (p : Prog) (s t : PS) → noWrite p ≡ true → exec e p s ≡ ok t → t.0 ≡ s.0
 unfolding svm.Contract.apply
 nw-db e p s t h r = ap (λ z. z.0) (sym (svm.sBPF.ProgSpec.ex-ok e p s t r).1) ∙ svm.sBPF.ProgSpec.db-ex e p s (nw-cpi p h) ∙ ap (λ es. svm.Contract.apply es s.0) (exE-nil e p s h)
+
+-- ---- THE NORMALISED EXTRACTION
+abbrev pub Ln : Type 0
+Ln = List (Bool × ℕ) × PS × Fs
+
+-- a branch: a require (the passing side's facts learned) or a fork (write-free sides join their locals)
+abbrev pub iteN : Lg Fs → Bool → Ln → Ln → Option ℕ → Option ℕ → Bool → Bool → PS → Ln
+iteN x b X Y fp fq nwr ncp s = elim fq
+  [ some c ↦ (x.0 ++ ((b, c) ∷ X.0), X.1, X.2)
+  | none ↦ elim fp
+    [ some c ↦ (x.0 ++ ((not b, c) ∷ Y.0), Y.1, Y.2)
+    | none ↦ (x.0 ++ cond b X.0 Y.0, cond nwr (s.0, λ j. cond b (X.1.1 j) (Y.1.1 j)) (cond b X.1 Y.1), cond ncp x.1 (reset x.1)) ] ]
+
+-- a loop's rounds (the body read under the facts that hold whatever it writes)
+abbrev pub lpN : (PS → Ln) → PS → Lg PS
+lpN f t = ((f t).0, (f t).1)
+
+unfoldable pub exN : Fs → Env → Prog → PS → Ln
+exN F e svm.sBPF.Prog.skip s = ([], s, F)
+exN F e (svm.sBPF.Prog.seq p q) s = ((exN F e p s).0 ++ (exN (exN F e p s).2 e q (exN F e p s).1).0, (exN (exN F e p s).2 e q (exN F e p s).1).1, (exN (exN F e p s).2 e q (exN F e p s).1).2)
+exN F e (svm.sBPF.Prog.set n v) s = ((evN F e s.0 s.1 v).0, (s.0, setL s.1 n (evL e s.0 s.1 v).1), (evN F e s.0 s.1 v).1)
+exN F e (svm.sBPF.Prog.ite v p q) s = iteN (evN F e s.0 s.1 v) (bval e s.0 s.1 v) (exN (learnC (evN F e s.0 s.1 v).1 v) e p s) (exN (evN F e s.0 s.1 v).1 e q s)
+  (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q) (noWrite p && noWrite q) (svm.sBPF.ProgSpec.noCpi p && svm.sBPF.ProgSpec.noCpi q) s
+exN F e (svm.sBPF.Prog.fail c) s = ((false, c) ∷ [], s, F)
+exN F e (svm.sBPF.Prog.wfld i w o v) s =
+  ((evN F e s.0 s.1 o).0 ++ ((evN (evN F e s.0 s.1 o).1 e s.0 s.1 v).0 ++ (wdataN (evN (evN F e s.0 s.1 o).1 e s.0 s.1 v).1 e s.0 i w (litOf o) (evL e s.0 s.1 o).1).0),
+   ((svm.sBPF.ProgSpec.wdataL e s.0 i w (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1).1, s.1),
+   (wdataN (evN (evN F e s.0 s.1 o).1 e s.0 s.1 v).1 e s.0 i w (litOf o) (evL e s.0 s.1 o).1).1)
+exN F e (svm.sBPF.Prog.wkey i o r) s = ((kN F e s.0 r).0 ++ (wdataN (kN F e s.0 r).1 e s.0 i 32 (some o) o).0,
+  ((svm.sBPF.ProgSpec.wdataL e s.0 i 32 o (kL e s.0 r).1).1, s.1), (wdataN (kN F e s.0 r).1 e s.0 i 32 (some o) o).1)
+exN F e (svm.sBPF.Prog.wlam i v) s = ((evN F e s.0 s.1 v).0 ++ (accN (evN F e s.0 s.1 v).1 e.ix i).0,
+  (upd s.0 (key e.ix i) (record (s.0 (key e.ix i)) { lamports = (evL e s.0 s.1 v).1 }), s.1), (accN (evN F e s.0 s.1 v).1 e.ix i).1)
+exN F e (svm.sBPF.Prog.loop n k b) s = ((svm.sBPF.ProgSpec.iterLg (lpN (λ t. exN (reset F) e b t)) n k n (s.0, setL s.1 k 0)).0,
+  (svm.sBPF.ProgSpec.iterLg (lpN (λ t. exN (reset F) e b t)) n k n (s.0, setL s.1 k 0)).1, keepF b F)
+exN F e (svm.sBPF.Prog.clock a b) s = ([], (s.0, setL (setL s.1 a e.ix.slot) b e.ts), F)
+exN F e (svm.sBPF.Prog.log5 a b c d f) s = ([], s, F)
+exN F e (svm.sBPF.Prog.invoke pid ms ds sd) s = ((svm.sBPF.ProgSpec.ex e (svm.sBPF.Prog.invoke pid ms ds sd) s).0, (svm.sBPF.ProgSpec.ex e (svm.sBPF.Prog.invoke pid ms ds sd) s).1, reset F)
+
+-- ---- THE THEOREM: a run is its normalised tests, then its state (and the facts hold after)
+abbrev pub SpecN : Env → Prog → PS → Ln → Type 0
+SpecN e p s X = (exec e p s ≡ gthen X.0 (ok X.1)) × (allOk X.0 ≡ true → Holds X.2 e X.1.0)
+
+pub valN : (F : Fs) (e : Env) (db : Db) (l : Loc) (v : Val) → Holds F e db → ev e db l v ≡ gthen (evN F e db l v).0 (ok (evL e db l v).1)
+valN F e db l v h = svm.sBPF.ProgSpec.ev-evL e db l v ∙ (evN-eqt F e db l v h).0 ℕ _
+
+-- tests, then a computation that is itself tests then a result
+pub seqG : {A B : Type 0} (T T' : List (Bool × ℕ)) (r : Res A) (a : A) (f : A → Res B) (b : B) → r ≡ gthen T (ok a) → (allOk T ≡ true → f a ≡ gthen T' (ok b))
+  → svm.Account.bind r f ≡ gthen (T ++ T') (ok b)
+seqG T T' r a f b hr hf = svm.sBPF.ProgSpec.gbind T a r f hr ∙ svm.sBPF.ProgSpec.gthen-under T _ _ hf ∙ svm.sBPF.ProgSpec.gg T T' b
+
+pub allOk-l : (A B : List (Bool × ℕ)) → allOk (A ++ B) ≡ true → allOk A ≡ true
+allOk-l A B h = svm.sBPF.Correct.and-l (sym (svm.sBPF.ProgSpec.allOk-app A B) ∙ h)
+
+pub allOk-r : (A B : List (Bool × ℕ)) → allOk (A ++ B) ≡ true → allOk B ≡ true
+allOk-r A B h = svm.sBPF.CorrectS.and-r2 (sym (svm.sBPF.ProgSpec.allOk-app A B) ∙ h)
+
+-- a passing run: the state the tests lead to
+pub spec-run : (e : Env) (p : Prog) (s : PS) (X : Ln) → exec e p s ≡ gthen X.0 (ok X.1) → allOk X.0 ≡ true → exec e p s ≡ ok X.1
+spec-run e p s X h pa = h ∙ gthen-pass X.0 _ pa
