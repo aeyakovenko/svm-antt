@@ -187,10 +187,10 @@ pub commit-live : (w : List ℕ) (pre post : Db) (k : ℕ) → mem k w ≡ true 
 unfolding commit reap
 commit-live w pre post k h z = grind_qf
 
--- ---- rent: the rent-exempt minimum of an account of `len` data bytes (default Rent sysvar:
--- 3480 lamports per byte-year, 2-year exemption, 128 bytes of account overhead)
+-- ---- rent: the rent-exempt minimum of an account of `len` data bytes, at the LIVE mainnet Rent sysvar
+-- (lamports_per_byte 2575, exemption threshold 1.0, 128 bytes of account overhead; docs/RUNTIME.md D1)
 abbrev pub rentExempt : ℕ → ℕ
-rentExempt len = (128 + len) * 6960
+rentExempt len = (128 + len) * 2575
 
 pub put-same : (n : ℕ) (db : Db) (k o v : ℕ) → (put n db k o v k).bytes ≡ wr n (db k).bytes o v
 unfolding put setData

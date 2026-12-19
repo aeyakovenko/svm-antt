@@ -53,6 +53,16 @@ abbrev pub E_overflow : ℕ
 E_overflow = 14
 abbrev pub E_frozen : ℕ
 E_frozen = 17
+abbrev pub E_invalidInstruction : ℕ
+E_invalidInstruction = 12
+-- runtime / ProgramError codes p-token (the token program mainnet runs, `ptokFjwy…`) returns; checked by
+-- antt-rt's tools/difftest against the deployed ELF
+abbrev pub UNINITIALIZED_ACCOUNT : ℕ
+UNINITIALIZED_ACCOUNT = 0xA00000000
+abbrev pub NOT_ENOUGH_ACCOUNT_KEYS : ℕ
+NOT_ENOUGH_ACCOUNT_KEYS = 0xB00000000
+abbrev pub READONLY_DATA_MODIFIED : ℕ
+READONLY_DATA_MODIFIED = 0x4F00000000
 
 -- the token balance of account k
 abbrev pub amount : Db → ℕ → ℕ
@@ -66,14 +76,15 @@ live db k = eqb (db k).owner TOKEN_PROGRAM && eqb (length (db k).bytes) ACCOUNT_
 -- 2 authority (S). Data [3, amount u64].
 unfoldable pub transferChecks : Ix → Db → List (Bool × ℕ)
 transferChecks ix db = let s = key ix 0 in let d = key ix 1 in let a = rd 8 ix.ixd 1 in
-  [ (leb 3 (nAccs ix) && leb 9 (ixLen ix), 0x300000000)
+  [ (leb 9 (ixLen ix), E_invalidInstruction), (leb 3 (nAccs ix), NOT_ENOUGH_ACCOUNT_KEYS)
   , (eqb (db s).owner TOKEN_PROGRAM && eqb (db d).owner TOKEN_PROGRAM, 0x700000000)
-  , (eqb (length (db s).bytes) ACCOUNT_LEN && eqb (fld 1 db s T_state) 1, E_uninitialized)
-  , (eqb (length (db d).bytes) ACCOUNT_LEN && eqb (fld 1 db d T_state) 1, E_uninitialized)
+  , (eqb (length (db s).bytes) ACCOUNT_LEN && not (eqb (fld 1 db s T_state) 0), UNINITIALIZED_ACCOUNT)
+  , (eqb (length (db d).bytes) ACCOUNT_LEN && not (eqb (fld 1 db d T_state) 0), UNINITIALIZED_ACCOUNT)
+  , (eqb (fld 1 db s T_state) 1 && eqb (fld 1 db d T_state) 1, E_frozen)
   , (eqb (fld 32 db s T_mint) (fld 32 db d T_mint), E_mintMismatch)
   , (eqb (fld 32 db s T_owner) (key ix 2), E_ownerMismatch)
   , (isSigner ix 2, 0x800000000)
-  , (isWritable ix 0 && isWritable ix 1, 0x400000000)
+  , (isWritable ix 0 && isWritable ix 1, READONLY_DATA_MODIFIED)
   , (leb a (amount db s), E_insufficientFunds)
   , (eqb s d || ltb (amount db d + a) (2 ^ 64), E_overflow) ]
 
@@ -129,17 +140,18 @@ E_decimals = 18
 
 unfoldable pub tcChecks : Ix → Db → List (Bool × ℕ)
 tcChecks ix db = let s = key ix 0 in let m = key ix 1 in let d = key ix 2 in let a = rd 8 ix.ixd 1 in
-  [ (leb 4 (nAccs ix) && leb 10 (ixLen ix), 0x300000000)
+  [ (leb 10 (ixLen ix), E_invalidInstruction), (leb 4 (nAccs ix), NOT_ENOUGH_ACCOUNT_KEYS)
   , (eqb (db s).owner ix.prog && eqb (db d).owner ix.prog && eqb (db m).owner ix.prog, 0x700000000)
-  , (eqb (length (db s).bytes) ACCOUNT_LEN && eqb (fld 1 db s T_state) 1, E_uninitialized)
-  , (eqb (length (db d).bytes) ACCOUNT_LEN && eqb (fld 1 db d T_state) 1, E_uninitialized)
+  , (eqb (length (db s).bytes) ACCOUNT_LEN && not (eqb (fld 1 db s T_state) 0), UNINITIALIZED_ACCOUNT)
+  , (eqb (length (db d).bytes) ACCOUNT_LEN && not (eqb (fld 1 db d T_state) 0), UNINITIALIZED_ACCOUNT)
+  , (eqb (fld 1 db s T_state) 1 && eqb (fld 1 db d T_state) 1, E_frozen)
   , (leb a (amount db s), E_insufficientFunds)
   , (eqb (fld 32 db s T_mint) (fld 32 db d T_mint) && eqb m (fld 32 db s T_mint), E_mintMismatch)
   , (eqb (length (db m).bytes) MINT_LEN && eqb (fld 1 db m M_isInitialized) 1, E_uninitialized)
   , (eqb (fld 1 db m M_decimals) (rd 1 ix.ixd 9), E_decimals)
   , (eqb (fld 32 db s T_owner) (key ix 3), E_ownerMismatch)
   , (isSigner ix 3, 0x800000000)
-  , (isWritable ix 0 && isWritable ix 2, 0x400000000)
+  , (isWritable ix 0 && isWritable ix 2, READONLY_DATA_MODIFIED)
   , (eqb s d || ltb (amount db d + a) (2 ^ 64), E_overflow) ]
 
 unfoldable pub tcEffects : Ix → Db → List Eff
