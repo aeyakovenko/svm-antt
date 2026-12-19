@@ -104,6 +104,11 @@ pub step-ok : (cs : List (Bool × ℕ)) (es : List Eff) (db db' : Db) → step c
 unfolding step
 step-ok cs es db db' h = guard-ok cs (apply es db) db' h
 
+-- FORWARD: every require holds, so the handler succeeds with its effects applied
+pub step-pass : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ true → step cs es db ≡ ok (apply es db)
+unfolding step
+step-pass cs es db h = svm.Account.guard-pass cs (apply es db) h
+
 -- a failed require: the handler fails with that require's code and no effect
 pub step-err : (cs : List (Bool × ℕ)) (es : List Eff) (db : Db) → allOk cs ≡ false → (e : ℕ) × (step cs es db ≡ err e)
 unfolding step guard allOk

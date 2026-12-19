@@ -103,6 +103,13 @@ unfoldable pub allOk : List (Bool × ℕ) → Bool
 allOk [] = true
 allOk ((b, e) ∷ cs) = b && allOk cs
 
+-- FORWARD: when every test holds the guard passes its value
+pub guard-pass : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) → allOk cs ≡ true → guard cs a ≡ ok a
+unfolding guard allOk
+guard-pass [] a h = refl
+guard-pass ((true, e) ∷ cs) a h = guard-pass cs a h
+guard-pass ((false, e) ∷ cs) a h = absurd cc
+
 -- a passed guard: every test held and the result is the guarded value
 pub guard-ok : {A : Type 0} (cs : List (Bool × ℕ)) (a x : A) → guard cs a ≡ ok x → (allOk cs ≡ true) × (a ≡ x)
 unfolding guard allOk
