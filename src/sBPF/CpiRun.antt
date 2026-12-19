@@ -98,9 +98,25 @@ rtCpi-dec-err S call tx stack ro ix db0 db rs m hs inOk c e = rw e refl
 -- instruction's accounts alone, and leave the result within compile-ok's Same of the entry state
 abbrev pub Keeps : svm.sBPF.Sim.Ctx → Db → Db → List svm.Runtime.Invoke.Meta → Type 0
 Keeps X db d mts = ((k : ℕ) → svm.Account.mem k (svm.Runtime.Invoke.wKeys mts) ≡ true
-       → (svm.Account.mem k X.ix.accs ≡ true) × (length (d k).bytes ≡ length (db k).bytes) × ((d k).executable ≡ (db k).executable))
+       → (length (d k).bytes ≡ length (db k).bytes) × ((d k).executable ≡ (db k).executable))
   × ((k : ℕ) → svm.Account.mem k X.ix.accs ≡ true → svm.Account.mem k (svm.Runtime.Invoke.wKeys mts) ≡ false → d k ≡ db k)
   × svm.sBPF.Sim.Same X.db0 d
+
+-- a writable meta's key is an instruction account (the metas' accounts were checked)
+pub wk-in : (ix : Ix) (ms : List (ℕ × ℕ × ℕ)) (ks : List ℕ) (k : ℕ) → svm.sBPF.Prog.metaKeys ix ms ≡ ok ks
+  → svm.Account.mem k (svm.Runtime.Invoke.wKeys (svm.sBPF.CpiDec.expMetas ix ms)) ≡ true → svm.Account.mem k ix.accs ≡ true
+unfolding svm.Runtime.Invoke.wKeys svm.sBPF.CpiDec.expMetas svm.Account.mem
+wk-in ix [] ks k mk h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+wk-in ix ((i, w, g) ∷ ms) ks k mk h =
+  let a = svm.sBPF.CpiDec.mk-acc ix i w g ms ks mk in
+  let mi : svm.Account.mem (key ix i) ix.accs ≡ true = unfold key in svm.Serial.mem-get ix.accs i a.0 in
+  let W = svm.Runtime.Invoke.wKeys (svm.sBPF.CpiDec.expMetas ix ms) in
+  let M : Bool → Type 0 = λ b. svm.Account.mem k (cond b (key ix i ∷ W) W) ≡ true in
+  svm.sBPF.Tail.by-cases (eqb w 1)
+    (λ e. svm.sBPF.Tail.by-cases (eqb k (key ix i))
+       (λ q. std.Path.subst (λ x. svm.Account.mem x ix.accs ≡ true) (sym ((native.Bool.eqb-eq-true_iff _ _).0 q)) mi)
+       (λ q. wk-in ix ms a.1.0 k a.1.1 (svm.Runtime.CpiImage.mem-tail k (key ix i) _ (std.Path.subst M e h) ((native.Bool.eqb-eq-false_iff _ _).0 q))))
+    (λ e. wk-in ix ms a.1.0 k a.1.1 (std.Path.subst M e h))
 
 abbrev pub CpiOut : svm.Runtime.Pda.Sha → List ℕ → svm.sBPF.Sim.Ctx → Db → svm.sBPF.Prog.Loc → svm.sBPF.Prog.Prog → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
 CpiOut S ro X db L p t = ((e : ℕ) × (svm.Runtime.sBPFHost.rtHostC S ro svm.sBPF.Host.H_INVOKE t.regs t.mem t.hs ≡ svm.sBPF.Isa.sysErr e))
@@ -161,7 +177,7 @@ cpi-ok S call tx stack ro X db L t pid ms ds sd st0 q wx wi r hc ck te l0 rg cr 
         (key X.ix pid) (svm.sBPF.CpiDec.expMetas X.ix ms) (svm.sBPF.CpiEnc.datB X db L ds) q.seeds v cr co ey' in
       let K = kp v.live ref in
       let img = svm.Runtime.CpiImage.rtCpi-image S call tx stack ro X.ix X.db0 db t.regs t.mem t.hs.hs t.hs.inOk q v ed r.3 sl fi hn hp hk ey
-        (rw dq.1 K.0) (rw dq.1 K.1) in
+        (rw dq.1 (λ k mk. (wk-in X.ix ms (svm.sBPF.CpiEnc.keysM X.ix ms) k ck.0 mk, (K.0 k mk).0, (K.0 k mk).1))) (rw dq.1 K.1) in
       inr (v, rw (hc, E0, img) refl,
            rw (ck.0, ck.1, ck.2, ck.3, cix-eq X.ix (key X.ix pid) ms (svm.sBPF.CpiEnc.datB X db L ds) wi.1, ref) refl, K.2)
 
