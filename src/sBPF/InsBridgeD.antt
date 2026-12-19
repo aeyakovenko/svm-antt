@@ -622,3 +622,18 @@ dep-p5 e db M n10 l136 cc T kt =
         svm.sBPF.InsBridge.ex-reqc e _ _ _ db M12 _ _ (ev-keq e db M12 _ _ _ _ (svm.sBPF.InsBridge.kref-fld e db 1 48 (omega n10) (rw l136 omega)) (kref-key e db 2 (omega n10))) (λ h3.
         kt0 M12 (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl) (unfold setL in refl))))
       ∙ sym (C5-old ix db T q))
+
+-- ---- the CPI instruction: Prog's is the model's
+pub dat-dep : (op amt : ℕ) → svm.Bytes.le 1 op ++ (svm.Bytes.le 8 amt ++ []) ≡ svm.Bytes.wr 1 (svm.Bytes.wr 8 (native.List.replicate 9 0) 1 amt) 0 op
+unfolding svm.Bytes.le native.List.replicate
+dat-dep op amt =
+  ap (λ t. svm.Bytes.le 1 op ++ t) (app-nil _)
+  ∙ sym (ap (λ d. svm.Bytes.wr 1 d 0 op) (svm.Bytes.wr-app-r 8 (0 ∷ []) (native.List.replicate 8 0) 0 amt)
+         ∙ svm.Bytes.wr-app-l 1 (0 ∷ []) _ 0 op omega)
+
+pub cpi-dep : (ix : Ix) (op amt : ℕ)
+  → svm.sBPF.Prog.cpiIx ix (key ix 9) (svm.sBPF.InsFull.coreMetas 2) (svm.sBPF.CpiEnc.keysM ix (svm.sBPF.InsFull.coreMetas 2)) (svm.Bytes.le 1 op ++ (svm.Bytes.le 8 amt ++ []))
+    ≡ svm.sBPF.InsSpec.coreIx ix (key ix 9) (key ix 3 ∷ key ix 4 ∷ key ix 2 ∷ key ix 5 ∷ key ix 6 ∷ key ix 7 ∷ key ix 8 ∷ [])
+        (key ix 3 ∷ key ix 4 ∷ key ix 5 ∷ key ix 7 ∷ []) (key ix 2 ∷ []) op amt
+unfolding svm.sBPF.Prog.cpiIx svm.sBPF.Prog.pick svm.sBPF.CpiEnc.keysM svm.sBPF.InsSpec.coreIx
+cpi-dep ix op amt = rw (dat-dep op amt) refl
