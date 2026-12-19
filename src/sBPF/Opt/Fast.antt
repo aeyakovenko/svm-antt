@@ -20,7 +20,7 @@ from svm.Bytes use rd, wr
 from svm.Account use Db, Ix, key, isWritable, nAccs, Res, ok, err, bind
 from svm.Serial use image, slotAddr
 from svm.sBPF.Isa use Cfg, St, Insn, Cnd, Src, running, halted, setR, U64, ldx, stx, alu64, jmp, ja, exit, amov, reg, imm, jeq, jne, jge, jgt
-from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-mono, spec-ite, spec-exT, iteB, in-l, in-r
+from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-mono, spec-ite, spec-exT, spec-guard, iteB, gblk, in-l, in-r
 from svm.sBPF.Sim use Ctx, envOf, Rep, Same, MMI, rep-reg, setR-same, setR-other
 from svm.sBPF.Prog use Op, Val, Prog, Loc, PS, ev, exec, binop, b2n, ceq, cne, clt, cle, bin, lit, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
 from svm.sBPF.Compile use cv, cp, TBLB
@@ -37,6 +37,15 @@ wfF F i w n v = cvO F v 0 ++ (ldx 8 2 10 (61440 + (TBLB + 8 * i)) ∷ (stx w 2 1
 unfoldable pub fastW : List Fact → ℕ → ℕ → Val → Bool
 fastW F i w (lit n) = known F (fN (suc i)) && (known F (fW i) && (known F (fO i) && (known F (fX i) && (known F (fL i (n + w)) && ltb (88 + n) 32768))))
 fastW F i w o = false
+
+-- known present, writable, owned by the program and in bounds, executable flag not yet known:
+-- only the executable test is left
+unfoldable pub midW : List Fact → ℕ → ℕ → Val → Bool
+midW F i w (lit n) = known F (fN (suc i)) && (known F (fW i) && (known F (fO i) && (known F (fL i (n + w)) && ltb (88 + n) 32768)))
+midW F i w o = false
+
+abbrev pub wfM : List Fact → ℕ → ℕ → ℕ → Val → List Insn
+wfM F i w n v = cvO F v 0 ++ (ldx 8 2 10 (61440 + (TBLB + 8 * i)) ∷ (ldx 1 3 2 3 ∷ (gblk jeq 3 (imm 0) svm.sBPF.Prog.E_IMMUTABLE ++ (stx w 2 1 (88 + n) ∷ []))))
 
 unfoldable pub litOf : Val → ℕ
 litOf (lit n) = n
@@ -84,13 +93,13 @@ unfoldable pub cpO : List Fact → Prog → List Insn
 cpO F (seq p q) = cpO F p ++ cpO (post F p) q
 cpO F (set n v) = cvO F v 0 ++ (stx 8 10 1 (61440 + 8 * n) ∷ [])
 cpO F (ite v p q) = condB F v ++ iteB (condK v) 1 (condS v) (cpO (learn v ++ F) p) (cpO F q)
-cpO F (wfld i w o v) = cond (fastW F i w o) (wfF F i w (litOf o) v) (cp (wfld i w o v))
+cpO F (wfld i w o v) = cond (fastW F i w o) (wfF F i w (litOf o) v) (cond (midW F i w o) (wfM F i w (litOf o) v) (cp (wfld i w o v)))
 cpO F p = cp p
 
 unfoldable pub wfO : List Fact → Prog → Bool
 wfO F (seq p q) = wfO F p && wfO (post F p) q
 wfO F (ite v p q) = wfV v 0 && (ltb (suc (length (cpO (learn v ++ F) p))) 32768 && (ltb (length (cpO F q)) 32768 && (wfO (learn v ++ F) p && wfO F q)))
-wfO F (wfld i w o v) = cond (fastW F i w o) (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w o v))
+wfO F (wfld i w o v) = cond (fastW F i w o) (ltb i 64 && (isW w && wfV v 0)) (cond (midW F i w o) (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w o v)))
 wfO F p = wfP p
 
 -- ---- the fast write
@@ -102,22 +111,17 @@ canCh-facts X db i sm hw ho hx =
 abbrev pub wfT2 : ℕ → ℕ → ℕ → List Insn
 wfT2 i w n = ldx 8 2 10 (61440 + (TBLB + 8 * i)) ∷ (stx w 2 1 (88 + n) ∷ [])
 
-pub fastw-tail : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (i w n x q : ℕ) (R : St → Type 0) → WfX X → CfgOk X C → i < 64 → isW w ≡ true
+-- the store itself: r1 = x, r2 = account i's slot, the write known allowed and in bounds
+pub fst-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (i w n x q : ℕ) (R : St → Type 0) → WfX X → CfgOk X C
   → 88 + n < 32768 → i < nAccs X.ix → canCh X db i ≡ true → n + w ≤ length (db (key X.ix i)).bytes
-  → In C q (wfT2 i w n)
-  → Spec C q (wfT2 i w n) (λ s. Rep X db L s × (s.regs 1 ≡ x)) (λ t. (r : PS) × (WD X db L i w n x ≡ ok r) × Rep X r.0 r.1 t) R
-fastw-tail X C db L i w n x q R wx co il ww nl hi ch lw h =
+  → In C q (stx w 2 1 (88 + n) ∷ [])
+  → Spec C q (stx w 2 1 (88 + n) ∷ []) (λ t. Rep X db L t × (t.regs 1 ≡ x) × (t.regs 2 ≡ MMI + slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X i)))
+      (λ t. (r : PS) × (WD X db L i w n x ≡ ok r) × Rep X r.0 r.1 t) R
+fst-ok X C db L i w n x q R wx co nl hi ch lw h =
   let ix = X.ix in
   let j = svm.sBPF.Correct.fi X i in
   let sa = slotAddr ix X.db0 j in
-  let c0 : List Insn = [ ldx 8 2 10 (61440 + (TBLB + 8 * i)) ] in
-  let c1 : List Insn = [ stx w 2 1 (88 + n) ] in
-  spec-seq C q c0 c1 _ (λ t. Rep X db L t × (t.regs 1 ≡ x) × (t.regs 2 ≡ MMI + sa)) _ _
-    (svm.sBPF.Correct.spec-ldf X C db L q 2 (TBLB + 8 * i) _ _ _ omega (in-l C q c0 c1 h) (λ s z.
-       (z.0, (rep-reg X db L s (suc s.pc) 2 (rd 8 s.mem.stack (TBLB + 8 * i)) (λ c. absurd omega) z.0,
-              setR-other s.regs 2 _ 1 (λ c. absurd omega) ∙ z.1,
-              setR-same s.regs 2 _ ∙ z.0.4.2 i il hi))))
-    (svm.sBPF.CorrectP.spec-stin C (q + 1) w 2 1 (88 + n) _ _ _ (in-r C q c0 c1 h) (λ s z.
+  svm.sBPF.CorrectP.spec-stin C q w 2 1 (88 + n) _ _ _ h (λ s z.
        let f = svm.sBPF.Layout.first-of ix i hi in
        let si = svm.sBPF.Layout.slot-in ix X.db0 j f.0 f.2 in
        let li = svm.sBPF.Layout.length-image ix X.db0 in
@@ -134,7 +138,22 @@ fastw-tail X C db L i w n x q R wx co il ww nl hi ch lw h =
         co _ w true ∙ rw (let e : sa + (88 + n) ≡ sa + 88 + n = omega in e)
           (svm.sBPF.Layout.inOk-data ix X.db0 ix.prog j n w true f.0 f.2 (omega (lw, ln)) (λ c. svm.sBPF.CorrectP.changeable-of X db i z.0.5 hi ch)),
         ((db', L), svm.sBPF.CorrectP.wd-cond X db L i w n x hi ch ∙ svm.sBPF.Correct.cond-t _ _ _ ((leb-eq-true_iff (n + w) _).1 lw),
-         (z.0.0, z.0.1, z.0.2, rw z.0.3 im, z.0.4, svm.sBPF.CorrectP.same-put X db w k n x z.0.5, z.0.6)))))
+         (z.0.0, z.0.1, z.0.2, rw z.0.3 im, z.0.4, svm.sBPF.CorrectP.same-put X db w k n x z.0.5, z.0.6))))
+
+pub fastw-tail : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (i w n x q : ℕ) (R : St → Type 0) → WfX X → CfgOk X C → i < 64 → isW w ≡ true
+  → 88 + n < 32768 → i < nAccs X.ix → canCh X db i ≡ true → n + w ≤ length (db (key X.ix i)).bytes
+  → In C q (wfT2 i w n)
+  → Spec C q (wfT2 i w n) (λ s. Rep X db L s × (s.regs 1 ≡ x)) (λ t. (r : PS) × (WD X db L i w n x ≡ ok r) × Rep X r.0 r.1 t) R
+fastw-tail X C db L i w n x q R wx co il ww nl hi ch lw h =
+  let sa = slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X i) in
+  let c0 : List Insn = [ ldx 8 2 10 (61440 + (TBLB + 8 * i)) ] in
+  let c1 : List Insn = [ stx w 2 1 (88 + n) ] in
+  spec-seq C q c0 c1 _ (λ t. Rep X db L t × (t.regs 1 ≡ x) × (t.regs 2 ≡ MMI + sa)) _ _
+    (svm.sBPF.Correct.spec-ldf X C db L q 2 (TBLB + 8 * i) _ _ _ omega (in-l C q c0 c1 h) (λ s z.
+       (z.0, (rep-reg X db L s (suc s.pc) 2 (rd 8 s.mem.stack (TBLB + 8 * i)) (λ c. absurd omega) z.0,
+              setR-other s.regs 2 _ 1 (λ c. absurd omega) ∙ z.1,
+              setR-same s.regs 2 _ ∙ z.0.4.2 i il hi))))
+    (fst-ok X C db L i w n x (q + 1) R wx co nl hi ch lw (in-r C q c0 c1 h))
 
 -- what a block of `cpO F p` ends in: the statement's result, and the facts after it
 abbrev pub PostO : Ctx → Prog → List Fact → Db → Loc → St → Type 0
@@ -333,13 +352,97 @@ unfolding litOf fastW
 fastw-case X C i w (lit n) v q F wx co fw wf h f db L = fastw-ok X C i w n v q F wx co fw wf h f db L
 fastw-case X C i w o v q F wx co fw wf h f db L = absurd cc
 
-pub wfldO-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (i w : ℕ) (o v : Val) (F : List Fact) (q : ℕ) (b : Bool)
-  → fastW F i w o ≡ b → cond b (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w o v)) ≡ true
-  → In C q (cond b (wfF F i w (litOf o) v) (cp (wfld i w o v))) → FOk X F → (db : Db) (L : Loc)
-  → Spec C q (cond b (wfF F i w (litOf o) v) (cp (wfld i w o v))) (Rep X db L) (PostO X (wfld i w o v) F db L) (FailS X (wfld i w o v) db L)
+pub canCh-ex : (X : Ctx) (db : Db) (i : ℕ) → (db (key X.ix i)).executable ≡ true → canCh X db i ≡ false
+canCh-ex X db i e = svm.sBPF.CorrectP.canCh-eq X db i ∙ rw e (go (isWritable X.ix i && eqb (db (key X.ix i)).owner X.ix.prog))
+  where
+    go : (b : Bool) → (b && not true) ≡ false
+    go true = refl
+    go false = refl
+
+pub midw-ok : (X : Ctx) (C : Cfg) (i w n : ℕ) (v : Val) (q : ℕ) (F : List Fact) → WfX X → CfgOk X C
+  → midW F i w (lit n) ≡ true → (ltb i 64 && (isW w && wfV v 0)) ≡ true → In C q (wfM F i w n v) → FOk X F
+  → (db : Db) (L : Loc) → Spec C q (wfM F i w n v) (Rep X db L) (PostO X (wfld i w (lit n) v) F db L) (FailS X (wfld i w (lit n) v) db L)
+unfolding midW post postA setR
+midw-ok X C i w n v q F wx co fw wf h f db L =
+  let il : i < 64 = lt-of (and-l wf) in
+  let wv : wfV v 0 ≡ true = and-r {a = isW w} (and-r {a = ltb i 64} wf) in
+  let f1 = and-r {a = known F (fN (suc i))} fw in
+  let f2 = and-r {a = known F (fW i)} f1 in
+  let f3 = and-r {a = known F (fO i)} f2 in
+  let hN : suc i ≤ nAccs X.ix = known-ok X F (fN (suc i)) (and-l fw) f in
+  let hi : i < nAccs X.ix = omega hN in
+  let hW : holds X (fW i) = known-ok X F (fW i) (and-l f1) f in
+  let hO : holds X (fO i) = known-ok X F (fO i) (and-l f2) f in
+  let hL : holds X (fL i (n + w)) = known-ok X F (fL i (n + w)) (and-l f3) f in
+  let nl : 88 + n < 32768 = lt-of (and-r {a = known F (fL i (n + w))} f3) in
+  let IM = svm.sBPF.Prog.E_IMMUTABLE in
+  let j = svm.sBPF.Correct.fi X i in
+  let sa = slotAddr X.ix X.db0 j in
+  let fo = svm.sBPF.Layout.first-of X.ix i hi in
+  let A : List Insn = cvO F v 0 in
+  let c0 : List Insn = [ ldx 8 2 10 (61440 + (TBLB + 8 * i)) ] in
+  let c1 : List Insn = [ ldx 1 3 2 3 ] in
+  let g : List Insn = gblk jeq 3 (imm 0) IM in
+  let c3 : List Insn = [ stx w 2 1 (88 + n) ] in
+  let r2 : List Insn = g ++ c3 in let r1 : List Insn = c1 ++ r2 in let B : List Insn = c0 ++ r1 in
+  spec-seq C q A B _ (PostV X db L T0 0 v) _ _
+    (spec-mono C q A (Pre X db L T0 0) _ _ _ (FailV X db L v) _ (λ s z. pre0 X db L s z) (λ t z. z)
+       (λ t z. (z.0, svm.sBPF.CorrectP.exec-wfld-errv X db L i w (lit n) v n (t.regs 0) (unfold ev in refl) z.1))
+       (cvO-ok X C F wx co f v 0 q wv (in-l C q A B h) db L T0))
+    (λ s e z.
+       let sm = z.0.5 in
+       let x = s.regs 1 in
+       let ex : exec (envOf X) (wfld i w (lit n) v) (db, L) ≡ WD X db L i w n x =
+         svm.sBPF.CorrectP.exec-wfld X db L i w (lit n) v n x (unfold ev in refl) z.2 in
+       let ex? : Bool = (db (key X.ix i)).executable in
+       let qB = q + length A in
+       let hB = in-r C q A B h in
+       let P1 : St → Type 0 = λ t. Rep X db L t × (t.regs 1 ≡ x) × (t.regs 2 ≡ MMI + sa) in
+       spec-seq C qB c0 r1 (λ t. Rep X db L t × (t.regs 1 ≡ x)) P1 _ _
+         (svm.sBPF.Correct.spec-ldf X C db L qB 2 (TBLB + 8 * i) _ _ _ omega (in-l C qB c0 r1 hB) (λ s2 z2.
+            (z2.0, (rep-reg X db L s2 (suc s2.pc) 2 (rd 8 s2.mem.stack (TBLB + 8 * i)) (λ c. absurd omega) z2.0, z2.1, z2.0.4.2 i il hi))))
+       (spec-seq C (qB + 1) c1 r2 _ (λ t. P1 t × (t.regs 3 ≡ svm.Serial.bit ex?)) _ _
+         (svm.sBPF.Correct.spec-hdrld X C db L (qB + 1) 1 3 3 i _ _ _ wx co omega (in-l C (qB + 1) c1 r2 (in-r C qB c0 r1 hB)) (λ s2 z2.
+            (z2.0, hi, z2.2, ((rep-reg X db L s2 (suc s2.pc) 3 (rd 1 (image X.ix db) (slotAddr X.ix db j + 3)) (λ c. absurd omega) z2.0, z2.1, z2.2),
+              svm.Serial.rd-exec X.ix db j fo.0 fo.2 ∙ ap (λ k. svm.Serial.bit (db k).executable) fo.1))))
+       (spec-seq C (qB + 1 + 1) g c3 _ (λ t. P1 t × (ex? ≡ false)) _ _
+         (spec-guard C (qB + 1 + 1) jeq 3 (imm 0) IM _ _ _ (in-l C (qB + 1 + 1) g c3 (in-r C (qB + 1) c1 r2 (in-r C qB c0 r1 hB))) (λ s2 e2 z2.
+            let ci : svm.sBPF.Isa.cnd jeq (s2.regs 3) (svm.sBPF.Isa.operand s2.regs (imm 0)) ≡ not ex? =
+              unfold svm.sBPF.Isa.cnd svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw z2.1 (svm.sBPF.CorrectP.eqb-bit0 ex?) in
+            (z2.0.0.0, z2.0.0.1, (λ c. (z2.0, svm.sBPF.CorrectP.go-not (sym ci ∙ c))),
+             (λ c. (refl, ex ∙ svm.sBPF.CorrectP.wd-imm X db L i w n x hi (canCh-ex X db i (svm.sBPF.CorrectP.go-not2 (sym ci ∙ c)))
+                      ∙ ap err (sym (native.Nat.mod-eq_of_lt {m = U64} omega)))))))
+         (λ s2 e2 z2.
+            let hX : holds X (fX i) = sym ((sm (key X.ix i)).2) ∙ z2.1 in
+            spec-mono C _ c3 _ _ _ _ _ _ (λ s3 z3. z3)
+              (λ t zz. ((zz.0, ex ∙ zz.1, zz.2), fok-app X (svm.sBPF.Opt.Facts.wrF i (n + w)) F (hL, (hN, (hW, (hO, (hX, tt))))) f))
+              (λ t zz. zz)
+              (fst-ok X C db L i w n x (qB + 1 + 1 + 4) _ wx co nl hi (canCh-facts X db i sm hW hO hX) (rw ((sm (key X.ix i)).0) hL)
+                 (in-r C (qB + 1 + 1) g c3 (in-r C (qB + 1) c1 r2 (in-r C qB c0 r1 hB))))
+              s2 e2 z2.0)))
+       s e (z.0, refl))
+
+pub midw-case : (X : Ctx) (C : Cfg) (i w : ℕ) (o v : Val) (q : ℕ) (F : List Fact) → WfX X → CfgOk X C
+  → midW F i w o ≡ true → (ltb i 64 && (isW w && wfV v 0)) ≡ true → In C q (wfM F i w (litOf o) v) → FOk X F
+  → (db : Db) (L : Loc) → Spec C q (wfM F i w (litOf o) v) (Rep X db L) (PostO X (wfld i w o v) F db L) (FailS X (wfld i w o v) db L)
+unfolding litOf midW
+midw-case X C i w (lit n) v q F wx co fw wf h f db L = midw-ok X C i w n v q F wx co fw wf h f db L
+midw-case X C i w o v q F wx co fw wf h f db L = absurd cc
+
+pub wfldM-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (i w : ℕ) (o v : Val) (F : List Fact) (q : ℕ) (b : Bool)
+  → midW F i w o ≡ b → cond b (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w o v)) ≡ true
+  → In C q (cond b (wfM F i w (litOf o) v) (cp (wfld i w o v))) → FOk X F → (db : Db) (L : Loc)
+  → Spec C q (cond b (wfM F i w (litOf o) v) (cp (wfld i w o v))) (Rep X db L) (PostO X (wfld i w o v) F db L) (FailS X (wfld i w o v) db L)
 unfolding post
+wfldM-ok X C wx co ho i w o v F q true eb wf h f db L = midw-case X C i w o v q F wx co eb wf h f db L
+wfldM-ok X C wx co ho i w o v F q false eb wf h f db L = fallback-ok X C wx co ho (wfld i w o v) F q wf h f db L
+
+pub wfldO-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (i w : ℕ) (o v : Val) (F : List Fact) (q : ℕ) (b : Bool)
+  → fastW F i w o ≡ b → cond b (ltb i 64 && (isW w && wfV v 0)) (cond (midW F i w o) (ltb i 64 && (isW w && wfV v 0)) (wfP (wfld i w o v))) ≡ true
+  → In C q (cond b (wfF F i w (litOf o) v) (cond (midW F i w o) (wfM F i w (litOf o) v) (cp (wfld i w o v)))) → FOk X F → (db : Db) (L : Loc)
+  → Spec C q (cond b (wfF F i w (litOf o) v) (cond (midW F i w o) (wfM F i w (litOf o) v) (cp (wfld i w o v)))) (Rep X db L) (PostO X (wfld i w o v) F db L) (FailS X (wfld i w o v) db L)
 wfldO-ok X C wx co ho i w o v F q true eb wf h f db L = fastw-case X C i w o v q F wx co eb wf h f db L
-wfldO-ok X C wx co ho i w o v F q false eb wf h f db L = fallback-ok X C wx co ho (wfld i w o v) F q wf h f db L
+wfldO-ok X C wx co ho i w o v F q false eb wf h f db L = wfldM-ok X C wx co ho i w o v F q (midW F i w o) refl wf h f db L
 
 -- ==== THE GENERATOR IS CORRECT: every block of `cpO F p`, run from a state representing (db, L)
 -- under true facts F, ends representing p's result (and the facts after p), or halts with p's
