@@ -1,0 +1,57 @@
+-- The loader's input-region table (Agave 4.x `serialization.rs`, `virtual_address_space_adjustments`
+-- = mainnet SIMD-0460, with or without account-data direct mapping): which ranges of the serialized
+-- input (`svm.Serial.image`) a program may load or store. The virtual addresses are Serial's in
+-- every mode (the region split moves no byte), so only permissions are stated here:
+--   * the account count, every 88-byte slot header, every 8-byte duplicate stub, the alignment
+--     padding and rent epoch after an account, and the trailer (data length, data, program id)
+--     lie in the writable metadata buffer;
+--   * account data is mapped for exactly data_len bytes, writable iff the account can be changed
+--     by the program (writable, owned by it, not executable): loads past data_len FAULT, and so do
+--     stores there (Agave instead grows a changeable account on such a store; this model is
+--     stricter there, and compiled code never stores past data_len);
+--   * the 10240 bytes of realloc room are not mapped: every access faults;
+--   * an access must lie inside one range.
+-- `inOk` is conservative where Agave joins neighbouring metadata ranges into one region (an access
+-- that straddles a tail and the next header is allowed by Agave and refused here).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use leb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from svm.Account use Account, Db, Ix, key, isWritable, isDup, nAccs, ixLen
+from svm.Serial use slotAt, maxPermittedDataIncrease
+
+-- a range of the input: start, length, writable
+pub record Seg : Type 0 where
+  pub lo : ℕ
+  pub len : ℕ
+  pub w : Bool
+
+-- can the program change this account's data (`BorrowedAccount::can_data_be_changed`)
+unfoldable pub changeable : Ix → ℕ → Account → ℕ → Bool
+changeable ix j a prog = isWritable ix j && eqb a.owner prog && not a.executable
+
+-- the ranges of accounts j .. j+n-1, slot j starting at `off`
+unfoldable pub segsFrom : Ix → Db → ℕ → ℕ → ℕ → ℕ → List Seg
+segsFrom ix db prog j zero off = record { lo = off; len = 8 + ixLen ix + 32; w = true } ∷ []
+segsFrom ix db prog j (suc n) off = cond (isDup ix j)
+  (record { lo = off; len = 8; w = true } ∷ segsFrom ix db prog (suc j) n (off + length (slotAt ix db j)))
+  (record { lo = off; len = 88; w = true }
+    ∷ record { lo = off + 88; len = length (db (key ix j)).bytes; w = changeable ix j (db (key ix j)) prog }
+    ∷ record { lo = off + 88 + length (db (key ix j)).bytes + maxPermittedDataIncrease
+             ; len = length (slotAt ix db j) - (88 + length (db (key ix j)).bytes + maxPermittedDataIncrease); w = true }
+    ∷ segsFrom ix db prog (suc j) n (off + length (slotAt ix db j)))
+
+unfoldable pub segs : Ix → Db → ℕ → List Seg
+segs ix db prog = record { lo = 0; len = 8; w = true } ∷ segsFrom ix db prog 0 (nAccs ix) 8
+
+unfoldable pub inSeg : Seg → ℕ → ℕ → Bool → Bool
+inSeg s o w st = leb s.lo o && leb (o + w) (s.lo + s.len) && (not st || s.w)
+
+unfoldable pub anySeg : List Seg → ℕ → ℕ → Bool → Bool
+anySeg [] o w st = false
+anySeg (s ∷ ss) o w st = inSeg s o w st || anySeg ss o w st
+
+-- THE input permission of the program `prog` run by instruction `ix` over `db`
+unfoldable pub inOk : Ix → Db → ℕ → ℕ → ℕ → Bool → Bool
+inOk ix db prog o w st = anySeg (segs ix db prog) o w st

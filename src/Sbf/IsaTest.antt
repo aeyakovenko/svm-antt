@@ -1,0 +1,72 @@
+-- M1 fixtures: hand-assembled programs run on the machine by `refl`
+from Prim.Native.Nat use ℕ
+from native.List use replicate
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from svm.Sbf.Isa use Insn, reg, imm, alu64, lddw, lddw2, ldx, st, jmp, call, exit, aadd, asub, adiv, axor, amov, asar, jne, Cfg, St, Stat, halted, faulted, Mem, SysRes, sysErr, run, start
+
+abbrev noHost : ℕ → (ℕ → ℕ) → Mem → SysRes
+noHost h rs m = sysErr
+
+abbrev cfg : List Insn → Cfg
+cfg code = record { code = code; ro = []; inOk = λ o w s. true; host = noHost }
+
+abbrev outcome : St → Stat × ℕ
+outcome s = (s.stat, s.regs 0)
+
+-- sum 10 + 9 + ... + 1 in a loop
+abbrev sumLoop : List Insn
+sumLoop = [ alu64 amov 0 (imm 0), alu64 amov 1 (imm 10), alu64 aadd 0 (reg 1), alu64 asub 1 (imm 1), jmp jne 1 (imm 0) 65533, exit ]
+
+sumLoop-55 : outcome (run (cfg sumLoop) 100 (start [])) ≡ (halted, 55)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+sumLoop-55 = refl
+
+-- wrapping: 0 - 1 = 2^64 - 1; arithmetic shift of a negative value; lddw
+abbrev wrapProg : List Insn
+wrapProg = [ alu64 amov 0 (imm 0), alu64 asub 0 (imm 1), alu64 asar 0 (imm 4), lddw 2 18446744073709551615, lddw2 4294967295, alu64 axor 0 (reg 2), exit ]
+
+wrap-ok : outcome (run (cfg wrapProg) 100 (start [])) ≡ (halted, 0)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+wrap-ok = refl
+
+-- stack store and load at r10 - 8; the input region: r1 points at it
+abbrev memProg : List Insn
+memProg = [ st 8 10 65528 1234, ldx 8 0 10 65528, ldx 1 2 1 0, alu64 aadd 0 (reg 2), exit ]
+
+mem-ok : outcome (run (cfg memProg) 100 (start [ 7, 0, 0 ])) ≡ (halted, 1241)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+mem-ok = refl
+
+-- a load past the input region faults; division by zero faults
+mem-fault : outcome (run (cfg memProg) 100 (start [])) ≡ (faulted, 1234)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+mem-fault = refl
+
+div0 : outcome (run (cfg [ alu64 amov 0 (imm 5), alu64 adiv 0 (reg 3), exit ]) 10 (start [])) ≡ (faulted, 5)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+div0 = refl
+
+-- an internal call and return (callee-saved r6 restored, r10 bumped by one frame)
+abbrev callProg : List Insn
+callProg = [ alu64 amov 6 (imm 1), call 2, alu64 aadd 0 (reg 6), exit, alu64 amov 6 (imm 40), alu64 amov 0 (reg 10), exit ]
+
+call-ok : outcome (run (cfg callProg) 100 (start [])) ≡ (halted, 8589942785)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+call-ok = refl
+
+-- cost probes
+abbrev bigLoop : List Insn
+bigLoop = [ alu64 amov 0 (imm 0), alu64 amov 1 (imm 3000), alu64 aadd 0 (reg 1), alu64 asub 1 (imm 1), jmp jne 1 (imm 0) 65533, exit ]
+
+bigLoop-ok : outcome (run (cfg bigLoop) 10000 (start [])) ≡ (halted, 4501500)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+bigLoop-ok = refl
+
+abbrev deepLoad : List Insn
+deepLoad = [ ldx 8 0 1 11000, st 8 10 65528 1, ldx 8 2 10 65528, alu64 aadd 0 (reg 2), exit ]
+
+deepLoad-ok : outcome (run (cfg deepLoad) 10 (start (replicate 12000 0))) ≡ (halted, 1)
+unfolding run svm.Sbf.Isa.step start svm.Sbf.Isa.fetch svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt svm.Sbf.Isa.alu svm.Sbf.Isa.branch svm.Sbf.Isa.cnd svm.Sbf.Isa.setR svm.Sbf.Isa.wsub svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.goto svm.Sbf.Isa.jtgt svm.Sbf.Isa.ret svm.Sbf.Isa.wadd replicate svm.Bytes.byte svm.Bytes.rd svm.Bytes.wr svm.Sbf.Isa.alu32f svm.Sbf.Isa.arsh64 svm.Sbf.Isa.callTo svm.Sbf.Isa.ctgt svm.Sbf.Isa.fault svm.Sbf.Isa.inside svm.Sbf.Isa.load svm.Sbf.Isa.memOpt svm.Sbf.Isa.neg64 svm.Sbf.Isa.regs0 svm.Sbf.Isa.sext16 svm.Sbf.Isa.sext32of svm.Sbf.Isa.slt64 svm.Sbf.Isa.store svm.Sbf.Isa.sysRet svm.Sbf.Isa.wmul
+deepLoad-ok = refl
