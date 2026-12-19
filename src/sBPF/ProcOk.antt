@@ -1,0 +1,56 @@
+-- B2 H2b: THE CALL SITE IS ITS BODY. A mark j compiled as the call site does what body j's own block does:
+-- the site's three entry steps reach the TR image of body j's depth-0 reference start; body j's block spec
+-- (in its reference code), carried to the bytes by the stop transfer (ProcRun out-norm / out-fail), returns
+-- to the site with r0 = 0 (then the site falls through) or with the error code (then the site's exit halts).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, Frame, Cfg, St, U64, FRAME, setR, fetch, run, step, exec
+from svm.sBPF.Sim use TOP
+from svm.sBPF.ProcC use siteC
+
+abbrev pub gF : St → Frame
+gF s = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = TOP; r10 = TOP; ret = suc (suc (suc (suc s.pc))) }
+
+abbrev pub VA : ℕ → ℕ
+VA a = (4294967296 + 8 * a) % U64
+
+-- body j's reference start: the caller's state at the body's entry, r9 the base, r1 the target
+abbrev pub u0 : St → ℕ → St
+u0 s a = record s { pc = a; regs = setR (setR s.regs 9 TOP) 1 (VA a) }
+
+pub xt : (a n : ℕ) → a < n → 4294967296 + 8 * a < U64 → svm.sBPF.Isa.xtgt n (VA a) ≡ some a
+unfolding svm.sBPF.Isa.xtgt svm.sBPF.Isa.wsub
+xt a n l v = rw ((let e : (VA a + (U64 - 4294967296 % U64)) % U64 / 8 ≡ a = omega v in e), (native.Bool.ltb-eq-true_iff a n).1 l) refl
+
+abbrev pub s2 : St → ℕ → St
+s2 s a = record s { pc = suc (suc (suc s.pc)); regs = setR (setR s.regs 9 TOP) 1 (VA a) }
+
+-- the callx's push is the TR image of the body's start
+pub push-TR : (s : St) (a : ℕ) → s.regs 10 ≡ TOP → s.frames ≡ []
+  → record (s2 s a) { pc = a; regs = setR (s2 s a).regs 10 (svm.sBPF.Isa.wadd ((s2 s a).regs 10) FRAME)
+      ; frames = record { r6 = (s2 s a).regs 6; r7 = (s2 s a).regs 7; r8 = (s2 s a).regs 8; r9 = (s2 s a).regs 9; r10 = (s2 s a).regs 10; ret = suc (s2 s a).pc } ∷ (s2 s a).frames }
+    ≡ svm.sBPF.Proc.TR TOP FRAME (gF s ∷ []) (u0 s a)
+unfolding setR
+push-TR s a t f = rw (f, t) (ap (λ z. record s { pc = a; regs = z; frames = gF s ∷ [] }) (svm.sBPF.Proc.funext _ _ (λ j. svm.sBPF.StepB.bcase (eqb j 10)
+  (λ e. let q : j ≡ 10 = (native.Bool.eqb-eq-true_iff j 10).0 e in rw q refl)
+  (λ e. svm.sBPF.StepB.bcase (eqb j 9) (λ e9. let q : j ≡ 9 = (native.Bool.eqb-eq-true_iff j 9).0 e9 in rw q refl) (λ e9. rw (e, e9) refl)))))
+
+pub site-in : (C : Cfg) (o a : ℕ) (s : St) → svm.sBPF.Hoare.In C o (siteC 10 a) → s.pc ≡ o → s.stat ≡ svm.sBPF.Isa.running
+  → s.regs 10 ≡ TOP → s.frames ≡ [] → a < length C.code → 4294967296 + 8 * a < U64
+  → run C 3 s ≡ svm.sBPF.Proc.TR TOP FRAME (gF s ∷ []) (u0 s a)
+unfolding run exec svm.sBPF.Isa.fetch svm.sBPF.Isa.setOpt svm.sBPF.Isa.alu svm.sBPF.Isa.operand svm.sBPF.Isa.callTo svm.sBPF.Isa.xtgt svm.sBPF.Isa.wsub setR
+site-in C o a s h e r t f la lv =
+  let s1 = record s { pc = suc s.pc; regs = setR s.regs 9 TOP } in
+  let e1 : step C s ≡ s1 = svm.sBPF.Hoare.step-exec C s (svm.sBPF.Isa.alu64 svm.sBPF.Isa.amov 9 (svm.sBPF.Isa.reg 10)) h.1 r (svm.sBPF.Hoare.in-at C o (siteC 10 a) 0 s h (e ∙ omega) omega) ∙ rw t refl in
+  let e2 : step C s1 ≡ s2 s a = svm.sBPF.Hoare.step-exec C s1 (svm.sBPF.Isa.lddw 1 (4294967296 + 8 * a)) h.1 r (svm.sBPF.Hoare.in-at C o (siteC 10 a) 1 s1 h (ap suc e ∙ omega) omega)
+    ∙ svm.sBPF.Hoare.exec-lddw C s1 1 (4294967296 + 8 * a) in
+  let e3 : step C (s2 s a) ≡ svm.sBPF.Proc.TR TOP FRAME (gF s ∷ []) (u0 s a) =
+    svm.sBPF.Hoare.step-exec C (s2 s a) (svm.sBPF.Isa.callx 1) h.1 r (svm.sBPF.Hoare.in-at C o (siteC 10 a) 3 (s2 s a) h (ap (λ z. suc (suc (suc z))) e ∙ omega) omega)
+    ∙ ap (svm.sBPF.Isa.callTo (s2 s a)) (xt a (length C.code) la lv)
+    ∙ svm.sBPF.ProcRun.callTo-some (s2 s a) a (rw f omega) ∙ push-TR s a t f in
+  ap (λ z. step C (step C z)) e1 ∙ ap (step C) e2 ∙ e3
