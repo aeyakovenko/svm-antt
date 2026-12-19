@@ -1,0 +1,161 @@
+-- VERIFICATION CONDITIONS FOR DECLARED HANDLERS: a per-parent ledger of owned accounts (svm.Ledger) described by its field
+-- layout, and the theorem that a declared step touching one item and its parent keeps it given ONE linear condition.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Account, Db, fld
+from svm.Contract use bc
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- the layout: parents ("pools") and items ("receipts") are owned by P, have a size and a 4-byte magic; an item names its
+-- parent's key (32 bytes at bOff) and holds a value (8 bytes at vOff); a parent holds the total (8 bytes at tOff)
+pub record LS : Type 0 where
+  pub P : ℕ
+  pub pLen : ℕ
+  pub pMo : ℕ
+  pub pMag : ℕ
+  pub tOff : ℕ
+  pub rLen : ℕ
+  pub rMo : ℕ
+  pub rMag : ℕ
+  pub bOff : ℕ
+  pub vOff : ℕ
+
+unfoldable pub isPoolL : LS → Account → Bool
+isPoolL L a = eqb a.owner L.P && leb L.pLen (length a.bytes) && eqb (svm.Bytes.rd 4 a.bytes L.pMo) L.pMag
+
+unfoldable pub recL : LS → ℕ → Account → Bool
+recL L p a = eqb a.owner L.P && eqb (length a.bytes) L.rLen && eqb (svm.Bytes.rd 4 a.bytes L.rMo) L.rMag && eqb (svm.Bytes.rd 32 a.bytes L.bOff) p
+
+abbrev pub vL : LS → Db → ℕ → ℕ
+vL L d r = fld 8 d r L.vOff
+
+abbrev pub TL : LS → Db → ℕ → ℕ
+TL L d p = fld 8 d p L.tOff
+
+abbrev pub LedgerL : LS → Db → Type 0
+LedgerL L = svm.Ledger.Ledger (isPoolL L) (recL L) (vL L) (TL L)
+
+-- ONE ITEM r AND ITS PARENT p0 CHANGE (everything else kept): the ledger holds after if the item's growth is within the
+-- parent's growth (the linear condition), the parent stays a parent and the item names p0
+pub ledger-two : (L : LS) (es : List svm.Contract.Eff) (d : Db) (r p0 : ℕ) → L.rLen < L.pLen
+  → ((k : ℕ) → eqb k r ≡ false → eqb k p0 ≡ false → svm.Contract.apply es d k ≡ d k)
+  → length (d r).bytes ≡ L.rLen → L.pLen ≤ length (d p0).bytes
+  → fld 4 (svm.Contract.apply es d) p0 L.pMo ≡ fld 4 d p0 L.pMo → fld 32 (svm.Contract.apply es d) r L.bOff ≡ p0
+  → vL L (svm.Contract.apply es d) r + TL L d p0 ≤ cond (recL L p0 (d r)) (vL L d r) 0 + TL L (svm.Contract.apply es d) p0
+  → LedgerL L d → LedgerL L (svm.Contract.apply es d)
+unfolding isPoolL recL
+ledger-two L es d r p0 rp fr lr lp pM rPe hd A =
+  let e = svm.Contract.apply es d in
+  let oE : (k : ℕ) → (e k).owner ≡ (d k).owner = λ k. svm.Contract.apply-owner es d k in
+  let lE : (k : ℕ) → length (e k).bytes ≡ length (d k).bytes = λ k. svm.Contract.apply-length es d k in
+  let nP : (k : ℕ) → eqb k r ≡ true → isPoolL L (e k) ≡ true → ⊥ = λ k z y. let w : isPoolL L (e r) ≡ true = rw ((eqb-eq-true_iff _ _).0 z) at y in
+      let l2 : L.pLen ≤ length (e r).bytes = (leb-eq-true_iff _ _).0 (unfold isPoolL in grind_qf w) in omega (l2, lE r, lr, rp) in
+  let hp : (q : ℕ) → isPoolL L (e q) ≡ true → isPoolL L (d q) ≡ true = λ q qe. bc (eqb q r) (λ z. absurd (nP q z qe))
+      (λ z. bc (eqb q p0) (λ y. let pp = (eqb-eq-true_iff _ _).0 y in rw pp (let w : isPoolL L (e p0) ≡ true = rw pp at qe in
+          let pM' : svm.Bytes.rd 4 (e p0).bytes L.pMo ≡ svm.Bytes.rd 4 (d p0).bytes L.pMo = unfold fld in pM in rw (← oE p0, ← lE p0, ← pM') w))
+        (λ y. rw (← fr q z y) qe)) in
+  let hb : (q k : ℕ) → eqb k r ≡ false → recL L q (e k) ≡ true → (recL L q (d k) ≡ true) × (vL L e k ≤ vL L d k) = λ q k nr re.
+      let lk : length (e k).bytes ≡ L.rLen = (eqb-eq-true_iff _ _).0 (unfold recL in grind_qf re) in
+      let np : eqb k p0 ≡ false = (eqb-eq-false_iff _ _).1 (λ x. let y : length (e p0).bytes ≡ L.rLen = rw x at lk in omega (y, lE p0, lp, rp)) in
+      let ek = fr k nr np in (rw ek at re, unfold fld in rw ek omega) in
+  let hT : (q : ℕ) → eqb q p0 ≡ false → isPoolL L (e q) ≡ true → TL L d q ≤ TL L e q = λ q y qe.
+      bc (eqb q r) (λ z. absurd (nP q z qe)) (λ z. unfold fld in rw (fr q z y) omega) in
+  let hr : (q : ℕ) → recL L q (e r) ≡ true → q ≡ p0 = λ q re. sym (unfold fld in (eqb-eq-true_iff _ _).0 (unfold recL in grind_qf re)) ∙ rPe in
+  svm.Ledger.ledger-one (isPoolL L) (recL L) (vL L) (TL L) d e r p0 hp hb hT hr hd A
+
+-- ==== A DECLARED STEP ON ONE ITEM AND ITS PARENT
+-- every write of the block is to account index a or b (decided on the declaration)
+unfoldable mutual
+  pub onS : svm.sBPF.Decl.S → ℕ → ℕ → Bool
+  onS (svm.sBPF.Decl.put f v) a b = eqb f.a a || eqb f.a b
+  onS (svm.sBPF.Decl.zero i n t) a b = eqb i a || eqb i b
+  onS (svm.sBPF.Decl.when v p q) a b = onB p a b && onB q a b
+  onS (svm.sBPF.Decl.prog (svm.sBPF.Prog.wkey i o r)) a b = eqb i a || eqb i b
+  onS (svm.sBPF.Decl.prog p) a b = svm.sBPF.ProgSpecN.noWrite p
+  onS st a b = true
+
+  pub onB : svm.sBPF.Decl.B → ℕ → ℕ → Bool
+  onB svm.sBPF.Decl.bnil a b = true
+  onB (svm.sBPF.Decl.bcons st h) a b = onS st a b && onB h a b
+
+pub foot-app : (xs ys : List svm.Contract.Eff) → svm.Contract.foot (xs ++ ys) ≡ svm.Contract.foot xs ++ svm.Contract.foot ys
+unfolding svm.Contract.foot
+foot-app [] ys = refl
+foot-app (x ∷ xs) ys = ap (λ l. svm.Contract.effKey x ∷ l) (foot-app xs ys)
+
+-- a key k other than the keys of a and b is not in the footprint of the block's effects
+mutual
+  unfolding onS onB svm.sBPF.Decl.effS svm.sBPF.Decl.effB svm.sBPF.Decl.elabS svm.sBPF.Decl.elab svm.sBPF.ProgSpec.exE svm.sBPF.ProgSpec.failOf svm.sBPF.ProgSpec.evL svm.Contract.foot svm.Contract.effKey svm.Account.mem
+  pub onS-ok : (F : svm.sBPF.ProgSpecN.Fs) (e : svm.sBPF.Prog.Env) (st : svm.sBPF.Decl.S) (s : svm.sBPF.Prog.PS) (a b k : ℕ) → onS st a b ≡ true
+    → eqb k (svm.Account.key e.ix a) ≡ false → eqb k (svm.Account.key e.ix b) ≡ false → svm.Account.mem k (svm.Contract.foot (svm.sBPF.Decl.effS F e st s)) ≡ false
+  onS-ok F e (svm.sBPF.Decl.chk c x) s a b k h ka kb = refl
+  onS-ok F e (svm.sBPF.Decl.def x v) s a b k h ka kb = refl
+  onS-ok F e (svm.sBPF.Decl.get x f) s a b k h ka kb = refl
+  onS-ok F e (svm.sBPF.Decl.mulDiv x y z d c) s a b k h ka kb = refl
+  onS-ok F e (svm.sBPF.Decl.put f v) s a b k h ka kb = bc (eqb f.a a)
+    (λ q. rw ((eqb-eq-true_iff _ _).0 q, ka) refl) (λ q. let q2 : eqb f.a b ≡ true = grind_qf (q, h) in rw ((eqb-eq-true_iff _ _).0 q2, kb) refl)
+  onS-ok F e (svm.sBPF.Decl.zero i n t) s a b k h ka kb = bc (eqb i a)
+    (λ q. rw ((eqb-eq-true_iff _ _).0 q, ka) refl) (λ q. let q2 : eqb i b ≡ true = grind_qf (q, h) in rw ((eqb-eq-true_iff _ _).0 q2, kb) refl)
+  onS-ok F e (svm.sBPF.Decl.prog (svm.sBPF.Prog.wkey i o r)) s a b k h ka kb = bc (eqb i a)
+    (λ q. rw ((eqb-eq-true_iff _ _).0 q, ka) refl) (λ q. let q2 : eqb i b ≡ true = grind_qf (q, h) in rw ((eqb-eq-true_iff _ _).0 q2, kb) refl)
+  onS-ok F e (svm.sBPF.Decl.prog p) s a b k h ka kb =
+    std.Path.subst (λ (l : List svm.Contract.Eff). svm.Account.mem k (svm.Contract.foot l) ≡ false) (sym (svm.sBPF.ProgSpecN.exE-nil e p s h)) refl
+  onS-ok F e (svm.sBPF.Decl.when v p q) s a b k h ka kb = bc (svm.sBPF.ProgSpecN.bval e s.0 s.1 v)
+    (λ t. rw t (onB-ok (svm.sBPF.ProgSpecN.learnC (svm.sBPF.ProgSpecN.evN F e s.0 s.1 v).1 v) e p s a b k (svm.sBPF.Correct.and-l h) ka kb))
+    (λ t. rw t (onB-ok (svm.sBPF.ProgSpecN.evN F e s.0 s.1 v).1 e q s a b k (svm.sBPF.Correct.and-r {a = onB p a b} h) ka kb))
+
+  pub onB-ok : (F : svm.sBPF.ProgSpecN.Fs) (e : svm.sBPF.Prog.Env) (h : svm.sBPF.Decl.B) (s : svm.sBPF.Prog.PS) (a b k : ℕ) → onB h a b ≡ true
+    → eqb k (svm.Account.key e.ix a) ≡ false → eqb k (svm.Account.key e.ix b) ≡ false → svm.Account.mem k (svm.Contract.foot (svm.sBPF.Decl.effB F e h s)) ≡ false
+  onB-ok F e svm.sBPF.Decl.bnil s a b k h ka kb = refl
+  onB-ok F e (svm.sBPF.Decl.bcons st hh) s a b k h ka kb =
+    rw (foot-app (svm.sBPF.Decl.effS F e st s) _, svm.Trace.mem-app k _ _, onS-ok F e st s a b k (svm.sBPF.Correct.and-l h) ka kb,
+        onB-ok (svm.sBPF.Decl.semS F e st s).2 e hh (svm.sBPF.Decl.semS F e st s).1 a b k (svm.sBPF.Correct.and-r {a = onS st a b} h) ka kb) refl
+
+-- THE LEDGER VC OF A DECLARED STEP: a CPI-free declared prefix h1 (from no facts and zero locals) writing only items ir and
+-- parent ip, not the parent's magic, keeps the ledger once its tests pass, given the item's binding and ONE linear
+-- condition, both read off the declaration (rdB)
+pub ledger-decl : (L : LS) (N : ℕ) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) (ir ip : ℕ) → L.rLen < L.pLen
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.sBPF.Decl.Dist e N → ir < N → ip < N → (ir ≡ ip → ⊥)
+  → onB h1 ir ip ≡ true → svm.sBPF.Decl.tB N h1 ip L.pMo 4 ≡ false
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → length (db (svm.Account.key e.ix ir)).bytes ≡ L.rLen → L.pLen ≤ length (db (svm.Account.key e.ix ip)).bytes
+  → svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.bOff 32 ≡ svm.Account.key e.ix ip
+  → svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.vOff 8 + TL L db (svm.Account.key e.ix ip)
+    ≤ cond (recL L (svm.Account.key e.ix ip) (db (svm.Account.key e.ix ir))) (vL L db (svm.Account.key e.ix ir)) 0 + svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ip L.tOff 8
+  → LedgerL L db → LedgerL L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+ledger-decl L N e h1 h2 db ir ip rp w nc D ir< ip< ne on tp pa lr lp bnd vc A =
+  let F0 = svm.sBPF.ProgSpecN.F0 in let s0 : svm.sBPF.Prog.PS = (db, λ j. 0) in
+  let es = svm.sBPF.Decl.effB F0 e h1 s0 in
+  let Kr = svm.Account.key e.ix ir in let Kp = svm.Account.key e.ix ip in
+  let w1 : svm.sBPF.Decl.wB (λ j. true) h1 ≡ true = svm.sBPF.Correct.and-l (sym (svm.sBPF.Decl.wB-app (λ j. true) h1 h2) ∙ w) in
+  let BL0 : svm.sBPF.Decl.BndL (λ j. true) s0.1 = λ i il bi. omega in
+  let H0 = svm.sBPF.ProgSpecN.holds0 e db in
+  let post : (svm.sBPF.Decl.semB F0 e h1 s0).1.0 ≡ svm.Contract.apply es db = svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa in
+  let rd : (i o x : ℕ) → svm.sBPF.Decl.rdB N F0 e h1 s0 i o x ≡ fld x (svm.Contract.apply es db) (svm.Account.key e.ix i) o = λ i o x.
+      svm.sBPF.Decl.rdB-ok N F0 (λ j. true) e h1 s0 i o x w1 BL0 H0 nc D pa ∙ ap (λ d. fld x d (svm.Account.key e.ix i) o) post in
+  let rne : eqb Kr Kp ≡ false = D ir ip ne ir< ip< in
+  rw post (ledger-two L es db Kr Kp rp
+    (λ k a b. svm.Contract.apply-frame es db k (onB-ok F0 e h1 s0 ir ip k on a b))
+    lr lp
+    (svm.Contract.fld-apply-miss es db Kp L.pMo 4 (svm.sBPF.Decl.missB-ok N F0 e h1 s0 ip L.pMo 4 D tp))
+    (sym (rd ir L.bOff 32) ∙ bnd)
+    (rw (rd ir L.vOff 8, rd ip L.tOff 8) at vc) A)
+
+-- ---- arithmetic helpers for VCs: a non-wrapping add / sub (from the handler's carry test), a zeroed prefix reads 0
+pub wadd-nc : (x y : ℕ) → x < 18446744073709551616 → leb x (svm.sBPF.Isa.wadd x y) ≡ true → y < 18446744073709551616 → svm.sBPF.Isa.wadd x y ≡ x + y
+unfolding svm.sBPF.Isa.wadd
+wadd-nc x y hx c hy = let q = (leb-eq-true_iff _ _).0 c in omega (q, hx, hy)
+
+pub wsub-le : (x y : ℕ) → y ≤ x → x < 18446744073709551616 → svm.sBPF.Isa.wsub x y ≡ x - y
+unfolding svm.sBPF.Isa.wsub
+wsub-le x y l hx = omega
+
+pub rd-zpre : (w m o : ℕ) (bs : List ℕ) → o + w ≤ m → m ≤ length bs → svm.Bytes.rd w (svm.sBPF.Decl.zpre m bs) o ≡ 0
+unfolding svm.sBPF.Decl.zpre
+rd-zpre w m o bs l lm =
+  let lr = native.List.length-replicate {A = ℕ} m 0 in
+  svm.Bytes.rd-app-l w (native.List.replicate m 0) (native.List.drop m bs) o (omega (l, lr)) ∙ svm.Bytes.rd-zeros w m o
