@@ -1,0 +1,94 @@
+-- sol_invoke_signed_c: reading the C structures out of the program's memory (solana-program-runtime
+-- 4.3.2 cpi.rs 73-103 struct layouts, 676-742 `translate_instruction_c`, 631-674
+-- `translate_signers`, 901-952 `translate_account_infos`; SIMD-0459 address restrictions live):
+--   SolInstruction (40 bytes, 8-aligned): program_id_addr, accounts_addr, accounts_len, data_addr,
+--     data_len (u64 each); program id = 32 bytes at program_id_addr;
+--   SolAccountMeta (16 bytes, 8-aligned): pubkey_addr u64, is_writable u8 @8, is_signer u8 @9 —
+--     a flag byte above 1 is InvalidArgument;
+--   at most 255 metas and 10240 data bytes (CpiError → ProgramFailedToComplete);
+--   signer seeds: an 8-aligned array of n VmSlice {addr, len} (16 bytes), n ≤ 16 (TooManySigners),
+--     each pointing at an array of VmSlice seeds;
+--   SolAccountInfo (56 bytes, 8-aligned): key_addr @0, lamports_addr @8, data_len @16, data_addr
+--     @24, owner_addr @32; at most 255 infos; the info array must end below MM_INPUT; under
+--     SIMD-0459 key / owner / lamports / data pointers must equal the serialized addresses of the
+--     account (checked by `CpiStep` per callee account — `ptrOk` here), and the data_len field
+--     (info + 16) must lie below MM_INPUT.
+-- The CU charges and everything after decoding are `Runtime.CpiStep.cpiStep`. NOT YET TESTED: the
+-- difftest puppet builds these structures on its own stack; testing this decoder needs the
+-- machine (or a puppet that builds them in modeled memory), with the image glue.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌%◌, ◌<◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from svm.Bytes use rd
+from svm.Account use Res, ok, err, bind
+from svm.Runtime.Err use INVALID_ARGUMENT
+from svm.Runtime.Invoke use Meta
+from svm.Runtime.Sys use MemI, PFC, MM_INPUT
+
+pub record Info : Type 0 where
+  pub keyAddr : ℕ
+  pub key : ℕ
+  pub lamAddr : ℕ
+  pub dataLen : ℕ
+  pub dataAddr : ℕ
+  pub ownerAddr : ℕ
+  pub lenAddr : ℕ
+
+pub record CReq : Type 0 where
+  pub prog : ℕ
+  pub metas : List Meta
+  pub dat : List ℕ
+  pub seeds : List (List (List ℕ))
+  pub infos : List Info
+
+abbrev pub u64 : List ℕ → ℕ → ℕ
+u64 bs o = rd 8 bs o
+
+abbrev pub al8 : ℕ → Bool
+al8 a = eqb (a % 8) 0
+
+unfoldable pub metasAt : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List Meta)
+metasAt I m a zero = ok []
+metasAt I m a (suc n) = bind (I.rdM m a 16) (λ e.
+  cond (leb (rd 1 e 8) 1 && leb (rd 1 e 9) 1)
+    (bind (I.rdM m (u64 e 0) 32) (λ k. bind (metasAt I m (a + 16) n) (λ r.
+      ok (record { key = rd 32 k 0; signer = eqb (rd 1 e 9) 1; writable = eqb (rd 1 e 8) 1 } ∷ r))))
+    (err INVALID_ARGUMENT))
+
+-- n VmSlices at `a`: their bytes
+unfoldable pub slicesAt : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List (List ℕ))
+slicesAt I m a zero = ok []
+slicesAt I m a (suc n) = bind (I.rdM m a 16) (λ e. bind (I.rdM m (u64 e 0) (u64 e 8)) (λ bs.
+  bind (slicesAt I m (a + 16) n) (λ r. ok (bs ∷ r))))
+
+unfoldable pub signersAt : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List (List (List ℕ)))
+signersAt I m a zero = ok []
+signersAt I m a (suc n) = bind (I.rdM m a 16) (λ e.
+  cond (al8 (u64 e 0) || eqb (u64 e 8) 0)
+    (bind (slicesAt I m (u64 e 0) (u64 e 8)) (λ ss. bind (signersAt I m (a + 16) n) (λ r. ok (ss ∷ r))))
+    (err PFC))
+
+unfoldable pub infosAt : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List Info)
+infosAt I m a zero = ok []
+infosAt I m a (suc n) = bind (I.rdM m a 56) (λ e. bind (I.rdM m (u64 e 0) 32) (λ k.
+  bind (infosAt I m (a + 56) n) (λ r.
+    ok (record { keyAddr = u64 e 0; key = rd 32 k 0; lamAddr = u64 e 8; dataLen = u64 e 16; dataAddr = u64 e 24; ownerAddr = u64 e 32; lenAddr = a + 16 } ∷ r))))
+
+-- the whole request
+unfoldable pub decodeC : {M : Type 0} → MemI M → M → ℕ → ℕ → ℕ → ℕ → ℕ → Res CReq
+decodeC I m ixA infA nInf sgA nSg = cond (al8 ixA) (bind (I.rdM m ixA 40) (λ h.
+  let accA = u64 h 8 in let nAcc = u64 h 16 in let datA = u64 h 24 in let nDat = u64 h 32 in
+  bind (I.rdM m (u64 h 0) 32) (λ p.
+  cond (al8 accA || eqb nAcc 0) (bind (metasAt I m accA nAcc) (λ ms.
+  bind (I.rdM m datA nDat) (λ dat.
+  cond (leb nAcc 255 && leb nDat 10240)
+    (cond (leb nSg 16 && (al8 sgA || eqb nSg 0)) (bind (signersAt I m sgA nSg) (λ sg.
+      cond (leb nInf 255 && ltb (infA + 56 * nInf) (MM_INPUT + 1) && (al8 infA || eqb nInf 0)) (bind (infosAt I m infA nInf) (λ inf.
+        ok (record { prog = rd 32 p 0; metas = ms; dat = dat; seeds = sg; infos = inf }))) (err PFC))) (err PFC))
+    (err PFC)))) (err PFC)))) (err PFC)
+
+-- SIMD-0459: an info's pointers are the serialized addresses of its account (slot start `slot`)
+abbrev pub ptrOk : Info → ℕ → Bool
+ptrOk i slot = eqb i.keyAddr (slot + 8) && eqb i.lamAddr (slot + 72) && eqb i.dataAddr (slot + 88) && eqb i.ownerAddr (slot + 40) && ltb i.lenAddr MM_INPUT
