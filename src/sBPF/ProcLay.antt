@@ -115,3 +115,27 @@ layB N T p j l hL hB =
     (svm.sBPF.ProcRun.mkLay P c R1 R2 (AT N T p) j Lt.1 (ap length Lt.2)
       (std.Path.subst (λ z. svm.sBPF.Proc.chkLow z (AT N T p) j ≡ true) Lt.0 lL)
       (std.Path.subst (λ z. svm.sBPF.Proc.chkBody z c (AT N T p 0) (AT N T p j) ≡ true) Lt.0 hB))
+
+pub fetch-take : (l : List Insn) (n q : ℕ) → q < n → fetch (take n l) q ≡ fetch l q
+unfolding take fetch
+fetch-take [] zero q h = refl
+fetch-take [] (suc n) q h = refl
+fetch-take (x ∷ l) zero q h = absurd (omega h)
+fetch-take (x ∷ l) (suc n) zero h = refl
+fetch-take (x ∷ l) (suc n) (suc q) h = fetch-take l n q omega
+
+pub fetch-drop : (l : List Insn) (x k : ℕ) → fetch l (x + k) ≡ fetch (drop x l) k
+unfolding drop fetch
+fetch-drop l zero k = ap (fetch l) (let e : 0 + k ≡ k = omega in e)
+fetch-drop [] (suc x) k = refl
+fetch-drop (y ∷ l) (suc x) k = ap (fetch (y ∷ l)) (let e : suc x + k ≡ suc (x + k) = omega in e) ∙ fetch-drop l x k
+
+pub addr-mono : (N : ℕ) (T : ℕ → Prog) (p : Prog) (i d : ℕ) → AT N T p i ≤ AT N T p (i + d)
+addr-mono N T p i zero = std.Path.subst (λ z. AT N T p i ≤ AT N T p z) (let e : i ≡ i + 0 = omega in e) omega
+addr-mono N T p i (suc d) = std.Path.subst (λ z. AT N T p i ≤ AT N T p z) (let e : suc (i + d) ≡ i + suc d = omega in e)
+  (omega (addr-mono N T p i d, addr-next N T p (i + d)))
+
+pub addr-end : (N : ℕ) (T : ℕ → Prog) (p : Prog) → AT N T p N ≡ length (compileT N T p)
+addr-end N T p = sym (len-bodies T (AT N T p) (baseT N T p) N) ∙ ap (λ z. z + length (bodies T (AT N T p) N)) (sym (len-pre N T p))
+  ∙ sym (native.List.length-append (preT N T p) (bodies T (AT N T p) N))
+  ∙ ap length (std.List.append_assoc prologue (cpT N (AT N T p) p ++ TR0) (bodies T (AT N T p) N) ∙ ap (λ z. prologue ++ z) (std.List.append_assoc (cpT N (AT N T p) p) TR0 (bodies T (AT N T p) N)))
