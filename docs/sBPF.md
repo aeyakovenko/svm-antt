@@ -1,7 +1,12 @@
-# svm.sBPF: a verified compiler from a first-order handler language to sBPF v3
+# svm.sBPF: a verified compiler from Prog to sBPF v3
 
-Status: M1–M4 done (the compiler is proved correct once, for every well-formed program); M5 (oracle-adapter
-pilot) in progress.
+The stack is AnTT (the proof assistant of anthropics/rattle). `Prog` is an embedded AnTT data type (a
+first-order handler language as an AnTT value, not a separate language), `compile : Prog → List Insn` is
+an AnTT function, and its correctness is an AnTT theorem. The app models live in percolator-antt.
+
+Status: M1–M4 done (the compiler is proved correct once, for every well-formed program). Pilot: the
+CPI-free InsuranceModule ops (3/4/5) of percolator-antt compiled and run on LiteSVM (below); the bridge to
+percolator-antt's model and the CPI ops are next.
 
 ## Layout
 
@@ -75,11 +80,13 @@ accounts, readonly / foreign writes, computed offsets in and out of bounds, wrap
 division by zero, lamports, the clock): LiteSVM, `runP` and `Isa.run` agree on every case; the model's
 step count equals LiteSVM's compute units except for syscall charges (the clock costs 140 more).
 
-LiteSVM 0.18.2 (Agave 4.3.2) fails to create a VM when `virtual_address_space_adjustments` is active
-("Invalid memory region at index 4") — for every program, lean-svm's mainnet `oracle_adapter.so`
-included — so the tests run on LiteSVM's mainnet feature set, where loads past data_len read the
-realloc room's zeros. The SIMD-0460 fault rule of `sBPF.Load` is therefore modelled but not exercised by
-this harness; compiled code never loads past data_len (it checks first), so the two modes agree on it.
+Feature modes: `mainnet` (LiteSVM's bundled set), `vasa` (+ `virtual_address_space_adjustments`, SIMD-0460)
+and `simd0460` (+ `account_data_direct_mapping`). The feature set must be chosen before `with_builtins`,
+which builds the program-runtime environment (VM config) from the feature set current at that point; an
+earlier version of the harness swapped it afterwards and LiteSVM then failed to create any VM ("Invalid
+memory region"), which was misread as a LiteSVM limitation. All cases agree in all three modes. Compiled
+code never loads past data_len (it checks the length first), so the fault rule is not exercised by the
+compiled programs themselves.
 
 ## M4: the correctness theorem
 
@@ -118,8 +125,9 @@ and duplicate stubs).
 |---|---|---|
 | AnTT kernel | the proof checker | — |
 | `sBPF.Isa` | sBPF v3 semantics (solana-sbpf 0.23 interpreter) | `refl` fixtures; differential tests: the model's run of the compiled code equals LiteSVM on every case (status, error code, post-accounts, and step count = CU) |
-| `sBPF.Load.inOk` | the loader's input-region permissions (SIMD-0460 rule) | modelled from Agave 4.x `serialization.rs`; conservative where Agave merges regions. LiteSVM 0.18.2 cannot run with `virtual_address_space_adjustments` (VM creation fails for every program), so this table is not exercised by the harness; compiled code never relies on a fault (it checks bounds and permissions first) |
-| `HostOk` | `sol_get_clock_sysvar` writes the Clock (slot, …, unix_timestamp) at r1 | stated as a hypothesis; discharged for the model host (`stdHost-ok`); differential tests use it |
+| `sBPF.Load.inOk` | the loader's input-region permissions (SIMD-0460 rule) | modelled from Agave 4.x `serialization.rs`; conservative where Agave merges regions. the harness runs with SIMD-0460 on; compiled code never relies on a fault (it checks bounds and permissions first). Stricter than Agave 4.3.2 in two places, both harmless for compiled code: a store past data_len faults here, where Agave grows a changeable account by up to 10240 bytes; `changeable` also requires `not executable` (Agave checks writable and owner only). Error code split InvalidRealloc / AccountDataTooSmall on such faults is not modelled (antt-rt docs/RUNTIME.md D12-D14) |
+| `HostOk` | `sol_get_clock_sysvar` writes the Clock (slot, …, unix_timestamp) at r1 | stated as a hypothesis; discharged for the model host (`stdHost-ok`, which checks the pointer as Agave: 8-aligned, below MM_INPUT); differential tests use it |
+| runtime post-checks | not in the theorem: Agave's checks after the program exits (lamport balance, debits only from writable owned accounts, credits only to writable ones) | `wlam` does not check them, so `runP = ok` implies the program exits with 0, not that the transaction commits, for a program that moves lamports wrongly. The pilot's only lamport move (CloseReceipt) is balanced and checked by the program |
 | `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
 | `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |
 | `Prog` semantics | the meaning of programs | it is the specification |
@@ -144,4 +152,34 @@ Whole repository `antt check --no-cache src`: about 4 s.
 * M2 Prog + semantics: done (no CPI yet).
 * M3 compiler, ELF, emit tool, LiteSVM harness, differential tests: done.
 * M4 correctness: done (`compile-ok`), full one-time proof.
-* M5 oracle-adapter pilot: in progress (needs CPI in Prog).
+* Host interface: stateful (`CfgH H`, `StH H`, `SysRes H`); proofs at `H = One`. antt-rt supplies the runtime host.
+* Pilot (InsuranceModule ops 3/4/5): compiled, ABI-identical, LiteSVM-tested (below). Next: the bridge to
+  percolator-antt's model, then CPI and ops 0-2.
+* The oracle adapter (InitAdapter only, `src/sBPF/Oracle.antt`) is parked: 33/33 cases agree with
+  frozen-85709e4 `oracle_adapter.so`; 24,960 B vs 25,152 B.
+
+## Pilot: InsuranceModule ops 3/4/5
+
+`src/sBPF/Ins.antt`: `insProg` dispatches Op 3 CloseReceipt, Op 4 RequestWithdraw, Op 5 CancelWithdraw
+(ops 0-2 need CPI and fail with invalidInstruction here); `insProg-wf : wfP insProg ≡ true` by `refl`, so
+`compile-ok` covers it. ABI as percolator-lean InsuranceModule @ dae6a4c: account order, instruction data,
+byte offsets, error codes and the order of checks. RequestWithdraw's exit cap is `floor(req * nav / S)`
+in 128 bits, written in Prog (`mulDivP`: 32-bit limbs; when the high word is 0 one 64-bit division, else a
+64-step restoring division).
+
+Cases: `tools/sbpf/ins-cases` builds 63 fixtures. Instructions come from percolator-cli's own builders
+(`tools/sbpf/ins-cli.mts`, run with the CLI's `tsx`; the pool key is the CLI's PDA). Malformed
+instructions that the CLI refuses to build are hand-built and marked `[hand]`. `tools/sbpf/abtest` runs
+them on both binaries with SIMD-0460 on:
+
+* 62 of 63 behave identically to lean-svm's `insurance_module.so` from frozen-85709e4 (the r16 build):
+  same status, error code and post-accounts.
+* The one difference: a market account with the right owner and no data. 85709e4 faults (AccountDataTooSmall),
+  while percolator-lean dae6a4c (#234, after 85709e4) reads it as a dead market, as percolator-antt's
+  model and this program do. Baseline note: frozen-cee92d2 is empty, so 85709e4 is the baseline.
+* ELF: 22,704 B vs 28,056 B.
+* CU (AnTT vs lean): CloseReceipt 1,051 vs 408; CancelWithdraw 553 vs 431; RequestWithdraw 1,345 vs 766
+  (64-bit product), about 6,100-6,850 vs 910-940 with a full 128-bit product. The gap is the compiler's
+  generality: every data write re-checks writable / owner (a 32-byte compare) / bounds, and CloseReceipt
+  zeroes the receipt in a 17-round loop of such writes. Hoisting the checks out of a handler is the
+  obvious optimization and would need its own correctness step.
