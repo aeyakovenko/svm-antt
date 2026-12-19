@@ -1,0 +1,40 @@
+-- THE SIGNER SEEDS OF A CPI, FORWARD: the bytes the runtime reads from the seed slices the compiled code
+-- builds (svm.sBPF.CpiEnc.sdW / sgW) are the seeds' model bytes (a value's 8 little-endian bytes, an
+-- account's key, an account data field), so the runtime's PDA derivation sees exactly the model's seeds.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, get_or, take, drop, set, replicate, length-set, get_or-set_same, get_or-set-ne
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use wr, le, rd
+
+-- ---- bytes of a write
+pub get-wr-out : (n : ℕ) (d : List ℕ) (o v i : ℕ) → (i < o) ⊎ (o + n ≤ i) → get_or (wr n d o v) i 0 ≡ get_or d i 0
+unfolding wr
+get-wr-out zero d o v i h = refl
+get-wr-out (suc n) d o v i h = get-wr-out n (set d o (v % 256)) (suc o) (v / 256) i omega ∙ get_or-set-ne d o i (v % 256) 0 omega
+
+pub le-suc : (n v : ℕ) → le (suc n) v ≡ (v % 256) ∷ le n (v / 256)
+unfolding le wr replicate set
+le-suc n v = svm.Bytes.wr-app-r n ((v % 256) ∷ []) (replicate n 0) 0 (v / 256)
+
+pub drop-get : (l : List ℕ) (j : ℕ) → j < length l → drop j l ≡ get_or l j 0 ∷ drop (suc j) l
+unfolding drop get_or
+drop-get [] j h = absurd (omega h)
+drop-get (x ∷ xs) zero h = refl
+drop-get (x ∷ xs) (suc j) h = drop-get xs j (omega h)
+
+-- the n bytes a write puts at o are the value's little-endian bytes
+pub take-wr : (n : ℕ) (d : List ℕ) (o v : ℕ) → o + n ≤ length d → take n (drop o (wr n d o v)) ≡ le n v
+unfolding wr take replicate
+take-wr zero d o v h = unfold le in refl
+take-wr (suc n) d o v h =
+  let d1 = set d o (v % 256) in
+  let L = wr n d1 (suc o) (v / 256) in
+  let l1 : length d1 ≡ length d = length-set d o (v % 256) in
+  let lL : length L ≡ length d = svm.Bytes.length-wr n d1 (suc o) (v / 256) ∙ l1 in
+  let g : get_or L o 0 ≡ v % 256 = get-wr-out n d1 (suc o) (v / 256) o (inl omega) ∙ get_or-set_same d o (v % 256) 0 omega in
+  ap (take (suc n)) (drop-get L o (rw lL omega))
+  ∙ rw (g, take-wr n d1 (suc o) (v / 256) (rw l1 omega)) (sym (le-suc n v))

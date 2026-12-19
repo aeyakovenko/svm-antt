@@ -565,3 +565,44 @@ firstIdx-nodup ix i d h = firstIdx-get ix.accs i d h
 -- THE WHOLE serialized input as mainnet builds it: `image` and the SIMD-0449 pointer array
 unfoldable pub imageFull : Ix → Db → List ℕ
 imageFull ix db = image ix db ++ ptrTail ix db
+
+-- an account's slot in the image starts at its slot address (a first occurrence)
+pub drop-slot : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → (X : List ℕ) × (drop (slotAddr ix db i) (image ix db) ≡ fullSlot (isSigner ix i) (isWritable ix i) (key ix i) (db (key ix i)) ++ X)
+unfolding image slotAddr
+drop-slot ix db i h d =
+  let k = key ix i in let F = fullSlot (isSigner ix i) (isWritable ix i) k (db k) in
+  let S0 = slots ix db 0 i in let R = slots ix db (suc i) (nAccs ix - suc i) in
+  let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in let L8 = le 8 (nAccs ix) in
+  let e : 8 + length S0 ≡ length L8 + (length S0 + 0) = rw (length-le 8 (nAccs ix)) omega in
+  ( R ++ T
+  , rw (slots-at ix db i (nAccs ix) h, slotAt-full ix db i d, e, drop-app L8 _ _,
+        drop-append_of_le (length S0 + 0) (S0 ++ (F ++ R)) T (rw (length-append S0 _) omega),
+        drop-app S0 _ 0, append_assoc F R T) refl )
+
+-- the key bytes of account i's slot
+pub take-key : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → take 32 (drop (slotAddr ix db i + 8) (image ix db)) ≡ le 32 (key ix i)
+unfolding fullSlot slotHdr
+take-key ix db i h d =
+  let q = drop-slot ix db i h d in
+  let a = db (key ix i) in
+  let e : drop (slotAddr ix db i + 8) (image ix db) ≡ drop 8 (drop (slotAddr ix db i) (image ix db)) = sym (native.List.drop-drop 8 (slotAddr ix db i) (image ix db)) in
+  let s = le 32 (key ix i) in
+  let A = le 32 a.owner ++ (le 8 a.lamports ++ le 8 (length a.bytes)) in
+  let B = a.bytes ++ slotTail (length a.bytes) in
+  let ls : length s ≡ 32 = length-le 32 (key ix i) in
+  let l1 : 32 ≤ length (s ++ A) = rw (length-append s A, ls) omega in
+  let l2 : 32 ≤ length ((s ++ A) ++ B) = rw (length-append (s ++ A) B) omega in
+  ap (take 32) (e ∙ ap (drop 8) q.1)
+  ∙ native.List.take-append_of_le 32 ((s ++ A) ++ B) q.0 l2 ∙ native.List.take-append_of_le 32 (s ++ A) B l1
+  ∙ native.List.take-append_of_le 32 s A (rw ls omega) ∙ std.Path.subst (λ n. take n s ≡ s) ls (take-length s)
+
+-- a data field's bytes in account i's slot
+pub take-data : (ix : Ix) (db : Db) (i f w : ℕ) → i < nAccs ix → isDup ix i ≡ false → f + w ≤ length (db (key ix i)).bytes
+  → take w (drop (dataAddr ix db i + f) (image ix db)) ≡ take w (drop f (db (key ix i)).bytes)
+take-data ix db i f w h d hf =
+  let q = drop-data ix db i h d in
+  let b = (db (key ix i)).bytes in
+  ap (take w) (sym (native.List.drop-drop f (dataAddr ix db i) (image ix db)) ∙ ap (drop f) q.1 ∙ drop-append_of_le f b q.0 (omega hf))
+  ∙ native.List.take-append_of_le w (drop f b) q.0 (rw (native.List.length-drop f b) (omega hf))
