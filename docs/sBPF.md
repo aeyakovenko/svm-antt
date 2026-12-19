@@ -404,8 +404,17 @@ How:
 - clock and log5 use the runtime host's own answer given 140 / 100 CU (`clkS`, `logS`, over `CorrectP.clk-pre` / `clk-post` / `log-pre`);
 - the CU model is syscall and CPI charges only: the per-instruction meter is not modelled (RUNTIME.md D15).
 
-Open for ops 1-2 (strict invoke):
-- the forward decode lemma (`decodeC` accepts the frame `cpPre` wrote);
-- `Stages` at the CPI state (privileges, PDA signer under `S`, account lengths for accCost, stack depth);
-- a lower bound on the CU the runner returns, since the event follows the CPI;
-- callee failure is a legitimate fault (`rtCpi-err`), so the strict fault side there is "faulted and Prog errs".
+Deposit (op 1), strict: `InsS.deposit-runCode-S`, instantiated for the world in percolator-antt as `Bin.InsCall.deposit-runCode-S`. With ≥ 30,100 CU, the bytes halt with the handlers' result or their error, and abort only where the handlers err (a callee error: the strict fault side is `FR`, "faulted ⇒ Prog errs").
+
+Pieces:
+- `CpiDec.decode-fwd`: decodeC accepts the frame cpPre writes;
+- `CpiRun.cpi-stepS`: with the host's stages passing, the CPI is never refused;
+- `CorrectS.sys-okS` / `invS` (`AccS`);
+- `acc-of` / `acc-db0`: the stages from start facts.
+
+The extra premises are client / runtime facts: the transaction holds the CPI's accounts, the instruction grants its privileges, Core is not re-entered, depth < 5, and the accounts are short enough for the CPI's charges (CPI_COST = 10,000). `deposit-reachS` discharges them all for the funded Deposit at top level, and the bytes halt with r0 = 0 and exactly the CPI-moved state.
+
+Open:
+- Withdraw strict: seeds (forward decode of the signer slices, signPdas under S tied to P.pdaOf);
+- InitPool (two-db Rep);
+- the per-instruction CU meter (TCB).
