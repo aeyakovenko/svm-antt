@@ -1,0 +1,122 @@
+-- THE CPI REQUEST AS THE RUNTIME DECODES IT: when the memory holds what cpPre wrote (svm.sBPF.CpiEnc:
+-- the frame below SLB, the image, r1..r5) and antt-rt's decoder (svm.Runtime.CpiDecode.decodeC)
+-- succeeds, the request it returns has the program, metas, data and infos of the Prog invoke (its
+-- seeds are whatever the seed slices hold: the CPI's semantics is abstract over them).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr
+from svm.Account use Db, Ix, key, nAccs, Res, ok, err, bind
+from svm.sBPF.Isa use Mem
+from svm.Serial use image
+
+-- ---- Res inversion
+unfoldable pub isOk : {A : Type 0} → Res A → Bool
+isOk (ok a) = true
+isOk (err c) = false
+
+pub err-ok : {A : Type 0} (c : ℕ) (a : A) → err c ≡ ok a → ⊥
+unfolding isOk
+err-ok c a e = std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) (ap isOk e) svm.sBPF.Isa.u0
+
+unfoldable pub okOr : {A : Type 0} → A → Res A → A
+okOr d (ok a) = a
+okOr d (err c) = d
+
+pub ok-inj : {A : Type 0} (a b : A) → ok a ≡ ok b → a ≡ b
+unfolding okOr
+ok-inj a b e = ap (okOr a) e
+
+pub bind-inv : {A B : Type 0} (r : Res A) (f : A → Res B) (b : B) → bind r f ≡ ok b → (x : A) × (r ≡ ok x) × (f x ≡ ok b)
+bind-inv (ok x) f b e = (x, refl, e)
+bind-inv (err c) f b e = absurd (err-ok c b e)
+
+pub cond-inv : {A : Type 0} (t : Bool) (x : Res A) (c : ℕ) (b : A) → cond t x (err c) ≡ ok b → (t ≡ true) × (x ≡ ok b)
+cond-inv true x c b e = (refl, e)
+cond-inv false x c b e = absurd (err-ok c b e)
+
+-- ---- reads
+pub rd-td : (w n o p : ℕ) (l : List ℕ) → p + w ≤ n → rd w (take n (drop o l)) p ≡ rd w l (o + p)
+unfolding rd svm.Bytes.byte
+rd-td zero n o p l h = refl
+rd-td (suc w) n o p l h =
+  rw (native.List.get_or-take n (drop o l) p 0 (omega h), native.List.get_or-drop o l p 0, rd-td w n o (suc p) l (omega h),
+      let e : o + suc p ≡ suc (o + p) = omega in e) refl
+
+pub rdV-stack : (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (fc : ℕ → ℕ → Bool → ℕ) (m : Mem) (b n : ℕ) → b + n ≤ length m.stack → b < 4294967296
+  → svm.Runtime.sBPFHost.rdV ro inOk fc m (8589934592 + b) n ≡ ok (take n (drop b m.stack))
+unfolding svm.Runtime.sBPFHost.rdV
+rdV-stack ro inOk fc m b n h1 h2 =
+  rw (let e : (8589934592 + b) / 4294967296 ≡ 2 = omega in e, let e2 : (8589934592 + b) % 4294967296 ≡ b = omega in e2,
+      (native.Bool.leb-eq-true_iff (b + n) (length m.stack)).1 h1) refl
+
+pub rdV-in : (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (fc : ℕ → ℕ → Bool → ℕ) (m : Mem) (x n : ℕ) → x < 4294967296
+  → svm.Runtime.sBPFHost.rdV ro inOk fc m (17179869184 + x) n
+    ≡ cond (svm.Runtime.sBPFHost.fits m.input x n && inOk x n false) (ok (take n (drop x m.input))) (err (svm.Runtime.sBPFHost.flt (fc (17179869184 + x) n false)))
+unfolding svm.Runtime.sBPFHost.rdV
+rdV-in ro inOk fc m x n h = rw (let e : (17179869184 + x) / 4294967296 ≡ 4 = omega in e, let e2 : (17179869184 + x) % 4294967296 ≡ x = omega in e2) refl
+
+pub rdV-in-inv : (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (fc : ℕ → ℕ → Bool → ℕ) (m : Mem) (x n : ℕ) (bs : List ℕ) → x < 4294967296
+  → svm.Runtime.sBPFHost.rdV ro inOk fc m (17179869184 + x) n ≡ ok bs → bs ≡ take n (drop x m.input)
+rdV-in-inv ro inOk fc m x n bs h e =
+  sym (ok-inj _ _ (cond-inv _ _ _ bs (sym (rdV-in ro inOk fc m x n h) ∙ e)).1)
+
+-- ---- THE METAS
+unfoldable pub expMetas : Ix → List (ℕ × ℕ × ℕ) → List svm.Runtime.Invoke.Meta
+expMetas ix [] = []
+expMetas ix ((i, w, g) ∷ ms) = record { key = key ix i; signer = eqb g 1; writable = eqb w 1 } ∷ expMetas ix ms
+
+-- what the frame holds for meta j on
+unfoldable pub MF : svm.sBPF.Sim.Ctx → List ℕ → ℕ → List (ℕ × ℕ × ℕ) → Type 0
+MF X st j [] = svm.sBPF.Isa.One
+MF X st j ((i, w, g) ∷ ms) = (rd 8 st (svm.sBPF.Compile.MTB + 16 * j) ≡ svm.sBPF.Sim.tblv X i + 8)
+  × (rd 1 st (svm.sBPF.Compile.MTB + 16 * j + 8) ≡ w) × (rd 1 st (svm.sBPF.Compile.MTB + 16 * j + 9) ≡ g) × (w < 2) × (g < 2) × (i < nAccs X.ix)
+  × MF X st (suc j) ms
+
+-- the key of account i, read through its table entry
+pub key-at : (X : svm.sBPF.Sim.Ctx) (db : Db) (i : ℕ) → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → i < nAccs X.ix
+  → rd 32 (image X.ix db) (svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X i) + 8) ≡ key X.ix i
+key-at X db i wx sm hi =
+  let f = svm.sBPF.Layout.first-of X.ix i hi in
+  rw (sym (svm.sBPF.Correct.sa-eq X db (svm.sBPF.Correct.fi X i) sm))
+    (svm.sBPF.Layout.rd-key X.ix db (svm.sBPF.Correct.fi X i) f.0 f.2 (rw f.1 (wx.2 i hi)) ∙ f.1)
+
+pub metas-step : (I : svm.Runtime.Sys.MemI Mem) (m : Mem) (a n : ℕ) (E : List ℕ) → I.rdM m a 16 ≡ ok E
+  → svm.Runtime.CpiDecode.metasAt I m a (suc n) ≡ cond (leb (rd 1 E 8) 1 && leb (rd 1 E 9) 1)
+      (bind (I.rdM m (svm.Runtime.CpiDecode.u64 E 0) 32) (λ k. bind (svm.Runtime.CpiDecode.metasAt I m (a + 16) n) (λ r.
+        ok (record { key = rd 32 k 0; signer = eqb (rd 1 E 9) 1; writable = eqb (rd 1 E 8) 1 } ∷ r))))
+      (err svm.Runtime.Err.INVALID_ARGUMENT)
+unfolding svm.Runtime.CpiDecode.metasAt
+metas-step I m a n E h = rw h refl
+
+pub metasAt-inv : (X : svm.sBPF.Sim.Ctx) (db : Db) (m : Mem) (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (fc : ℕ → ℕ → Bool → ℕ)
+  (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) (xs : List svm.Runtime.Invoke.Meta)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE → m.input ≡ image X.ix db
+  → j + length ms ≤ 8 → MF X m.stack j ms
+  → svm.Runtime.CpiDecode.metasAt (svm.Runtime.sBPFHost.isaMemF ro inOk fc) m (8589934592 + (svm.sBPF.Compile.MTB + 16 * j)) (length ms) ≡ ok xs
+  → xs ≡ expMetas X.ix ms
+unfolding svm.Runtime.CpiDecode.metasAt expMetas MF
+metasAt-inv X db m ro inOk fc j [] xs wx sm ls im hl mf e = sym (ok-inj _ _ e)
+metasAt-inv X db m ro inOk fc j ((i, w, g) ∷ ms) xs wx sm ls im hl mf e =
+  let b = svm.sBPF.Compile.MTB + 16 * j in
+  let E : List ℕ = take 16 (drop b m.stack) in
+  let c2 = cond-inv _ _ _ xs (sym (metas-step (svm.Runtime.sBPFHost.isaMemF ro inOk fc) m (8589934592 + b) (length ms) E (rdV-stack ro inOk fc m b 16 (omega ls) omega)) ∙ e) in
+  let x = svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X i) in
+  let bt = svm.sBPF.CpiEnc.tbl-lt X i wx mf.5 in
+  let ea1 : svm.Runtime.CpiDecode.u64 E 0 ≡ rd 8 m.stack b = rd-td 8 16 b 0 m.stack omega ∙ ap (λ q. rd 8 m.stack q) (let z : b + 0 ≡ b = omega in z) in
+  let ea2 : svm.sBPF.Sim.tblv X i + 8 ≡ 17179869184 + (x + 8) = omega in
+  let ea : svm.Runtime.CpiDecode.u64 E 0 ≡ 17179869184 + (x + 8) = ea1 ∙ mf.0 ∙ ea2 in
+  let r3 = bind-inv _ _ xs c2.1 in
+  let eK : r3.0 ≡ take 32 (drop (x + 8) m.input) = rdV-in-inv ro inOk fc m (x + 8) 32 r3.0 (unfold svm.sBPF.Sim.tblv in omega bt)
+    (std.Path.subst (λ a. svm.Runtime.sBPFHost.rdV ro inOk fc m a 32 ≡ ok r3.0) ea r3.1) in
+  let r4 = bind-inv _ _ xs r3.2 in
+  let IH = metasAt-inv X db m ro inOk fc (suc j) ms r4.0 wx sm ls im (omega hl) mf.6
+    (std.Path.subst (λ a. svm.Runtime.CpiDecode.metasAt (svm.Runtime.sBPFHost.isaMemF ro inOk fc) m a (length ms) ≡ ok r4.0) (let z : 8589934592 + b + 16 ≡ 8589934592 + (svm.sBPF.Compile.MTB + 16 * suc j) = omega in z) r4.1) in
+  let kk : rd 32 r3.0 0 ≡ key X.ix i = rw eK (rd-td 32 32 (x + 8) 0 m.input omega ∙ ap (λ q. rd 32 m.input q) (let z : x + 8 + 0 ≡ x + 8 = omega in z) ∙ rw im (key-at X db i wx sm mf.5)) in
+  let fw : rd 1 E 8 ≡ w = rd-td 1 16 b 8 m.stack omega ∙ mf.1 in
+  let fg : rd 1 E 9 ≡ g = rd-td 1 16 b 9 m.stack omega ∙ mf.2 in
+  sym (ok-inj _ _ r4.2) ∙ rw (kk, fw, fg, IH) refl

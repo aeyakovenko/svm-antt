@@ -28,3 +28,4 @@ pub mod RtLift
 pub mod InsFull
 pub mod InsRt
 pub mod CpiEnc
+pub mod CpiDec

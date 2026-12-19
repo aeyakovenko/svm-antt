@@ -50,7 +50,7 @@ spec-sti X C db L o w b v P Q R lt lb lv h k =
     let q = k s p in let ex = sti-frame X C db L s w b v lt lb lv q.0 in (q.0.0, rw ex (ap suc e ∙ omega), rw ex q.1))
 
 -- account i's table entry is MMI + its slot address, below MMI + 2^32
-pub tbl-lt : (X : Ctx) (i : ℕ) → svm.sBPF.Correct.WfX X → i < nAccs X.ix → tblv X i < MMI + 4294967296
+pub tbl-lt : (X : Ctx) (i : ℕ) → svm.sBPF.Correct.WfX X → i < nAccs X.ix → tblv X i + 88 < MMI + 4294967296
 tbl-lt X i wx hi =
   let f = svm.sBPF.Layout.first-of X.ix i hi in
   let si = svm.sBPF.Layout.slot-in X.ix X.db0 (svm.sBPF.Correct.fi X i) f.0 f.2 in
