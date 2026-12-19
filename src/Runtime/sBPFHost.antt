@@ -95,6 +95,8 @@ pub record RtH : Type 0 where
   pub acc : Db
   -- sol_invoke_signed_c on the registers, memory, host state, accounts and region table
   pub cpi : (ℕ → ℕ) → Mem → HS → Db → (ℕ → ℕ → Bool → Bool) → CpiR
+  -- the error code of a refused access (borrowed accounts, address, width, store?)
+  pub fault : Db → ℕ → ℕ → Bool → ℕ
 
 unfoldable pub toRes : RtH → SR Mem → SysRes RtH
 toRes h (sok r m hs) = sysOk r m (record h { hs = hs })
@@ -125,7 +127,7 @@ rtHostC S ro h rs m st = cond (eqb h H_INVOKE)
 -- the machine configuration of a program: code, rodata, this host; the input permission is read
 -- from the host state
 abbrev pub rtCfg : Sha → List svm.sBPF.Isa.Insn → List ℕ → CfgH RtH
-rtCfg S code ro = record { code = code; ro = ro; inOk = λ st. st.inOk; host = rtHostC S ro }
+rtCfg S code ro = record { code = code; ro = ro; inOk = λ st. st.inOk; host = rtHostC S ro; faultCode = λ st a w s. st.fault st.acc a w s }
 
 -- ---- the Clock syscall meets antt-sbf's `HostOk` shape (svm.sBPF.CorrectP)
 

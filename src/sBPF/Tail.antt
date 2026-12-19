@@ -205,6 +205,16 @@ unfolding svm.sBPF.Isa.setOpt
 setOpt-x T s d (std.Option.some v) = refl
 setOpt-x T s d std.Option.none = refl
 
+pub setOptE-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (d e : ℕ) (x : std.Option.Option ℕ) → svm.sBPF.Isa.setOptE (sx T s) d e x ≡ sx T (svm.sBPF.Isa.setOptE s d e x)
+unfolding svm.sBPF.Isa.setOptE
+setOptE-x T s d e (std.Option.some v) = refl
+setOptE-x T s d e std.Option.none = refl
+
+pub memOptE-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (e : ℕ) (x : std.Option.Option svm.sBPF.Isa.Mem) → svm.sBPF.Isa.memOptE (sx T s) e (omx T x) ≡ sx T (svm.sBPF.Isa.memOptE s e x)
+unfolding svm.sBPF.Isa.memOptE omx
+memOptE-x T s e (std.Option.some m) = refl
+memOptE-x T s e std.Option.none = refl
+
 pub memOpt-x : (T : List ℕ) (s : svm.sBPF.Isa.St) (x : std.Option.Option svm.sBPF.Isa.Mem) → svm.sBPF.Isa.memOpt (sx T s) (omx T x) ≡ sx T (svm.sBPF.Isa.memOpt s x)
 unfolding svm.sBPF.Isa.memOpt omx
 memOpt-x T s (std.Option.some m) = refl
@@ -252,15 +262,16 @@ exec-ext C T N ib ht s hl (svm.sBPF.Isa.alu32 op d src) = setOpt-x T s d _
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.lddw d v) = refl
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.lddw2 v) = refl
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.ldx w d b off) =
-  ap (λ x. svm.sBPF.Isa.setOpt (sx T s) d x) (load-ext C T N s.mem w _ ib hl) ∙ setOpt-x T s d _
+  ap (λ x. svm.sBPF.Isa.setOptE (sx T s) d (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w false) x) (load-ext C T N s.mem w _ ib hl) ∙ setOptE-x T s d (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w false) _
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.stx w b r off) =
-  ap (λ x. svm.sBPF.Isa.memOpt (sx T s) x) (store-ext C T N s.mem w _ _ ib hl) ∙ memOpt-x T s _
+  ap (λ x. svm.sBPF.Isa.memOptE (sx T s) (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true) x) (store-ext C T N s.mem w _ _ ib hl) ∙ memOptE-x T s (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true) _
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.st w b off i) =
-  ap (λ x. svm.sBPF.Isa.memOpt (sx T s) x) (store-ext C T N s.mem w _ _ ib hl) ∙ memOpt-x T s _
+  ap (λ x. svm.sBPF.Isa.memOptE (sx T s) (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true) x) (store-ext C T N s.mem w _ _ ib hl) ∙ memOptE-x T s (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true) _
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.ja off) = goto-x T s _
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.jmp k d src off) = branch-x T s _ off
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.jmp32 k d src off) = branch-x T s _ off
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.call i) = callTo-x T s _
+exec-ext C T N ib ht s hl (svm.sBPF.Isa.callx d) = callTo-x T s _
 exec-ext C T N ib ht s hl (svm.sBPF.Isa.syscall h) =
   ap (λ x. svm.sBPF.Isa.sysRet (sx T s) x) (ht.0 h s.regs s.mem) ∙ sysRet-x T s _
 exec-ext C T N ib ht s hl svm.sBPF.Isa.exit = ret-x T s s.frames
@@ -291,6 +302,16 @@ pub memOpt-len : (s : svm.sBPF.Isa.St) (x : std.Option.Option svm.sBPF.Isa.Mem) 
 unfolding svm.sBPF.Isa.memOpt OL
 memOpt-len s (std.Option.some m) h = h
 memOpt-len s std.Option.none h = refl
+
+pub memOptE-len : (s : svm.sBPF.Isa.St) (e : ℕ) (x : std.Option.Option svm.sBPF.Isa.Mem) → OL s.mem x → length (svm.sBPF.Isa.memOptE s e x).mem.input ≡ length s.mem.input
+unfolding svm.sBPF.Isa.memOptE OL
+memOptE-len s e (std.Option.some m) h = h
+memOptE-len s e std.Option.none h = refl
+
+pub setOptE-mem : (s : svm.sBPF.Isa.St) (d e : ℕ) (x : std.Option.Option ℕ) → (svm.sBPF.Isa.setOptE s d e x).mem ≡ s.mem
+unfolding svm.sBPF.Isa.setOptE
+setOptE-mem s d e (std.Option.some v) = refl
+setOptE-mem s d e std.Option.none = refl
 
 pub setOpt-mem : (s : svm.sBPF.Isa.St) (d : ℕ) (x : std.Option.Option ℕ) → (svm.sBPF.Isa.setOpt s d x).mem ≡ s.mem
 unfolding svm.sBPF.Isa.setOpt
@@ -339,13 +360,14 @@ exec-len C T ht s (svm.sBPF.Isa.alu64 op d src) = ap (λ m. length m.input) (set
 exec-len C T ht s (svm.sBPF.Isa.alu32 op d src) = ap (λ m. length m.input) (setOpt-mem s d _)
 exec-len C T ht s (svm.sBPF.Isa.lddw d v) = refl
 exec-len C T ht s (svm.sBPF.Isa.lddw2 v) = refl
-exec-len C T ht s (svm.sBPF.Isa.ldx w d b off) = ap (λ m. length m.input) (setOpt-mem s d _)
-exec-len C T ht s (svm.sBPF.Isa.stx w b r off) = memOpt-len s _ (store-len C s.mem w _ _)
-exec-len C T ht s (svm.sBPF.Isa.st w b off i) = memOpt-len s _ (store-len C s.mem w _ _)
+exec-len C T ht s (svm.sBPF.Isa.ldx w d b off) = ap (λ m. length m.input) (setOptE-mem s d _ _)
+exec-len C T ht s (svm.sBPF.Isa.stx w b r off) = memOptE-len s _ _ (store-len C s.mem w _ _)
+exec-len C T ht s (svm.sBPF.Isa.st w b off i) = memOptE-len s _ _ (store-len C s.mem w _ _)
 exec-len C T ht s (svm.sBPF.Isa.ja off) = ap (λ m. length m.input) (goto-mem s _)
 exec-len C T ht s (svm.sBPF.Isa.jmp k d src off) = ap (λ m. length m.input) (branch-mem s _ off)
 exec-len C T ht s (svm.sBPF.Isa.jmp32 k d src off) = ap (λ m. length m.input) (branch-mem s _ off)
 exec-len C T ht s (svm.sBPF.Isa.call i) = ap (λ m. length m.input) (callTo-mem s _)
+exec-len C T ht s (svm.sBPF.Isa.callx d) = ap (λ m. length m.input) (callTo-mem s _)
 exec-len C T ht s (svm.sBPF.Isa.syscall h) = sysRet-len C T ht s h
 exec-len C T ht s svm.sBPF.Isa.exit = ap (λ m. length m.input) (ret-mem s s.frames)
 

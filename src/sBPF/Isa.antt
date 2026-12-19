@@ -71,6 +71,7 @@ pub data Insn : Type 0 where
   jmp32 : Cnd → ℕ → Src → ℕ → Insn     -- the same on the low 32 bits (SIMD-0377)
   call : ℕ → Insn                      -- internal call, pc-relative imm (CALL_IMM src=1)
   syscall : ℕ → Insn                   -- static syscall by murmur3 hash (CALL_IMM src=0)
+  callx : ℕ → Insn                     -- register-indirect call: target address in dst (v3 CALL_REG)
   exit : Insn
 
 -- ---- u64 arithmetic (wrapping); signed views
@@ -167,6 +168,10 @@ pub record CfgH (H : Type 0) : Type 0 where
   pub ro : List ℕ
   pub inOk : H → ℕ → ℕ → Bool → Bool
   pub host : ℕ → (ℕ → ℕ) → Mem → H → SysRes H
+  -- the error code of a refused load / store (host state, address, width, store?): Agave maps an
+  -- access violation inside account data to AccountDataTooSmall / InvalidRealloc /
+  -- ReadonlyDataModified / ExternalAccountDataModified (vm.rs 386-447); 0 elsewhere
+  pub faultCode : H → ℕ → ℕ → Bool → ℕ
 
 abbrev pub Cfg : Type 0
 Cfg = CfgH One
@@ -213,6 +218,9 @@ operand rs (reg r) = rs r
 operand rs (imm i) = sext32 i
 
 -- the internal call target pc + 1 + sext32 imm, inside the code
+unfoldable pub xtgt : ℕ → ℕ → Option ℕ
+xtgt n v = cond (ltb (wsub v 4294967296 / 8) n) (some (wsub v 4294967296 / 8)) none
+
 unfoldable pub ctgt : ℕ → ℕ → ℕ → Option ℕ
 ctgt n pc i = cond (ltb i 2147483648) (cond (ltb (suc pc + i) n) (some (suc pc + i)) none)
   (cond (leb (4294967296 - i) (suc pc)) (some (suc pc - (4294967296 - i))) none)
@@ -259,6 +267,15 @@ mod _ {H : Type 0} where
   setOpt s d (some v) = record s { pc = suc s.pc; regs = setR s.regs d v }
   setOpt s d none = record s { stat = faulted }
 
+  -- a load / store result with the fault code of a refused access
+  unfoldable pub setOptE : StH H → ℕ → ℕ → Option ℕ → StH H
+  setOptE s d e (some v) = record s { pc = suc s.pc; regs = setR s.regs d v }
+  setOptE s d e none = record s { stat = faulted; ecode = e }
+
+  unfoldable pub memOptE : StH H → ℕ → Option Mem → StH H
+  memOptE s e (some m) = record s { pc = suc s.pc; mem = m }
+  memOptE s e none = record s { stat = faulted; ecode = e }
+
   unfoldable pub memOpt : StH H → Option Mem → StH H
   memOpt s (some m) = record s { pc = suc s.pc; mem = m }
   memOpt s none = record s { stat = faulted }
@@ -298,9 +315,9 @@ mod _ {H : Type 0} where
       regOf (imm i) = 0
   exec c s (lddw d v) = record s { pc = suc (suc s.pc); regs = setR s.regs d (v % U64) }
   exec c s (lddw2 v) = fault s
-  exec c s (ldx w d b off) = setOpt s d (load c s.hs s.mem w (wadd (s.regs b) (sext16 off)))
-  exec c s (stx w b r off) = memOpt s (store c s.hs s.mem w (wadd (s.regs b) (sext16 off)) (s.regs r))
-  exec c s (st w b off i) = memOpt s (store c s.hs s.mem w (wadd (s.regs b) (sext16 off)) (sext32 i))
+  exec c s (ldx w d b off) = setOptE s d (c.faultCode s.hs (wadd (s.regs b) (sext16 off)) w false) (load c s.hs s.mem w (wadd (s.regs b) (sext16 off)))
+  exec c s (stx w b r off) = memOptE s (c.faultCode s.hs (wadd (s.regs b) (sext16 off)) w true) (store c s.hs s.mem w (wadd (s.regs b) (sext16 off)) (s.regs r))
+  exec c s (st w b off i) = memOptE s (c.faultCode s.hs (wadd (s.regs b) (sext16 off)) w true) (store c s.hs s.mem w (wadd (s.regs b) (sext16 off)) (sext32 i))
   exec c s (ja off) = goto s (jtgt s.pc off)
   exec c s (jmp k d src off) = branch s (cnd k (s.regs d) (operand s.regs src)) off
   exec c s (jmp32 k d src off) = branch s (cnd32 k (s.regs d % 4294967296) (operand s.regs src % 4294967296)) off
@@ -309,6 +326,9 @@ mod _ {H : Type 0} where
       cnd32 k a b = cnd k (sext32 a) (sext32 b)
   exec c s (call i) = callTo s (ctgt (length c.code) s.pc i)
   exec c s (syscall h) = sysRet s (c.host h s.regs s.mem s.hs)
+  -- v3 CALL_REG (sbpf 0.23 interpreter.rs 538-550): target pc = (dst - 2^32) / 8 (wrapping); the
+  -- frame is pushed as for an internal call; a target outside the code faults
+  exec c s (callx d) = callTo s (xtgt (length c.code) (s.regs d))
   exec c s exit = ret s s.frames
 
 
