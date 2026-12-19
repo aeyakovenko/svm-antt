@@ -121,10 +121,15 @@ unfoldable pub condS : Val → Src
 condS (bin op a b) = cond (isCmp op) (reg 2) (imm 0)
 condS v = imm 0
 
+-- the branches: with an empty else-branch, a jump over the then-branch (no `ja 0`)
+unfoldable pub itePart : Cnd → Src → List Insn → Prog → List Insn → List Insn
+itePart k src Pc skip Qc = jmp k 1 src (length Pc) ∷ Pc
+itePart k src Pc q Qc = iteB k 1 src Pc Qc
+
 unfoldable pub cpO : List Fact → Prog → List Insn
 cpO F (seq p q) = cpO F p ++ cpO (post F p) q
 cpO F (set n v) = cvO F v 0 ++ (stx 8 10 1 (61440 + 8 * n) ∷ [])
-cpO F (ite v p q) = condB F v ++ iteB (condK v) 1 (condS v) (cpO (learn v ++ F) p) (cpO F q)
+cpO F (ite v p q) = condB F v ++ itePart (condK v) (condS v) (cpO (learn v ++ F) p) q (cpO F q)
 cpO F (wfld i w o v) = cond (fastW F i w o) (wfF F i w (litOf o) v) (cond (midW F i w o) (wfM F i w (litOf o) v) (cond (bndW F i w o) (wfB F i w (litOf o) v) (cond (ckW F i w o) (wfC F i w (litOf o) v) (cp (wfld i w o v)))))
 cpO F (wkey i o r) = cond (fastK F i o) (wkF F i o r) (cond (bndK F i o) (wkB F i o r) (cp (wkey i o r)))
 cpO F p = cp p
@@ -800,13 +805,44 @@ wfldO-ok X C wx co ho i w o v F q false eb wf h f db L = wfldM-ok X C wx co ho i
 -- error code: what `cp-ok` states for `cp p`.
 pub cpO-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (p : Prog) (F : List Fact) (o : ℕ) → wfO F p ≡ true
   → In C o (cpO F p) → FOk X F → (db : Db) (L : Loc) → Spec C o (cpO F p) (Rep X db L) (PostO X p F db L) (FailS X p db L)
-unfolding cpO wfO post postA
+unfolding cpO wfO post postA itePart isFail
 cpO-ok X C wx co ho (seq p q) F o wf h f db L =
   let w1 = and-l wf in let w2 = and-r {a = wfO F p} wf in
   seqO-ok X C p q F o db L (cpO-ok X C wx co ho p F o w1 (in-l C o (cpO F p) (cpO (post F p) q) h) f db L)
     (λ r fr. cpO-ok X C wx co ho q (post F p) (o + length (cpO F p)) w2 (in-r C o (cpO F p) (cpO (post F p) q) h) fr r.0 r.1)
 cpO-ok X C wx co ho (set n v) F o wf h f db L =
   spec-mono C o _ _ _ _ _ _ _ (λ s z. z) (λ t z. (z, f)) (λ t z. z) (setO-ok X C F n v o wx co f wf h db L)
+cpO-ok X C wx co ho (ite v p skip) F o wf h f db L =
+  let F1 = learn v ++ F in
+  let Pc = cpO F1 p in
+  let wv = and-l wf in let r1 = and-r {a = wfV v 0} wf in
+  let l1 : suc (length Pc) < 32768 = lt-of {a = suc (length Pc)} {b = 32768} (and-l r1) in let r2 = and-r {a = ltb (suc (length Pc)) 32768} r1 in
+  let r3 = and-r {a = ltb (length (cpO F skip)) 32768} r2 in
+  let wp = and-l r3 in
+  let A : List Insn = condB F v in
+  let B : List Insn = jmp (condK v) 1 (condS v) (length Pc) ∷ Pc in
+  let hB : In C (o + length A) B = in-r C o A B h in
+  let hP : In C (o + length A + 1) Pc = in-r C (o + length A) [ jmp (condK v) 1 (condS v) (length Pc) ] Pc hB in
+  let exI : (x : ℕ) (b : Bool) → ev (envOf X) db L v ≡ ok x → eqb x 0 ≡ b
+      → exec (envOf X) (ite v p skip) (db, L) ≡ cond b (exec (envOf X) skip (db, L)) (exec (envOf X) p (db, L)) =
+    λ x b ex eb. unfold exec in ev-ok-bind X db L v _ x ex ∙ rw eb refl in
+  let G : St → Type 0 = λ s. Rep X db L s × ((x : ℕ) × (ev (envOf X) db L v ≡ ok x) × (eqb x 0 ≡ false)) in
+  spec-seq C o A B _ (CondPost X db L v (condK v) (condS v)) _ _
+    (spec-mono C o A _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. (z.0, unfold exec in ev-err-bind X db L v _ (t.regs 0) z.1))
+       (condB-ok X C F v o wx co f wv (in-l C o A B h) db L))
+    (svm.sBPF.Hoare.spec-skip C (o + length A) (condK v) 1 (condS v) Pc (CondPost X db L v (condK v) (condS v)) G
+       (PostO X (ite v p skip) F db L) (FailS X (ite v p skip) db L) (omega l1) hB
+       (λ s e z. spec-eq C _ _ Pc _ _ _
+          (spec-same X C _ Pc db L _ _ (λ sm.
+             spec-mono C _ Pc _ _ _ _ _ _ (λ s2 z2. z2)
+               (λ t zz. ((zz.0.0, exI z.1.0 false z.1.1 z.1.2 ∙ zz.0.1, zz.0.2), f))
+               (λ t zz. (zz.0, exI z.1.0 false z.1.1 z.1.2 ∙ zz.1))
+               (cpO-ok X C wx co ho p F1 (o + length A + 1) wp hP
+                  (fok-app X (learn v) F (learn-ok X db L v z.1.0 sm z.1.1 z.1.2) f) db L)))
+          omega s e z.0)
+       (λ s e z.
+          (z.0.0, (λ c. (((db, L), exI z.1.0 true z.1.1.0 (sym z.1.1.1 ∙ c) ∙ unfold exec in refl, z.0), f)),
+           (λ c. (z.0, (z.1.0, z.1.1.0, sym z.1.1.1 ∙ c))))))
 cpO-ok X C wx co ho (ite v p q) F o wf h f db L =
   let F1 = learn v ++ F in
   let Pc = cpO F1 p in let Qc = cpO F q in
@@ -828,14 +864,14 @@ cpO-ok X C wx co ho (ite v p q) F o wf h f db L =
        (condB-ok X C F v o wx co f wv (in-l C o A _ h) db L))
     (λ x ex e. spec-same X C _ Pc db L _ _ (λ sm.
        spec-mono C _ Pc _ _ _ _ _ _ (λ s z. z)
-         (λ t zz. ((zz.0.0, exI x false ex e ∙ zz.0.1, zz.0.2), fok-cond X (isFail q) _ F (λ c. zz.1) f))
+         (λ t zz. ((zz.0.0, exI x false ex e ∙ zz.0.1, zz.0.2), fok-cond X (isFail q) (post (learn v ++ F) p) F (λ c. zz.1) f))
          (λ t zz. (zz.0, exI x false ex e ∙ zz.1))
          (cpO-ok X C wx co ho p F1 (o + length A + 1) wp (in-l C (o + length A + 1) Pc _ hR)
             (fok-app X (learn v) F (learn-ok X db L v x sm ex e) f) db L)))
     (λ x ex e.
        spec-mono C _ Qc _ _ _ _ _ _ (λ s z. z)
          (λ t zz. ((zz.0.0, exI x true ex e ∙ zz.0.1, zz.0.2),
-                   fok-cond X (isFail q) _ F (λ c. absurd (fail-not-ok (envOf X) q (db, L) zz.0.0 c zz.0.1)) f))
+                   fok-cond X (isFail q) (post (learn v ++ F) p) F (λ c. absurd (fail-not-ok (envOf X) q (db, L) zz.0.0 c zz.0.1)) f))
          (λ t zz. (zz.0, exI x true ex e ∙ zz.1))
          (cpO-ok X C wx co ho q F (o + length A + 1 + length Pc + 1) wq
             (in-r C (o + length A + 1 + length Pc) [ ja (length Qc) ] Qc (in-r C (o + length A + 1) Pc _ hR)) f db L))
