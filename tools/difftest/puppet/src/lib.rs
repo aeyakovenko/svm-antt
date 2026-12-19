@@ -28,6 +28,9 @@
 //!   0x0D PTR     s1:u8 s2:u8              scratch[s1..s1+8] := le(scratch + s2)
 //!   0x0E SETS    s:u8 n:u8 b*n            scratch[s..s+n] := b
 //!   0x0F APTR    s:u8 i:u8 off:u32        scratch[s..s+8] := le(data(i) + off)
+//!   0x10 TAIL    i:u8 off:u32             data(i)[off..] := the 8 * n bytes after the program id
+//!                                          rounded up to 8 (the SIMD-0449 account-pointer array),
+//!                                          then le(input) (the input's own address)
 #![no_std]
 
 const MAX_ACCTS: usize = 32;
@@ -94,6 +97,7 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
     let dlen = rd_u64(p) as usize;
     let mut d = p.add(8);
     let end = d.add(dlen);
+    let tail = { let t = end.add(32) as usize; ((t + 7) & !7) as *const u8 };
     let mut scratch = [0u64; 32];
     let sp = scratch.as_mut_ptr() as *mut u8;
     let mut infos = [SolAccountInfo { key: core::ptr::null(), lamports: core::ptr::null_mut(), data_len: 0, data: core::ptr::null_mut(), owner: core::ptr::null(), rent_epoch: 0, is_signer: false, is_writable: false, executable: false }; MAX_ACCTS];
@@ -203,6 +207,10 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
             13 => { let s1 = *d as usize; let s2 = *d.add(1) as usize; core::ptr::write_unaligned(sp.add(s1) as *mut u64, (sp as u64) + s2 as u64); d = d.add(2); }
             15 => { let s = *d as usize; let a = accs[*d.add(1) as usize]; let off = rd_u32(d.add(2)) as u64;
                 core::ptr::write_unaligned(sp.add(s) as *mut u64, (a.data() as u64) + off); d = d.add(6); }
+            16 => { let a = accs[*d as usize]; let off = rd_u32(d.add(1)) as usize;
+                for j in 0..(8 * n) { core::ptr::write_volatile(a.data().add(off + j), *tail.add(j)); }
+                core::ptr::write_unaligned(a.data().add(off + 8 * n) as *mut u64, input as u64);
+                d = d.add(5); }
             14 => { let s = *d as usize; let k = *d.add(1) as usize; for j in 0..k { *sp.add(s + j) = *d.add(2 + j); } d = d.add(2 + k); }
             _ => { return 2u64 << 32; } // InvalidArgument
         }

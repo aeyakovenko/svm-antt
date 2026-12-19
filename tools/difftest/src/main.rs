@@ -1,4 +1,4 @@
-//! Differential tests: the same transactions on LiteSVM 0.18.2 configured with the LIVE mainnet
+//! Differential tests: the same transactions on LiteSVM 0.18.4 configured with the LIVE mainnet
 //! feature set and Rent sysvar (fetch_features.py), and on the svm-antt runtime model evaluated by
 //! AnTT (`antt nf`). TESTED, NOT PROVED: agreement on these vectors is evidence that
 //! `svm.Runtime` matches Agave, not a proof.
@@ -714,6 +714,56 @@ fn run_litesvm(live: &Live, v: &Vector) -> (Vec<String>, u64) {
     (out, cu)
 }
 
+/// D3 (SIMD-0449): dump the account-pointer array after the program id and compare it with the
+/// Serial layout (each entry = MM_INPUT + offset of the account's slot; a duplicate gets its
+/// first occurrence's slot)
+fn probe_tail(live: &Live) {
+    let mut svm = new_svm(live);
+    let c = Address::new_from_array([0x33; 32]);
+    let d = Address::new_from_array([0x44; 32]);
+    let lens = [(c, 300usize), (d, 5usize)];
+    for (k, l) in lens { svm.set_account(k, Account { lamports: 1_000_000_000, data: vec![0; l], owner: PUPPET, executable: false, rent_epoch: u64::MAX }).unwrap(); }
+    for ixd_len_pad in [0usize, 3] {
+        let mut script = vec![16u8, 0];
+        script.extend(100u32.to_le_bytes());
+        // D2: the rent epoch after account 0's reserved space (300 + 10240 + pad 4) → data[200..208]
+        script.extend([10u8, 0]); script.extend((300u32 + 10240 + 4).to_le_bytes()); script.extend([8u8, 0]);
+        script.extend([11u8, 0]); script.extend(200u32.to_le_bytes()); script.extend([8u8, 0]);
+        script.extend(vec![0xffu8; 0]);
+        let mut data = script.clone();
+        data.extend(vec![0u8; ixd_len_pad]); // extra bytes: op 0 is invalid, so end with a FAIL-free pad
+        let data = if ixd_len_pad == 0 { data } else { let mut x = script.clone(); x.extend([14u8, 0, (ixd_len_pad as u8).saturating_sub(3)]); x.extend(vec![0u8; ixd_len_pad.saturating_sub(3)]); x };
+        let metas = vec![w(c, false), r(d, false), w(c, false)];
+        let payer = Keypair::new_from_array([200u8; 32]);
+        svm.airdrop(&payer.pubkey(), 1_000_000_000_000).unwrap();
+        let ix = Instruction { program_id: PUPPET, accounts: metas.clone(), data: data.clone() };
+        let tx = Transaction::new(&[&payer], Message::new(&[ix], Some(&payer.pubkey())), svm.latest_blockhash());
+        let r = svm.send_transaction(tx);
+        svm.expire_blockhash();
+        if let Err(e) = &r { println!("tx failed: {:?}", e.err); continue; }
+        let got = svm.get_account(&c).unwrap().data;
+        let entries: Vec<u64> = (0..4).map(|j| u64::from_le_bytes(got[100 + 8 * j..108 + 8 * j].try_into().unwrap())).collect();
+        // expected from the Serial layout
+        let mm = 1u64 << 34;
+        let mut off = 8u64;
+        let mut first: Vec<u64> = vec![];
+        let keys = [c, d, c];
+        let mut seen: Vec<(Address, u64)> = vec![];
+        for k in keys {
+            if let Some((_, o)) = seen.iter().find(|(x, _)| *x == k) { first.push(*o); off += 8; continue; }
+            let len = lens.iter().find(|(x, _)| *x == k).unwrap().1 as u64;
+            seen.push((k, off)); first.push(off);
+            off += 88 + len + 10240 + (8 - len % 8) % 8 + 8;
+        }
+        let end = off + 8 + data.len() as u64 + 32;
+        let pad = (8 - end % 8) % 8;
+        let expect: Vec<u64> = first.iter().map(|o| mm + o).collect();
+        println!("ixd len {} (tail starts at input + {} + pad {}): entries {:x?}, input {:x}", data.len(), end, pad, &entries[..3], entries[3]);
+        println!("  serialized rent_epoch of account 0: {:#x}", u64::from_le_bytes(got[200..208].try_into().unwrap()));
+        println!("  expected slot addresses {:x?} -> {}", expect, if entries[..3] == expect[..] && entries[3] == mm { "MATCH" } else { "MISMATCH" });
+    }
+}
+
 // ---------------------------------------------------------------- model side
 
 fn antt_list(xs: impl IntoIterator<Item = String>) -> String {
@@ -785,6 +835,7 @@ fn main() {
             "--antt" => antt = args.next().expect("PATH").into(),
             "--only" => only = args.next(),
             "--bundled" => {}
+            "--probe-tail" => { probe_tail(&load_live(&features)); return; }
             "--compare-bundled" => {
                 // LiteSVM's own mainnet list vs the live one (both as sets of ids)
                 let live = load_live(&features);
