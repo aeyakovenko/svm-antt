@@ -169,6 +169,34 @@ cxu cls b cs ds a e x P Q p d h =
   record { d1 = (native.Bool.eqb-eq-true_iff d 1).0 (and-l h1); p3 = (native.Bool.leb-eq-true_iff 3 p).0 (and-r2 h1); site = and-r2 h2
          ; l2 = and-r2 h3; tg = and-r2 h4; sc = and-r2 h }
 
+-- the checker read on ds holds on any code agreeing with ds wherever a site's look-back can pass (any fetch
+-- other than an exit): the look-backs of the body (below it, ds holds exits) and of the lower area
+abbrev pub Agr : List Insn → List Insn → ℕ → Type 0
+Agr ds cref p = (q : ℕ) → q < p → (f : Insn → Bool) → f exit ≡ false → svm.sBPF.Proc.isO f (fetch ds q) ≡ true → fetch cref q ≡ fetch ds q
+
+pub ld-some : (o : Option Insn) (g : ℕ → Bool) → elim (svm.sBPF.Proc.ldV o) [ some v ↦ g v | none ↦ false ] ≡ true
+  → svm.sBPF.Proc.isO (λ j. elim (svm.sBPF.Proc.ldV (some j)) [ some v ↦ true | none ↦ false ]) o ≡ true
+ld-some (some j) g h = go (svm.sBPF.Proc.ldV (some j)) h
+  where
+    go : (w : Option ℕ) → elim w [ some v ↦ g v | none ↦ false ] ≡ true → elim w [ some v ↦ true | none ↦ false ] ≡ true
+    go (some v) q = refl
+    go none q = q
+ld-some none g h = svm.sBPF.CorrectI.ff (std.Path.subst (λ w. elim w [ some v ↦ g v | none ↦ false ] ≡ true) (ldV-none) h)
+  where
+    ldV-none : svm.sBPF.Proc.ldV none ≡ none
+    ldV-none = svm.sBPF.Proc.ldV-n
+
+pub stepOk-agr : (cls : Insn → Bool) (b : ℕ) (cs ds cref : List Insn) (a e x P Q p : ℕ) (i : Insn) → Agr ds cref p
+  → stepOk cls b cs ds a e x P Q p i ≡ true → stepOk cls b cs cref a e x P Q p i ≡ true
+unfolding stepOk svm.sBPF.Proc.isSite svm.sBPF.Proc.isL2 svm.sBPF.Proc.ldV
+stepOk-agr cls b cs ds cref a e x P Q p (svm.sBPF.Isa.callx d) ag h =
+  let X = cxu cls b cs ds a e x P Q p d h in let p3 = X.p3 in
+  let e3 = ag (p - 3) omega (svm.sBPF.Proc.isSite b) refl X.site in
+  let e1 = ag (p - 1) omega svm.sBPF.Proc.isL2 refl X.l2 in
+  let e2 = ag (p - 2) omega (λ j. elim (svm.sBPF.Proc.ldV (some j)) [ some v ↦ true | none ↦ false ]) refl (ld-some (fetch ds (p - 2)) _ X.tg) in
+  rw (e3, e1, e2) h
+stepOk-agr cls b cs ds cref a e x P Q p i ag h = h
+
 mod _ {cs cref c : List Insn} {a : ℕ → ℕ} {N : ℕ} where
   -- a landing pc of the bytes is no callx of the reference
   pub land-ref : Lay cs cref c a N → (q : ℕ) → q < a N + length c → svm.sBPF.Proc.landOk cs q ≡ true
@@ -181,37 +209,39 @@ mod _ {cs cref c : List Insn} {a : ℕ → ℕ} {N : ℕ} where
       go (some i) f g = sym (isCallx-rn i) ∙ nt-f (std.Path.subst (λ o. not (svm.sBPF.Proc.isO svm.sBPF.Proc.isCallx o) ≡ true) (L.ren q i g u f) h)
       go none f g = refl
 
-  -- the checker at a pc of lower body k / of body j, in reference terms
+  pub agr-low : Lay cs cref c a N → (p : ℕ) → p ≤ a N → Agr cs cref p
+  agr-low L p l q u f fe h = L.low q omega
+
+  pub agr-body : Lay cs cref c a N → (p : ℕ) → p ≤ a N + length c → Agr (dsB (a N) c) cref p
+  agr-body L p l q u f fe h = bcase (ltb q (a N))
+    (λ lt. svm.sBPF.CorrectI.ff (sym fe ∙ std.Path.subst (λ o. svm.sBPF.Proc.isO f o ≡ true) (fetch-rep-lt (a N) q exit c ((native.Bool.ltb-eq-true_iff _ _).0 lt)) h))
+    (λ ge. L.body q ((native.Bool.ltb-eq-false_iff _ _).0 ge) omega)
+
+  -- the checker at a pc of lower body k / of body j, read on the reference
   pub lowAt : Lay cs cref c a N → (k p : ℕ) → k < N → a k ≤ p → p < a (suc k)
-    → (i : Insn) × (fetch cref p ≡ some i) × (fetch cs p ≡ some i) × (stepOk cls9 9 cs cs (a k) (a (suc k)) (a k) (a 0) (a k) p i ≡ true)
+    → (i : Insn) × (fetch cref p ≡ some i) × (fetch cs p ≡ some i) × (stepOk cls9 9 cs cref (a k) (a (suc k)) (a k) (a 0) (a k) p i ≡ true)
   lowAt L k p l lo hi =
     let m = mono cs a N L.hL (suc k) (N - suc k) omega in
+    let pN : p < a N = std.Path.subst (λ z. p < a z) (let e : suc k + (N - suc k) ≡ N = omega in e) (omega (hi, m)) in
     let r = chkR-at cls9 9 cs cs (a k) (a (suc k)) (a k) (a 0) (a k) p (chkLow-at cs a N k L.hL l).1 lo hi in
-    (r.0, L.low p (std.Path.subst (λ z. p < a z) (let e : suc k + (N - suc k) ≡ N = omega in e) (omega (hi, m))) ∙ r.1, r.1, r.2)
+    (r.0, L.low p pN ∙ r.1, r.1, stepOk-agr cls9 9 cs cs cref (a k) (a (suc k)) (a k) (a 0) (a k) p r.0 (agr-low L p (omega pN)) r.2)
 
   pub bodyAt : Lay cs cref c a N → (p : ℕ) → a N ≤ p → p < a N + length c
     → (i : Insn) × (fetch cref p ≡ some i) × (fetch cs p ≡ some (svm.sBPF.Proc.rn i))
-      × (stepOk ok9 10 cs (dsB (a N) c) (a N) (a N + length c) (a N + length c) (a 0) (a N) p i ≡ true)
+      × (stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) p i ≡ true)
   bodyAt L p lo hi =
     let r = chkR-at ok9 10 cs (dsB (a N) c) (a N) (a N + length c) (a N + length c) (a 0) (a N) p L.hB lo hi in
-    let f = L.body p lo hi ∙ r.1 in (r.0, f, L.ren p r.0 lo hi f, r.2)
+    let f = L.body p lo hi ∙ r.1 in
+    (r.0, f, L.ren p r.0 lo hi f, stepOk-agr ok9 10 cs (dsB (a N) c) cref (a N) (a N + length c) (a N + length c) (a 0) (a N) p r.0 (agr-body L p (omega hi)) r.2)
 
   -- a callx of the reference follows a lddw2
   pub cx-L2 : Lay cs cref c a N → (q d : ℕ) → a 0 ≤ q → q < a N + length c → fetch cref q ≡ some (svm.sBPF.Isa.callx d)
     → svm.sBPF.Proc.isO svm.sBPF.Proc.isL2 (fetch cref (q - 1)) ≡ true
-  unfolding svm.sBPF.Proc.isL2
   cx-L2 L q d lo hi f = bcase (ltb q (a N))
     (λ lt. let qlt = (native.Bool.ltb-eq-true_iff _ _).0 lt in
       let k = lookup cs a N L.hL N q omega lo qlt in
       let r = lowAt L k.0 q (omega k.1) k.2 k.3 in
-      let ei : r.0 ≡ svm.sBPF.Isa.callx d = some-inj (sym r.1 ∙ f) in
-      let x = cxu cls9 9 cs cs (a k.0) (a (suc k.0)) (a k.0) (a 0) (a k.0) q d (std.Path.subst (λ i. stepOk cls9 9 cs cs (a k.0) (a (suc k.0)) (a k.0) (a 0) (a k.0) q i ≡ true) ei r.3) in
-      ap (svm.sBPF.Proc.isO svm.sBPF.Proc.isL2) (L.low (q - 1) (omega qlt)) ∙ x.l2)
-    (λ ge. let qge = (native.Bool.ltb-eq-false_iff _ _).0 ge in
-      let r = bodyAt L q qge hi in
-      let ei : r.0 ≡ svm.sBPF.Isa.callx d = some-inj (sym r.1 ∙ f) in
-      let x = cxu ok9 10 cs (dsB (a N) c) (a N) (a N + length c) (a N + length c) (a 0) (a N) q d
-        (std.Path.subst (λ i. stepOk ok9 10 cs (dsB (a N) c) (a N) (a N + length c) (a N + length c) (a 0) (a N) q i ≡ true) ei r.3) in
-      bcase (ltb (q - 1) (a N))
-        (λ lt2. svm.sBPF.CorrectI.ff (std.Path.subst (λ o. svm.sBPF.Proc.isO svm.sBPF.Proc.isL2 o ≡ true) (fetch-rep-lt (a N) (q - 1) exit c ((native.Bool.ltb-eq-true_iff _ _).0 lt2)) x.l2))
-        (λ ge2. ap (svm.sBPF.Proc.isO svm.sBPF.Proc.isL2) (L.body (q - 1) ((native.Bool.ltb-eq-false_iff _ _).0 ge2) omega) ∙ x.l2))
+      (cxu cls9 9 cs cref (a k.0) (a (suc k.0)) (a k.0) (a 0) (a k.0) q d (std.Path.subst (λ i. stepOk cls9 9 cs cref (a k.0) (a (suc k.0)) (a k.0) (a 0) (a k.0) q i ≡ true) (some-inj (sym r.1 ∙ f)) r.3)).l2)
+    (λ ge. let r = bodyAt L q ((native.Bool.ltb-eq-false_iff _ _).0 ge) hi in
+      (cxu ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) q d
+        (std.Path.subst (λ i. stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) q i ≡ true) (some-inj (sym r.1 ∙ f)) r.3)).l2)

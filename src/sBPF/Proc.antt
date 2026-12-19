@@ -331,6 +331,10 @@ unfoldable pub ldV : std.Option.Option Insn → std.Option.Option ℕ
 ldV (std.Option.some (lddw d v)) = cond (eqb d 1) (std.Option.some (v % svm.sBPF.Isa.U64)) std.Option.none
 ldV o = std.Option.none
 
+pub ldV-n : ldV std.Option.none ≡ std.Option.none
+unfolding ldV
+ldV-n = refl
+
 -- a landing pc: never a site's callx (a callx runs only after its lddw r1; landing on a lddw2 faults)
 abbrev pub landOk : List Insn → ℕ → Bool
 landOk cs q = not (isO isCallx (fetch cs q))
