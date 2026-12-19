@@ -7,6 +7,7 @@ from native.Bool use leb, ltb, eqb, eqb-eq-true_iff
 from native.List use length, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Db, Ix, Res, ok, err, bind, put, setData, upd, mem, guard
 from svm.Contract use Eff, wfield, wlam, wzero, apply, apply1, step
@@ -69,3 +70,62 @@ token-bl ix d e h = svm.sBPF.Tail.by-cases (eqb (rd1 ix) 12)
   where
     rd1 : Ix → ℕ
     rd1 ix = svm.Bytes.rd 1 ix.ixd 0
+
+-- ---- the CPI boundary (svm.Cpi.invoke's okAll / restrict) from where the callee wrote
+pub beqL-refl : (xs : List ℕ) → svm.Cpi.beqL xs xs ≡ true
+unfolding svm.Cpi.beqL
+beqL-refl [] = refl
+beqL-refl (x ∷ xs) = rw (svm.Account.eqb-refl x) (beqL-refl xs)
+
+-- the callee changed only accounts passed writable that `me` does not own
+abbrev pub FPW : Ix → ℕ → Db → Db → Type 0
+FPW cix me d e = (k : ℕ) → (e k ≡ d k) ⊎ ((mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((d k).owner ≡ me → ⊥))
+
+pub okChange-fpw : (cid me : ℕ) (w : Bool) (a b : svm.Account.Account) → (b ≡ a) ⊎ ((w ≡ true) × (a.owner ≡ me → ⊥)) → svm.Cpi.okChange cid me w a b ≡ true
+unfolding svm.Cpi.okChange
+okChange-fpw cid me w a b (inl e) = rw (e, svm.Account.eqb-refl a.lamports, svm.Account.eqb-refl a.owner, beqL-refl a.bytes) refl
+okChange-fpw cid me w a b (inr z) = svm.sBPF.Tail.by-cases (eqb a.lamports b.lamports && eqb a.owner b.owner && svm.Cpi.beqL a.bytes b.bytes)
+  (λ q. rw q refl) (λ q. rw (q, z.0, (native.Bool.eqb-eq-false_iff a.owner me).1 z.1) refl)
+
+pub okAll-fpw : (cid me : ℕ) (ks w : List ℕ) (cix : Ix) (d e : Db) → FPW cix me d e
+  → ((k : ℕ) → mem k ks ≡ true → mem k cix.writable ≡ mem k w) → svm.Cpi.okAll cid me ks w d e ≡ true
+unfolding svm.Cpi.okAll
+okAll-fpw cid me [] w cix d e f hw = refl
+okAll-fpw cid me (k ∷ ks) w cix d e f hw =
+  rw (okChange-fpw cid me (mem k w) (d k) (e k) (go (f k)),
+      okAll-fpw cid me ks w cix d e f (λ j m. hw j (unfold mem in rw m (std.Bool.or-true _)))) refl
+  where
+    go : (e k ≡ d k) ⊎ ((mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((d k).owner ≡ me → ⊥)) → (e k ≡ d k) ⊎ ((mem k w ≡ true) × ((d k).owner ≡ me → ⊥))
+    go (inl x) = inl x
+    go (inr z) = inr (sym (hw k (unfold mem in rw (svm.Account.eqb-refl k) refl)) ∙ z.1, z.2)
+
+pub restrict-fpw : (cix : Ix) (me : ℕ) (d e : Db) → FPW cix me d e → svm.Cpi.restrict cix.accs d e ≡ e
+unfolding svm.Cpi.restrict
+restrict-fpw cix me d e f = std.Path.fun_ext (λ k. svm.sBPF.Tail.by-cases (mem k cix.accs) (λ m. rw m refl) (λ m. rw m (go k m (f k))))
+  where
+    go : (k : ℕ) → mem k cix.accs ≡ false → (e k ≡ d k) ⊎ ((mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((d k).owner ≡ me → ⊥)) → d k ≡ e k
+    go k m (inl x) = sym x
+    go k m (inr z) = absurd (std.Path.subst (λ b. cond b svm.sBPF.Isa.One ⊥) (sym z.0 ∙ m) svm.sBPF.Isa.u0)
+
+-- the boundary premise of a CPI whose callee is known to write as FPW says
+pub boundary-fpw : (cix : Ix) (me : ℕ) (d e : Db) → FPW cix me d e
+  → (svm.Cpi.okAll cix.prog me cix.accs cix.writable d e ≡ true) × (svm.Cpi.restrict cix.accs d e ≡ e)
+boundary-fpw cix me d e f = (okAll-fpw cix.prog me cix.accs cix.writable cix d e f (λ k m. refl), restrict-fpw cix me d e f)
+
+pub fpw-refl : (cix : Ix) (me : ℕ) (d : Db) → FPW cix me d d
+fpw-refl cix me d k = inl refl
+
+pub fpw-trans : (cix : Ix) (me : ℕ) (a b c : Db) → BL a b → FPW cix me a b → FPW cix me b c → FPW cix me a c
+fpw-trans cix me a b c bl f1 f2 k = go (f1 k) (f2 k)
+  where
+    go : (b k ≡ a k) ⊎ ((mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((a k).owner ≡ me → ⊥))
+      → (c k ≡ b k) ⊎ ((mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((b k).owner ≡ me → ⊥))
+      → (c k ≡ a k) ⊎ ((mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((a k).owner ≡ me → ⊥))
+    go x (inr z) = inr (z.0, z.1, λ o. z.2 (ap (λ y. y.owner) ((bl k).0) ∙ o))
+    go (inl x) (inl y) = inl (y ∙ x)
+    go (inr z) (inl y) = inr z
+
+-- from a footprint: keys outside it unchanged; keys in it passed writable, not owned by `me`
+pub fpw-foot : (cix : Ix) (me : ℕ) (ks : List ℕ) (d e : Db) → ((k : ℕ) → mem k ks ≡ false → e k ≡ d k)
+  → ((k : ℕ) → mem k ks ≡ true → (mem k cix.accs ≡ true) × (mem k cix.writable ≡ true) × ((d k).owner ≡ me → ⊥)) → FPW cix me d e
+fpw-foot cix me ks d e fr hk k = svm.sBPF.Tail.by-cases (mem k ks) (λ m. inr (hk k m)) (λ m. inl (fr k m))
