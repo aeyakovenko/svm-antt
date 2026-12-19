@@ -2,4 +2,6 @@
 pub mod Common
 pub mod Vault
 pub mod Life
+pub mod Oracle
 pub mod Main
+pub mod Measure

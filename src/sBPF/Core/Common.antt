@@ -4,8 +4,9 @@
 -- Kernels.lean `checkDexVaultAndMint`). Each fragment is a list of `req`s in the Lean order.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌/◌
 from std.List use List, [], ◌∷◌, ◌++◌
-from svm.sBPF.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, signer, writable, keq, bin, kw, kKey, kOwner, kProg, kFld, oadd, oor, ceq, skip, set, wfld, loop
-from svm.sBPF.Examples use req
+from svm.sBPF.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, signer, writable, keq, bin, kw, kKey, kOwner, kProg, kFld, oadd, osub, omul, odiv, oor, ceq, skip, set, ite, wfld, loop
+from svm.sBPF.Examples use req, seqs
+from svm.sBPF.Opt.MulDivF use mulDivF
 from svm.sBPF.Ins use vnot, vand, vor, vle, veq, vne, vlt, noCarry
 
 -- ---- error codes. ProgramError builtins are n << 32; Percolator's own codes are PErr (>= 100).
@@ -43,6 +44,12 @@ abbrev pub invalidInstruction : ℕ
 invalidInstruction = 123
 abbrev pub dexMismatch : ℕ
 dexMismatch = 127
+abbrev pub oracleClamp : ℕ
+oracleClamp = 104
+abbrev pub oiLimitExceeded : ℕ
+oiLimitExceeded = 114
+abbrev pub oracleSameSlot : ℕ
+oracleSameSlot = 126
 abbrev pub oracleNotStale : ℕ
 oracleNotStale = 105
 abbrev pub ownerMismatch : ℕ
@@ -80,6 +87,24 @@ SIDE_LONG = 1
 abbrev pub MAX_LEGS : ℕ
 MAX_LEGS = 8
 
+-- ---- protocol scales (Percolator/Layout.lean)
+abbrev pub POS_SCALE : ℕ
+POS_SCALE = 1000000
+abbrev pub BPS_DEN : ℕ
+BPS_DEN = 10000
+abbrev pub K_SCALE : ℕ
+K_SCALE = 10000
+abbrev pub MAX_PRICE : ℕ
+MAX_PRICE = 1000000000000
+abbrev pub MAX_MKT_NOTIONAL : ℕ
+MAX_MKT_NOTIONAL = 100000000000000000
+abbrev pub SLOTS_PER_8H : ℕ
+SLOTS_PER_8H = 72000
+abbrev pub PREM_ZERO : ℕ
+PREM_ZERO = 0x4000000000000000
+abbrev pub U64MAX : ℕ
+U64MAX = 18446744073709551615
+
 -- ---- layouts (Percolator/Layout.lean)
 abbrev pub DEX_SIZE : ℕ
 DEX_SIZE = 136
@@ -112,10 +137,16 @@ abbrev pub M_marketId : ℕ
 M_marketId = 8
 abbrev pub M_dex : ℕ
 M_dex = 16
+abbrev pub M_oracleAuth : ℕ
+M_oracleAuth = 48
+abbrev pub M_markPrice : ℕ
+M_markPrice = 80
 abbrev pub M_lastOracleSlot : ℕ
 M_lastOracleSlot = 88
 abbrev pub M_maxStaleness : ℕ
 M_maxStaleness = 112
+abbrev pub M_maxMoveBps : ℕ
+M_maxMoveBps = 160
 abbrev pub M_realizedPool : ℕ
 M_realizedPool = 176
 abbrev pub M_insurance : ℕ
@@ -130,12 +161,20 @@ abbrev pub M_rawBasisLong : ℕ
 M_rawBasisLong = 224
 abbrev pub M_rawBasisShort : ℕ
 M_rawBasisShort = 232
+abbrev pub M_kLong : ℕ
+M_kLong = 256
+abbrev pub M_kShort : ℕ
+M_kShort = 264
 abbrev pub M_resolvedNum : ℕ
 M_resolvedNum = 272
 abbrev pub M_resolvedDen : ℕ
 M_resolvedDen = 280
 abbrev pub M_activeLegs : ℕ
 M_activeLegs = 288
+abbrev pub M_fundingCfg : ℕ
+M_fundingCfg = 344
+abbrev pub M_premiumEwma : ℕ
+M_premiumEwma = 352
 abbrev pub M_insFronted : ℕ
 M_insFronted = 360
 abbrev pub M_rewardAccrued : ℕ
@@ -263,3 +302,23 @@ addF t i o v = [ set t (dat i 8 (lit o)), req (noCarry (loc t) v) E_OVERFLOW, wf
 
 abbrev pub subF : ℕ → ℕ → ℕ → Val → List Prog
 subF t i o v = [ set t (dat i 8 (lit o)), req (vle v (loc t)) E_OVERFLOW, wfld i 8 (lit o) (bin svm.sBPF.Prog.osub (loc t) v) ]
+
+-- ---- 128-bit arithmetic (lean-svm `LeanSVM/Math.lean`). Operand and result locals must be below 20
+-- (mulDivF keeps exactly those; it uses 20 .. 55 as scratch).
+-- `mulDiv64`: dst := floor(a * b / d); arithmeticOverflow when d = 0 or the quotient needs more than 64 bits
+abbrev pub mulDiv : ℕ → ℕ → ℕ → ℕ → Prog
+mulDiv a b d dst = mulDivF a b d dst E_OVERFLOW
+
+-- `mulDiv64Ceil`: dst := ceil(a * b / d), the same failures, and arithmeticOverflow when the ceiling is
+-- 2^64. Lean tests the remainder as `q * d == a * b` in wrapping arithmetic (or `(a * b) % d == 0` when
+-- both fit 32 bits); both say "no remainder", since the remainder is below d < 2^64.
+abbrev pub mulDivCeil : ℕ → ℕ → ℕ → ℕ → Prog
+mulDivCeil a b d dst = seqs
+  [ mulDivF a b d dst E_OVERFLOW
+  , ite (veq (bin omul (loc dst) (loc d)) (bin omul (loc a) (loc b))) skip
+      (seqs [ req (vne (loc dst) (lit U64MAX)) E_OVERFLOW, set dst (bin oadd (loc dst) (lit 1)) ]) ]
+
+-- lean-svm `checkedMul64`: dst := a * b, arithmeticOverflow when it wraps
+abbrev pub checkedMul : ℕ → ℕ → ℕ → Prog
+checkedMul a b dst = ite (veq (loc a) (lit 0)) (set dst (lit 0))
+  (seqs [ set dst (bin omul (loc a) (loc b)), req (veq (bin odiv (loc dst) (loc a)) (loc b)) E_OVERFLOW ])
