@@ -36,6 +36,51 @@ pub fn snap_ins(elf: &[u8], ins_mod_elf: &[u8], out: &str) {
     let lp = seed_kp("owner");
     e.svm.airdrop(&lp.pubkey(), 10_000_000_000).unwrap();
     let lp_tok = create_tok_acc(&mut e.svm, &e.mint, &lp.pubkey(), 1_000 * POS_SCALE);
+    // markets whose insuranceAuth is a not-yet-created pool PDA (the InitPool cases), delay 0 and 100
+    let funder = seed_kp("funder");
+    e.svm.airdrop(&funder.pubkey(), 10_000_000_000).unwrap();
+    let mut pre = Vec::new();
+    for delay in [0u64, 100] {
+        let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        let (pool, bump) = derive_ins_pool_with_delay(&ins_prog, &mkt, 160, delay);
+        send_ok(&mut e.svm,
+            ix_create_market_full_ins(e.prog_id, e.dex, mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 500, 100, 50, 74, 1_000_000 * POS_SCALE, 10, 50, 1, Some(e.admin.pubkey()), 0, None, Some(pool)),
+            &e.payer, &[&e.payer, &e.admin]);
+        pre.push(format!("\"pre{}\": {{\"bump\": {}, \"accounts\": {}}}", delay, bump,
+            dump(&e.svm, &[("pool", pool), ("funder", funder.pubkey()), ("mkt", mkt), ("dex", e.dex), ("mint", e.mint), ("perc", e.prog_id)])));
+    }
+    // pool variants: (kind, delay) with a first deposit, and a RequestWithdraw when delay > 0
+    let mut vars = Vec::new();
+    for (kind, delay) in [(0u8, 100u64), (1u8, 0u64), (1u8, 100u64)] {
+        let mkt = create_prog_acc(&mut e.svm, &e.prog_id, MKT_SIZE);
+        let (vpool, vbump) = derive_pool_kind(&ins_prog, &mkt, 160, delay, kind);
+        let cix = if kind == 0 {
+            ix_create_market_full_ins(e.prog_id, e.dex, mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 500, 100, 50, 74, 1_000_000 * POS_SCALE, 10, 50, 1, Some(e.admin.pubkey()), 0, None, Some(vpool))
+        } else {
+            ix_create_market_full_buf(e.prog_id, e.dex, mkt, e.mint, e.oracle.pubkey(), e.admin.pubkey(),
+                100 * POS_SCALE, 1000, 500, 100, 50, 74, 1_000_000 * POS_SCALE, 10, 50, 1, Some(e.admin.pubkey()), 0, None, None, Some(vpool))
+        };
+        send_ok(&mut e.svm, cix, &e.payer, &[&e.payer, &e.admin]);
+        send_ok(&mut e.svm, ix_ins_init_pool_kind(ins_prog, vpool, e.payer.pubkey(), mkt, e.dex, e.mint, e.prog_id, vbump, 160, 2_500_000, delay, kind),
+            &e.payer, &[&e.payer]);
+        let vrk = Keypair::new();
+        create_prog_acc_at(&mut e.svm, vrk.pubkey(), &ins_prog, INS_REC_SIZE);
+        send_ok(&mut e.svm,
+            ix_ins_deposit_signed(ins_prog, vpool, vrk.pubkey(), lp.pubkey(), e.dex, mkt, lp_tok, e.mint, e.dex_vault, TOKEN_PROGRAM_ID, e.prog_id, 100 * POS_SCALE),
+            &e.payer, &[&e.payer, &vrk, &lp]);
+        let vroles = vec![("pool", vpool), ("receipt", vrk.pubkey()), ("owner", lp.pubkey()), ("dex", e.dex), ("mkt", mkt), ("srcTok", lp_tok),
+            ("mint", e.mint), ("vault", e.dex_vault), ("tokProg", TOKEN_PROGRAM_ID), ("perc", e.prog_id)];
+        let dep = dump(&e.svm, &vroles);
+        let slot0: solana_clock::Clock = e.svm.get_sysvar();
+        let mut req = String::from("null");
+        if delay > 0 {
+            send_ok(&mut e.svm, ix_ins_request_withdraw(ins_prog, vpool, vrk.pubkey(), lp.pubkey(), mkt, 3_000_000), &e.payer, &[&e.payer, &lp]);
+            req = dump(&e.svm, &vroles);
+        }
+        vars.push(format!("\"var_k{}_d{}\": {{\"slot\": {}, \"deposited\": {}, \"requested\": {}}}", kind, delay, slot0.slot, dep, req));
+    }
     let (btc, pool) = e.create_market_with_ins_module(ins_prog, 160, 100 * POS_SCALE, 10, 1000, 500, 100, 50, 400, None);
     let rk = seed_kp("receipt");
     create_prog_acc_at(&mut e.svm, rk.pubkey(), &ins_prog, INS_REC_SIZE);
@@ -50,8 +95,8 @@ pub fn snap_ins(elf: &[u8], ins_mod_elf: &[u8], out: &str) {
     );
     let dep = dump(&e.svm, &roles(rk.pubkey()));
     let clock2: solana_clock::Clock = e.svm.get_sysvar();
-    let j = format!("{{\"fresh\": {}, \"deposited\": {}, \"slot\": {}, \"slot2\": {}, \"deposit_cu\": {}, \"cooldown\": 160, \"kind\": 0}}",
-        fresh, dep, clock.slot, clock2.slot, pre_cu);
+    let j = format!("{{\"fresh\": {}, \"deposited\": {}, \"slot\": {}, \"slot2\": {}, \"deposit_cu\": {}, \"cooldown\": 160, \"kind\": 0, {}}}",
+        fresh, dep, clock.slot, clock2.slot, pre_cu, pre.into_iter().chain(vars.into_iter()).collect::<Vec<_>>().join(", "));
     std::fs::write(out, j).unwrap();
     println!("snapshot written: {} (first deposit {} CU)", out, pre_cu);
 }

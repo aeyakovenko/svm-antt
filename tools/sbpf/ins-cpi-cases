@@ -11,7 +11,7 @@ def acc(st, n, signer=False, writable=False, data=None, owner=None, lamports=Non
     a = st[n]
     d = {"name": n, "owner": "hex:" + (owner or a["owner"]), "lamports": lamports or a["lamports"],
          "data": data if data is not None else a["data"], "signer": signer, "writable": writable}
-    if n not in ("owner", "receipt"):
+    if n != "owner" and not (n == "receipt" and a["key"] == SEEDED_RECEIPT):
         d["key"] = "hex:" + a["key"]
     return d
 
@@ -33,6 +33,7 @@ def case(name, st, data, rsig=False, metas=None, over=None, drop=None, slot=None
               "clock": {"slot": slot or snap["slot2"] + 400, "unix_timestamp": 1700000000}})
 
 F, D = snap["fresh"], snap["deposited"]
+SEEDED_RECEIPT = F["receipt"]["key"]
 dep = lambda amt, mn=None: bytes([1]) + u64(amt) + (u64(mn) if mn is not None else b"")
 # ---- Deposit
 case("dep-ok-fresh", F, dep(100_000_000), rsig=True)
@@ -81,6 +82,30 @@ case("wd-e-dex-ro", D, wd(1000), over={"dex": {"writable": False}})
 case("wd-e-vault-ro", D, wd(1000), over={"vault": {"writable": False}})
 case("wd-e-tokprog", D, wd(1000), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + "11" * 32, "perc"])
 case("wd-ok-dead-ro", D, wd(1000), over={"mkt": {"owner": "00" * 32}, "dex": {"writable": False}})
+
+# ---- pool variants made by the Lean binaries: buffer pools, withdraw delays with a matured request
+V0, B0, B1 = snap["var_k0_d100"], snap["var_k1_d0"], snap["var_k1_d100"]
+slot = lambda v: v["slot"] + 400
+case("var-dep-buf", B0["deposited"], dep(50_000_000), slot=slot(B0))
+case("var-wd-buf", B0["deposited"], wd(1000), slot=slot(B0))
+case("var-wd-buf-all", B0["deposited"], wd(int.from_bytes(bytes.fromhex(B0["deposited"]["receipt"]["data"])[8:16], "little")), slot=slot(B0))
+case("var-wd-delay-full", V0["requested"], wd(3_000_000), slot=slot(V0))
+case("var-wd-delay-part", V0["requested"], wd(1_000_000), slot=slot(V0))
+case("var-wd-delay-notreq", V0["deposited"], wd(1000), slot=slot(V0))
+case("var-wd-delay-over", V0["requested"], wd(3_000_001), slot=slot(V0))
+case("var-wd-bufdelay", B1["requested"], wd(2_000_000), slot=slot(B1))
+case("var-dep-bufdelay", B1["requested"], dep(7_000_000), slot=slot(B1))
+def rq(name, st, data, sl):
+    a = lambda n, s_, w: acc(st, n, signer=s_, writable=w)
+    C.append({"name": name, "data": data.hex(), "accounts": [a("pool", False, False), a("receipt", False, True), a("owner", True, False), a("mkt", False, False)],
+              "metas": ["pool", "receipt", "owner", "mkt"], "programs": [], "clock": {"slot": sl, "unix_timestamp": 1700000000}})
+rq("var-req-buf", B1["deposited"], bytes([4]) + u64(1000), slot(B1))
+rq("var-req-ins", V0["deposited"], bytes([4]) + u64(12345), slot(V0))
+def cx(name, st, sl):
+    C.append({"name": name, "data": "05", "accounts": [acc(st, "receipt", writable=True), acc(st, "owner", signer=True)],
+              "metas": ["receipt", "owner"], "programs": [], "clock": {"slot": sl, "unix_timestamp": 1700000000}})
+cx("var-cancel-ins", V0["requested"], slot(V0))
+cx("var-cancel-buf", B1["requested"], slot(B1))
 
 # ---- InitPool (op 0), on markets whose insuranceAuth is the pool PDA (made by the Lean Core, pool not created)
 def icase(name, pre, data, metas=None, over=None, drop=None, payer_sig=True):
