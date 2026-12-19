@@ -9,6 +9,7 @@ from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Bytes use wr, le, rd
+from svm.Account use Db, Ix, key, nAccs, isDup, Res, ok, err, bind
 
 -- ---- bytes of a write
 pub get-wr-out : (n : ℕ) (d : List ℕ) (o v i : ℕ) → (i < o) ⊎ (o + n ≤ i) → get_or (wr n d o v) i 0 ≡ get_or d i 0
@@ -38,3 +39,88 @@ take-wr (suc n) d o v h =
   let g : get_or L o 0 ≡ v % 256 = get-wr-out n d1 (suc o) (v / 256) o (inl omega) ∙ get_or-set_same d o (v % 256) 0 omega in
   ap (take (suc n)) (drop-get L o (rw lL omega))
   ∙ rw (g, take-wr n d1 (suc o) (v / 256) (rw l1 omega)) (sym (le-suc n v))
+
+-- a read of [p, p+w) misses a write of [o, o+n) outside it
+pub td-set : (w p o x : ℕ) (d : List ℕ) → (p + w ≤ o) ⊎ (o < p) → take w (drop p (set d o x)) ≡ take w (drop p d)
+td-set w p o x d (inl h) =
+  let e : o ≡ p + (o - p) = omega h in
+  ap (λ z. take w (drop p (set d z x))) e ∙ ap (take w) (native.List.drop-set-add p d (o - p) x)
+  ∙ native.List.take-set_of_le w (drop p d) (o - p) x (omega h)
+td-set w p o x d (inr h) = ap (take w) (native.List.drop-set_of_lt p d o x h)
+
+pub td-wr : (w p n : ℕ) (d : List ℕ) (o v : ℕ) → (p + w ≤ o) ⊎ (o + n ≤ p) → take w (drop p (wr n d o v)) ≡ take w (drop p d)
+unfolding wr
+td-wr w p zero d o v h = refl
+td-wr w p (suc n) d o v h = td-wr w p n (set d o (v % 256)) (suc o) (v / 256) (omega h) ∙ td-set w p o (v % 256) d (omega h)
+
+-- ---- the seed area the code writes (CpiEnc.sdW): value slots at SLB + 8 n, slice entries at SVB + 16 k
+abbrev pub OutSd : ℕ → ℕ → ℕ → ℕ → Type 0
+OutSd p w k n = (p + w ≤ svm.sBPF.Compile.SLB + 8 * n) ⊎ ((svm.sBPF.Compile.SVB ≤ p) × (p + w ≤ svm.sBPF.Compile.SVB + 16 * k)) ⊎ (svm.sBPF.Compile.SGB ≤ p)
+
+pub sdW-keep : (X : svm.sBPF.Sim.Ctx) (L : svm.sBPF.Prog.Loc) (k n : ℕ) (sd : List svm.sBPF.Prog.Seed) (S : List ℕ) (p w : ℕ)
+  → k + length sd ≤ 8 → n + length sd ≤ 8 → OutSd p w k n
+  → take w (drop p (svm.sBPF.CpiEnc.sdW X L k n sd S)) ≡ take w (drop p S)
+unfolding svm.sBPF.CpiEnc.sdW
+sdW-keep X L k n [] S p w hk hn h = refl
+sdW-keep X L k n (svm.sBPF.Prog.sVal v ∷ sd) S p w hk hn h =
+  let S1 = wr 8 S (svm.sBPF.Compile.SLB + 8 * n) (svm.sBPF.CpiEnc.svv L v) in
+  let S2 = wr 8 S1 (svm.sBPF.Compile.SVB + 16 * k) (8589934592 + (svm.sBPF.Compile.SLB + 8 * n)) in
+  sdW-keep X L (suc k) (suc n) sd _ p w (omega hk) (omega hn) (omega h)
+  ∙ td-wr w p 8 S2 _ 8 (omega (h, hk, hn)) ∙ td-wr w p 8 S1 _ _ (omega (h, hk, hn)) ∙ td-wr w p 8 S _ _ (omega (h, hk, hn))
+sdW-keep X L k n (svm.sBPF.Prog.sKey a ∷ sd) S p w hk hn h =
+  let S1 = wr 8 S (svm.sBPF.Compile.SVB + 16 * k) (svm.sBPF.Sim.tblv X a + 8) in
+  sdW-keep X L (suc k) n sd _ p w (omega hk) (omega hn) (omega h)
+  ∙ td-wr w p 8 S1 _ 32 (omega (h, hk, hn)) ∙ td-wr w p 8 S _ _ (omega (h, hk, hn))
+sdW-keep X L k n (svm.sBPF.Prog.sFld a f fw ∷ sd) S p w hk hn h =
+  let S1 = wr 8 S (svm.sBPF.Compile.SVB + 16 * k) (svm.sBPF.Sim.tblv X a + (88 + f)) in
+  sdW-keep X L (suc k) n sd _ p w (omega hk) (omega hn) (omega h)
+  ∙ td-wr w p 8 S1 _ fw (omega (h, hk, hn)) ∙ td-wr w p 8 S _ _ (omega (h, hk, hn))
+sdW-keep X L k n (svm.sBPF.Prog.sIxd o fw ∷ sd) S p w hk hn h = refl
+
+pub ffs : {A : Type 0} → false ≡ true → A
+ffs h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+
+-- a data field of account a, read through its table entry
+pub fld-rdV : (X : svm.sBPF.Sim.Ctx) (db : Db) (m : svm.sBPF.Isa.Mem) (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (fc : ℕ → ℕ → Bool → ℕ) (a f w : ℕ)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → m.input ≡ svm.Serial.image X.ix db → a < nAccs X.ix
+  → f + w ≤ length (X.db0 (key X.ix a)).bytes
+  → ((o w : ℕ) (st : Bool) → inOk o w st ≡ svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog o w st)
+  → svm.Runtime.sBPFHost.rdV ro inOk fc m (svm.sBPF.Sim.tblv X a + (88 + f)) w
+    ≡ ok (take w (drop (svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X a) + 88 + f) m.input))
+fld-rdV X db m ro inOk fc a f w wx sm im ha hf io =
+  let x = svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X a) in
+  let fo = svm.sBPF.Layout.first-of X.ix a ha in
+  let si = svm.sBPF.Layout.slot-in X.ix X.db0 (svm.sBPF.Correct.fi X a) fo.0 fo.2 in
+  let li = svm.sBPF.Layout.length-image X.ix X.db0 in
+  let bt = svm.sBPF.CpiEnc.tbl-lt X a wx ha in
+  let hf' : f + w ≤ length (X.db0 (key X.ix (svm.sBPF.Correct.fi X a))).bytes = rw fo.1 hf in
+  let ln : length m.input ≡ length (svm.Serial.image X.ix X.db0) = ap length im ∙ svm.sBPF.Correct.len-image-eq X db sm in
+  let ft : svm.Runtime.sBPFHost.fits m.input (x + 88 + f) w ≡ true = (native.Bool.leb-eq-true_iff _ _).1 (rw ln (omega (si, li, hf'))) in
+  let ok2 : inOk (x + 88 + f) w false ≡ true = io _ w false ∙ svm.sBPF.Layout.inOk-data X.ix X.db0 X.ix.prog (svm.sBPF.Correct.fi X a) f w false fo.0 fo.2 hf' (λ z. ffs z) in
+  std.Path.subst (λ q. svm.Runtime.sBPFHost.rdV ro inOk fc m q w ≡ ok (take w (drop (x + 88 + f) m.input)))
+    (let z : 17179869184 + (x + 88 + f) ≡ svm.sBPF.Sim.tblv X a + (88 + f) = unfold svm.sBPF.Sim.tblv in omega in z)
+    (svm.sBPF.CpiDec.rdV-in ro inOk fc m (x + 88 + f) w (omega (bt, si, li, hf', ln)) ∙ rw (ft, ok2) refl)
+
+-- reads inside an agreeing prefix agree
+pub td-prefix : (N p w : ℕ) (a b : List ℕ) → take N a ≡ take N b → p + w ≤ N → take w (drop p a) ≡ take w (drop p b)
+td-prefix N p w a b h hw =
+  let mn : Prim.Native.Nat.min w (N - p) ≡ w = native.Nat.min-eq_left {n = w} {m = N - p} (omega hw) in
+  let g : (l : List ℕ) → take w (drop p l) ≡ take w (drop p (take N l)) = λ l.
+    sym (ap (take w) (native.List.drop-take p N l) ∙ native.List.take-take w (N - p) (drop p l) ∙ ap (λ z. take z (drop p l)) mn) in
+  g a ∙ ap (λ l. take w (drop p l)) h ∙ sym (g b)
+
+-- ---- the seeds' model bytes: a value's 8 little-endian bytes, an account's key, a data field
+unfoldable pub seedB : svm.sBPF.Sim.Ctx → Db → svm.sBPF.Prog.Loc → List svm.sBPF.Prog.Seed → List (List ℕ)
+seedB X db L [] = []
+seedB X db L (svm.sBPF.Prog.sVal v ∷ sd) = le 8 (svm.sBPF.CpiEnc.svv L v) ∷ seedB X db L sd
+seedB X db L (svm.sBPF.Prog.sKey a ∷ sd) = le 32 (key X.ix a) ∷ seedB X db L sd
+seedB X db L (svm.sBPF.Prog.sFld a f w ∷ sd) = take w (drop f (db (key X.ix a)).bytes) ∷ seedB X db L sd
+seedB X db L (svm.sBPF.Prog.sIxd o w ∷ sd) = []
+
+-- the seeds name accounts of the instruction, and data fields inside them
+unfoldable pub SdIn : svm.sBPF.Sim.Ctx → List svm.sBPF.Prog.Seed → Type 0
+SdIn X [] = svm.sBPF.Isa.One
+SdIn X (svm.sBPF.Prog.sVal v ∷ sd) = SdIn X sd
+SdIn X (svm.sBPF.Prog.sKey a ∷ sd) = (a < nAccs X.ix) × SdIn X sd
+SdIn X (svm.sBPF.Prog.sFld a f w ∷ sd) = (a < nAccs X.ix) × (f + w ≤ length (X.db0 (key X.ix a)).bytes) × SdIn X sd
+SdIn X (svm.sBPF.Prog.sIxd o w ∷ sd) = ⊥
