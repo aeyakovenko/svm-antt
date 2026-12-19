@@ -4,6 +4,7 @@ pub mod Facts
 pub mod Keq
 pub mod Expr
 pub mod Fast
+pub mod Pure
 pub mod MulDivF
 pub mod Pipeline
 pub mod Pilot

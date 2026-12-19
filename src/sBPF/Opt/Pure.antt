@@ -1,0 +1,73 @@
+-- Pure local code: statements built from `skip`, `seq`, `set` and `ite` over values built from
+-- literals, locals and binary operations. Such code never fails and changes only the locals it
+-- assigns (`exec-pure`); it is the shape of code whose result is checked afterwards (`Opt.MulDivF`'s
+-- quotient candidate), so its own correctness needs no proof.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, leb-eq-true_iff
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Prog use Val, Prog, Env, Loc, PS, setL, ev, exec, lit, loc, bin, skip, seq, set, ite
+from svm.sBPF.CorrectP use assigns, or-f-l, or-f-r
+
+unfoldable pub pureV : Val → Bool
+pureV (lit n) = true
+pureV (loc n) = true
+pureV (bin op a b) = pureV a && pureV b
+pureV v = false
+
+unfoldable pub pureP : Prog → Bool
+pureP skip = true
+pureP (seq p q) = pureP p && pureP q
+pureP (set n v) = pureV v
+pureP (ite v p q) = pureV v && (pureP p && pureP q)
+pureP p = false
+
+-- every local it assigns is at least K
+unfoldable pub above : ℕ → Prog → Bool
+above K (seq p q) = above K p && above K q
+above K (set n v) = leb K n
+above K (ite v p q) = above K p && above K q
+above K p = true
+
+pub ev-pure : (e : Env) (db : Db) (L : Loc) (v : Val) → pureV v ≡ true → (x : ℕ) × (ev e db L v ≡ ok x)
+unfolding pureV ev
+ev-pure e db L (lit n) h = (n, refl)
+ev-pure e db L (loc n) h = (L n, refl)
+ev-pure e db L (bin op a b) h =
+  let ea = ev-pure e db L a (svm.sBPF.Correct.and-l h) in
+  let eb = ev-pure e db L b (svm.sBPF.Correct.and-r {a = pureV a} h) in
+  (svm.sBPF.Prog.binop op ea.0 eb.0, rw (ea.1, eb.1) refl)
+ev-pure e db L v h = absurd cc
+
+pub exec-pure : (e : Env) (p : Prog) → pureP p ≡ true → (db : Db) (L : Loc) → (L' : Loc) × (exec e p (db, L) ≡ ok (db, L'))
+unfolding pureP exec
+exec-pure e skip h db L = (L, refl)
+exec-pure e (seq p q) h db L =
+  let a = exec-pure e p (svm.sBPF.Correct.and-l h) db L in
+  let b = exec-pure e q (svm.sBPF.Correct.and-r {a = pureP p} h) db a.0 in
+  (b.0, rw a.1 b.1)
+exec-pure e (set n v) h db L = let x = ev-pure e db L v h in (setL L n x.0, rw x.1 refl)
+exec-pure e (ite v p q) h db L =
+  let x = ev-pure e db L v (svm.sBPF.Correct.and-l h) in
+  let r = svm.sBPF.Correct.and-r {a = pureV v} h in
+  go x.0 (eqb x.0 0) refl x.1 (exec-pure e p (svm.sBPF.Correct.and-l r) db L) (exec-pure e q (svm.sBPF.Correct.and-r {a = pureP p} r) db L)
+  where
+    go : (y : ℕ) (d : Bool) → eqb y 0 ≡ d → ev e db L v ≡ ok y → ((L' : Loc) × (exec e p (db, L) ≡ ok (db, L'))) → ((L' : Loc) × (exec e q (db, L) ≡ ok (db, L')))
+      → (L' : Loc) × (bind (ev e db L v) (λ y. cond (eqb y 0) (exec e q (db, L)) (exec e p (db, L))) ≡ ok (db, L'))
+    go y true ed ev1 a b = (b.0, rw (ev1, ed) b.1)
+    go y false ed ev1 a b = (a.0, rw (ev1, ed) a.1)
+exec-pure e p h db L = absurd cc
+
+pub assigns-above : (K : ℕ) (p : Prog) (m : ℕ) → pureP p ≡ true → above K p ≡ true → m < K → assigns p m ≡ false
+unfolding above assigns pureP
+assigns-above K (seq p q) m pp h l =
+  svm.sBPF.Opt.Unroll.or-ff (assigns-above K p m (svm.sBPF.Correct.and-l pp) (svm.sBPF.Correct.and-l h) l)
+    (assigns-above K q m (svm.sBPF.Correct.and-r {a = pureP p} pp) (svm.sBPF.Correct.and-r {a = above K p} h) l)
+assigns-above K (set n v) m pp h l = (native.Bool.eqb-eq-false_iff n m).1 (λ e. let z = (leb-eq-true_iff K n).0 h in absurd omega)
+assigns-above K (ite v p q) m pp h l =
+  let r = svm.sBPF.Correct.and-r {a = pureV v} pp in
+  svm.sBPF.Opt.Unroll.or-ff (assigns-above K p m (svm.sBPF.Correct.and-l r) (svm.sBPF.Correct.and-l h) l)
+    (assigns-above K q m (svm.sBPF.Correct.and-r {a = pureP p} r) (svm.sBPF.Correct.and-r {a = above K p} h) l)
+assigns-above K skip m pp h l = refl
+assigns-above K p m pp h l = absurd cc
