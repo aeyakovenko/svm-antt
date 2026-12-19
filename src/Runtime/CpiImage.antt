@@ -1,0 +1,444 @@
+-- THE CPI WRITE-BACK IS THE IMAGE: when the input image is `Serial.image ix db` and the callee kept
+-- the lengths and executable flags of the accounts it got writable, the machine-level CPI
+-- (`CpiGlue.rtCpi`) leaves exactly `Serial.image ix db'` in memory, `db'` the CPI's result
+-- (`CpiStep.cpiDb`, which is `svm.Cpi.invoke` by `CpiStep.cpiDb-invoke`). This is the image half of
+-- antt-sbf's host clause `CpiOk` for compiled `invoke`.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, eqb-eq-true_iff, leb-eq-true_iff
+from native.List use length, take, drop, length-append, take_left, drop_left, take-append, take_of_length-le
+from std.Bool use Bool, true, false, cond, ◌||◌, ◌&&◌, not
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, le, length-le, drop-app
+from svm.Account use Account, Db, Ix, mem, eqb-refl, key, isSigner, isWritable, isDup, nAccs, ixLen, upd, upd-same, upd-other, nonDup-ne
+from svm.Serial use image, slots, slotAddr, slotHdr, slotTail, fullSlot, bit, slots-at, slotAt-full, slots-cong, slotAt-cong, SameLens, slotAddr-cong, firstIdx, firstIdx-key, mem-get
+from svm.Runtime.CpiGlue use putL, back1, backAll
+from svm.Runtime.CpiStep use View
+from svm.Runtime.Ixn use Out
+
+-- ---- splicing into block lists
+
+-- splicing a block of the same length over the block at the front
+pub putL-head : (X R bs : List ℕ) → length bs ≡ length X → putL (X ++ R) 0 bs ≡ bs ++ R
+putL-head X R bs h = rw (drop-app [] (X ++ R) (length bs), h, drop_left X R) refl
+
+-- splicing past a prefix
+pub putL-shift : (A M bs : List ℕ) (o n : ℕ) → n ≡ length A + o → putL (A ++ M) n bs ≡ A ++ putL M o bs
+putL-shift A M bs o n e =
+  let tk : take n (A ++ M) ≡ A ++ take o M =
+    rw (take-append n A M, e, take_of_length-le A {i = length A + o} omega) (ap (λ q. A ++ take q M) (let e1 : length A + o - length A ≡ o = omega in e1)) in
+  let dk : drop (n + length bs) (A ++ M) ≡ drop (o + length bs) M =
+    ap (λ q. drop q (A ++ M)) (let e2 : n + length bs ≡ length A + (o + length bs) = omega in e2) ∙ drop-app A M (o + length bs) in
+  rw (tk, dk, append_assoc A (take o M) (bs ++ drop (o + length bs) M)) refl
+
+-- the four header/data splices of a write-back on a slot laid out as A, owner, lamports, data_len, data, rest
+pub putL4 : (A O L N B Z O' L' N' B' : List ℕ) → length O' ≡ length O → length L' ≡ length L → length N' ≡ length N
+  → length B' ≡ length B → length O ≡ 32 → length L ≡ 8 → length N ≡ 8
+  → putL (putL (putL (putL (A ++ (O ++ (L ++ (N ++ (B ++ Z))))) (length A) O') (length A + 32) L') (length A + 40) N') (length A + 48) B'
+    ≡ A ++ (O' ++ (L' ++ (N' ++ (B' ++ Z))))
+putL4 A O L N B Z O' L' N' B' hO hL hN hB o32 l8 n8 =
+  let s1 = putL-shift A (O ++ (L ++ (N ++ (B ++ Z)))) O' 0 (length A) omega ∙ ap (λ q. A ++ q) (putL-head O (L ++ (N ++ (B ++ Z))) O' hO) in
+  let s2 = putL-shift A (O' ++ (L ++ (N ++ (B ++ Z)))) L' 32 (length A + 32) omega
+    ∙ ap (λ q. A ++ q) (putL-shift O' (L ++ (N ++ (B ++ Z))) L' 0 32 omega ∙ ap (λ q. O' ++ q) (putL-head L (N ++ (B ++ Z)) L' hL)) in
+  let s3 = putL-shift A (O' ++ (L' ++ (N ++ (B ++ Z)))) N' 40 (length A + 40) omega
+    ∙ ap (λ q. A ++ q) (putL-shift O' (L' ++ (N ++ (B ++ Z))) N' 8 40 omega
+      ∙ ap (λ q. O' ++ q) (putL-shift L' (N ++ (B ++ Z)) N' 0 8 omega ∙ ap (λ q. L' ++ q) (putL-head N (B ++ Z) N' hN))) in
+  let s4 = putL-shift A (O' ++ (L' ++ (N' ++ (B ++ Z)))) B' 48 (length A + 48) omega
+    ∙ ap (λ q. A ++ q) (putL-shift O' (L' ++ (N' ++ (B ++ Z))) B' 16 48 omega
+      ∙ ap (λ q. O' ++ q) (putL-shift L' (N' ++ (B ++ Z)) B' 8 16 omega
+        ∙ ap (λ q. L' ++ q) (putL-shift N' (B ++ Z) B' 0 8 omega ∙ ap (λ q. N' ++ q) (putL-head B Z B' hB)))) in
+  rw (s1, s2, s3, s4) refl
+
+-- ---- the image around a slot
+
+-- the image as: everything before account i's owner field, owner, lamports, data_len, data, the rest
+pub image-form : (ix : Ix) (db : Db) (i : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → image ix db ≡ (le 8 (nAccs ix) ++ (slots ix db 0 i ++ ([ 255, bit (isSigner ix i), bit (isWritable ix i), bit (db (key ix i)).executable, 0, 0, 0, 0 ] ++ le 32 (key ix i))))
+      ++ (le 32 (db (key ix i)).owner ++ (le 8 (db (key ix i)).lamports ++ (le 8 (length (db (key ix i)).bytes) ++ ((db (key ix i)).bytes
+      ++ (slotTail (length (db (key ix i)).bytes) ++ (slots ix db (suc i) (nAccs ix - suc i) ++ (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog))))))))
+unfolding image fullSlot slotHdr
+image-form ix db i h d = rw (slots-at ix db i (nAccs ix) h, slotAt-full ix db i d) (simp (append_assoc) refl)
+
+-- the prefix before the owner field is 40 bytes into the slot
+pub length-pre : (ix : Ix) (db : Db) (i : ℕ) (F : List ℕ) (k : ℕ) → length F ≡ 8
+  → length (le 8 (nAccs ix) ++ (slots ix db 0 i ++ (F ++ le 32 k))) ≡ slotAddr ix db i + 40
+unfolding slotAddr
+length-pre ix db i F k h = rw (length-append (le 8 (nAccs ix)) _, length-append (slots ix db 0 i) _, length-append F _, length-le 8 (nAccs ix), length-le 32 k, h) omega
+
+-- WRITING ONE ACCOUNT BACK (owner, lamports, data_len, data at its slot) IS THE IMAGE OF THE UPDATED
+-- DATABASE, when the account keeps its length and executable flag
+pub back-image : (ix : Ix) (db : Db) (i : ℕ) (a : Account) (s : ℕ) → i < nAccs ix → isDup ix i ≡ false
+  → s ≡ slotAddr ix db i → length a.bytes ≡ length (db (key ix i)).bytes → a.executable ≡ (db (key ix i)).executable
+  → putL (putL (putL (putL (image ix db) (s + 40) (le 32 a.owner)) (s + 72) (le 8 a.lamports)) (s + 80) (le 8 (length a.bytes))) (s + 88) a.bytes
+    ≡ image ix (upd db (key ix i) a)
+back-image ix db i a s h d es el ex =
+  let k = key ix i in let b = db k in let db' = upd db k a in
+  let F8 = [ 255, bit (isSigner ix i), bit (isWritable ix i), bit b.executable, 0, 0, 0, 0 ] in
+  let A = le 8 (nAccs ix) ++ (slots ix db 0 i ++ (F8 ++ le 32 k)) in
+  let Rs = slots ix db (suc i) (nAccs ix - suc i) in let T = le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog) in
+  let lA : length A ≡ s + 40 = length-pre ix db i F8 k refl ∙ ap (λ q. q + 40) (sym es) in
+  let e4 = putL4 A (le 32 b.owner) (le 8 b.lamports) (le 8 (length b.bytes)) b.bytes (slotTail (length b.bytes) ++ (Rs ++ T))
+             (le 32 a.owner) (le 8 a.lamports) (le 8 (length a.bytes)) a.bytes
+             (rw (length-le 32 a.owner, length-le 32 b.owner) refl) (rw (length-le 8 a.lamports, length-le 8 b.lamports) refl)
+             (rw (length-le 8 (length a.bytes), length-le 8 (length b.bytes)) refl) el
+             (length-le 32 b.owner) (length-le 8 b.lamports) (length-le 8 (length b.bytes)) in
+  let o1 : s + 40 ≡ length A = sym lA in
+  let o2 : s + 72 ≡ length A + 32 = rw lA omega in
+  let o3 : s + 80 ≡ length A + 40 = rw lA omega in
+  let o4 : s + 88 ≡ length A + 48 = rw lA omega in
+  let s0 : slots ix db' 0 i ≡ slots ix db 0 i = slots-cong ix db' db 0 i
+    (λ j q r. slotAt-cong ix db' db j (λ dj. upd-other db k (key ix j) a (λ x. nonDup-ne ix i j d (omega r) omega (sym x)))) in
+  let r0 : slots ix db' (suc i) (nAccs ix - suc i) ≡ Rs = slots-cong ix db' db (suc i) (nAccs ix - suc i)
+    (λ j q r. slotAt-cong ix db' db j (λ dj. upd-other db k (key ix j) a (λ x. nonDup-ne ix j i dj omega omega x))) in
+  rw (image-form ix db i h d, o1, o2, o3, o4, e4, image-form ix db' i h d, upd-same db k a, s0, r0, ex, el) refl
+
+-- the image depends only on the instruction's accounts
+pub image-cong : (ix : Ix) (d1 d2 : Db) → ((k : ℕ) → mem k ix.accs ≡ true → d1 k ≡ d2 k) → image ix d1 ≡ image ix d2
+unfolding image key
+image-cong ix d1 d2 hk =
+  rw (slots-cong ix d1 d2 0 (nAccs ix) (λ j q r. slotAt-cong ix d1 d2 j (λ dj. hk (key ix j) (mem-get ix.accs j (omega r))))) refl
+
+-- ---- the write-back of the callee-writable accounts
+
+-- one account (its first slot), with the view's header values those of its live account
+pub back1-image : (ix : Ix) (db0 d : Db) (v : View) (k i : ℕ) → i < nAccs ix → isDup ix i ≡ false → key ix i ≡ k
+  → SameLens db0 d → (v.hdr k).own ≡ (v.live k).owner → (v.hdr k).lam ≡ (v.live k).lamports → (v.hdr k).len ≡ length (v.live k).bytes
+  → length (v.live k).bytes ≡ length (d k).bytes → (v.live k).executable ≡ (d k).executable
+  → putL (putL (putL (putL (image ix d) (slotAddr ix db0 i + 40) (le 32 (v.hdr k).own)) (slotAddr ix db0 i + 72) (le 8 (v.hdr k).lam))
+       (slotAddr ix db0 i + 80) (le 8 (v.hdr k).len)) (slotAddr ix db0 i + 88) (v.live k).bytes
+    ≡ image ix (upd d k (v.live k))
+back1-image ix db0 d v k i h dp e sl ho hl hn el ex =
+  rw (ho, hl, hn, ← e) (back-image ix d i (v.live (key ix i)) (slotAddr ix db0 i) h dp (sym (slotAddr-cong ix db0 d i sl)) (rw e el) (rw e ex))
+
+-- the databases after writing back `ws` in order
+unfoldable pub overW : View → List ℕ → Db → Db
+overW v [] d = d
+overW v (k ∷ ks) d = overW v ks (upd d k (v.live k))
+
+-- what a write-back needs of each key: it is passed, its header values are its live account's, and
+-- the callee kept its length and executable flag
+abbrev pub BackOk : Ix → Db → View → ℕ → Type 0
+BackOk ix db0 v k = (mem k ix.accs ≡ true) × ((v.hdr k).own ≡ (v.live k).owner) × ((v.hdr k).lam ≡ (v.live k).lamports)
+  × ((v.hdr k).len ≡ length (v.live k).bytes) × (length (v.live k).bytes ≡ length (db0 k).bytes) × ((v.live k).executable ≡ (db0 k).executable)
+
+abbrev pub Kept : Db → Db → Type 0
+Kept db0 d = (k : ℕ) → (length (d k).bytes ≡ length (db0 k).bytes) × ((d k).executable ≡ (db0 k).executable)
+
+pub kept-upd : (db0 d : Db) (k : ℕ) (a : Account) → Kept db0 d → length a.bytes ≡ length (db0 k).bytes → a.executable ≡ (db0 k).executable
+  → Kept db0 (upd d k a)
+unfolding upd
+kept-upd db0 d k a hk el ex j = go (eqb j k) refl
+  where
+    go : (t : Bool) → eqb j k ≡ t → (length (cond t a (d j)).bytes ≡ length (db0 j).bytes) × ((cond t a (d j)).executable ≡ (db0 j).executable)
+    go true t = rw ((eqb-eq-true_iff j k).0 t) (el, ex)
+    go false t = hk j
+
+-- WRITING BACK ALL OF `ws` IS THE IMAGE OF THE DATABASE WITH THEIR LIVE ACCOUNTS (slot positions
+-- from `db0`, lengths and executable flags as in `dr`)
+pub backAll-image : (ix : Ix) (db0 dr : Db) (v : View) (ws : List ℕ) (d : Db) → SameLens db0 dr
+  → ((k : ℕ) → mem k ws ≡ true → BackOk ix dr v k) → Kept dr d → backAll ix db0 v ws (image ix d) ≡ image ix (overW v ws d)
+unfolding backAll overW
+backAll-image ix db0 dr v [] d s0 hb hk = refl
+backAll-image ix db0 dr v (k ∷ ws) d s0 hb hk =
+  let b = hb k (unfold mem in rw (eqb-refl k) refl) in
+  let f = firstIdx-key ix k b.0 in
+  let sl : SameLens db0 d = λ j. (hk j).0 ∙ s0 j in
+  let e1 : back1 ix db0 v (image ix d) k ≡ image ix (upd d k (v.live k)) =
+    back1-image ix db0 d v k (firstIdx k ix.accs) f.0 f.2 f.1 sl b.1 b.2 b.3 (b.4 ∙ sym (hk k).0) (b.5 ∙ sym (hk k).1) in
+  rw e1 (backAll-image ix db0 dr v ws (upd d k (v.live k)) s0 (λ j m. hb j (unfold mem in rw m (std.Bool.or-true _))) (kept-upd dr d k (v.live k) hk b.4 b.5))
+
+pub overW-at : (v : View) (ws : List ℕ) (d : Db) (j : ℕ) → overW v ws d j ≡ cond (mem j ws) (v.live j) (d j)
+unfolding overW mem
+overW-at v [] d j = refl
+overW-at v (k ∷ ks) d j = overW-at v ks (upd d k (v.live k)) j ∙ go (eqb j k) refl (mem j ks)
+  where
+    go : (t : Bool) → eqb j k ≡ t → (u : Bool)
+      → cond u (v.live j) (upd d k (v.live k) j) ≡ cond (t || u) (v.live j) (d j)
+    go true t true = refl
+    go true t false = unfold upd in rw (t) (ap v.live (sym ((eqb-eq-true_iff j k).0 t)))
+    go false t u = unfold upd in rw (t) (go2 u)
+      where
+        go2 : (u : Bool) → cond u (v.live j) (d j) ≡ cond u (v.live j) (d j)
+        go2 u = refl
+
+-- off the written-back keys the instruction's accounts are as before: the image is that of the live accounts
+pub image-overW : (ix : Ix) (v : View) (ws : List ℕ) (d : Db) → ((j : ℕ) → mem j ix.accs ≡ true → mem j ws ≡ false → v.live j ≡ d j)
+  → image ix (overW v ws d) ≡ image ix v.live
+image-overW ix v ws d hf = image-cong ix (overW v ws d) v.live (λ j m. overW-at v ws d j ∙ go j m (mem j ws) refl)
+  where
+    go : (j : ℕ) → mem j ix.accs ≡ true → (t : Bool) → mem j ws ≡ t → cond t (v.live j) (d j) ≡ v.live j
+    go j m true e = refl
+    go j m false e = sym (hf j m e)
+
+-- no info data_len changes: no memory write
+pub lensBack-same : (I : svm.Runtime.Sys.MemI svm.sBPF.Isa.Mem) (infs : List svm.Runtime.CpiDecode.Info) (v : View) (il0 : ℕ → ℕ) (ws : List ℕ)
+  (m : svm.sBPF.Isa.Mem) → ((k : ℕ) → mem k ws ≡ true → v.ilen k ≡ il0 k) → svm.Runtime.CpiGlue.lensBack I infs v il0 ws m ≡ svm.Account.ok m
+unfolding svm.Runtime.CpiGlue.lensBack
+lensBack-same I infs v il0 [] m h = refl
+lensBack-same I infs v il0 (k ∷ ks) m h =
+  rw (h k (unfold mem in rw (eqb-refl k) refl), eqb-refl (il0 k)) (lensBack-same I infs v il0 ks m (λ j q. h j (unfold mem in rw q (std.Bool.or-true _))))
+
+-- ---- syncOut when the callee kept the lengths: info lengths unchanged, header lamports and owner
+-- from the callee's result, header length as before
+
+abbrev pub SyncKept : Db → View → View → List ℕ → List ℕ → Type 0
+SyncKept db v v' ws ks = (v'.ilen ≡ v.ilen)
+  × ((k : ℕ) → mem k ks ≡ true → mem k ws ≡ true → ((v'.hdr k).lam ≡ (db k).lamports) × ((v'.hdr k).own ≡ (db k).owner) × ((v'.hdr k).len ≡ (v.hdr k).len))
+  × ((k : ℕ) → (mem k ks && mem k ws) ≡ false → v'.hdr k ≡ v.hdr k)
+
+pub mem-tail : (j k : ℕ) (ks : List ℕ) → (eqb j k || mem j ks) ≡ true → (j ≡ k → ⊥) → mem j ks ≡ true
+mem-tail j k ks m ne = go (eqb j k) refl
+  where
+    go : (b : Bool) → eqb j k ≡ b → mem j ks ≡ true
+    go true b = absurd (ne ((eqb-eq-true_iff j k).0 b))
+    go false b = rw b at m
+
+-- a key not written back: nothing changes at the head
+pub syncKept-skip : (db : Db) (v v' : View) (ws : List ℕ) (k : ℕ) (ks : List ℕ) → mem k ws ≡ false
+  → SyncKept db v v' ws ks → SyncKept db v v' ws (k ∷ ks)
+unfolding mem
+syncKept-skip db v v' ws k ks t r =
+  ( r.0
+  , (λ j m w. r.1 j (mem-tail j k ks m (λ x. absurd (let c : mem k ws ≡ true = rw (← x) w in cc))) w)
+  , (λ j f. r.2 j (grind_qf f)) )
+
+-- a key written back with its length kept: the head's lamports and owner come from the result
+pub syncKept-head : (db : Db) (v v' : View) (ws : List ℕ) (k : ℕ) (ks : List ℕ) → mem k ws ≡ true
+  → SyncKept db (record v { hdr = svm.Runtime.CpiStep.setO v.hdr k (record (v.hdr k) { lam = (db k).lamports; own = (db k).owner }) }) v' ws ks
+  → SyncKept db v v' ws (k ∷ ks)
+unfolding mem
+syncKept-head db v v' ws k ks t r = (r.0, (λ j m w. go4 j m w (mem j ks) refl), (λ j f. r.2 j (grind_qf f) ∙ go5 j (eqb j k) refl (grind_qf (f, t))))
+  where
+    go4 : (j : ℕ) → (eqb j k || mem j ks) ≡ true → mem j ws ≡ true → (q : Bool) → mem j ks ≡ q
+      → ((v'.hdr j).lam ≡ (db j).lamports) × ((v'.hdr j).own ≡ (db j).owner) × ((v'.hdr j).len ≡ (v.hdr j).len)
+    go4 j m w true q = let s = r.1 j q w in (s.0, s.1, s.2 ∙ lenU j (eqb j k) refl)
+      where
+        lenU : (j : ℕ) (b : Bool) → eqb j k ≡ b → (cond b (record (v.hdr k) { lam = (db k).lamports; own = (db k).owner }) (v.hdr j)).len ≡ (v.hdr j).len
+        lenU j true b = rw ((eqb-eq-true_iff j k).0 b) refl
+        lenU j false b = refl
+    go4 j m w false q =
+      let jk : j ≡ k = (eqb-eq-true_iff j k).0 (grind_qf (m, q)) in
+      rw (r.2 j (rw q refl), jk, eqb-refl k) (refl, refl, refl)
+    go5 : (j : ℕ) (b : Bool) → eqb j k ≡ b → eqb j k ≡ false
+      → cond b (record (v.hdr k) { lam = (db k).lamports; own = (db k).owner }) (v.hdr j) ≡ v.hdr j
+    go5 j true b f = absurd (let z = rw b at f in cc)
+    go5 j false b f = refl
+
+pub syncOut-kept : (n0 : ℕ → ℕ) (ws : List ℕ) (db : Db) (v v' : View) (ks : List ℕ)
+  → ((k : ℕ) → mem k ks ≡ true → mem k ws ≡ true → length (db k).bytes ≡ v.ilen k)
+  → svm.Runtime.CpiStep.syncOut n0 ws db v ks ≡ svm.Account.ok v' → SyncKept db v v' ws ks
+unfolding svm.Runtime.CpiStep.syncOut mem
+syncOut-kept n0 ws db v v' [] hl e = let q : v ≡ v' = svm.Runtime.Budget.ok-inj e in
+  rw (← q) (refl, (λ k m w. absurd cc), (λ k f. refl))
+syncOut-kept n0 ws db v v' (k ∷ ks) hl e =
+  go (mem k ws) refl (λ u hu eu. syncOut-kept n0 ws db u v' ks hu eu)
+  where
+    go : (t : Bool) → mem k ws ≡ t
+      → ((u : View) → ((j : ℕ) → mem j ks ≡ true → mem j ws ≡ true → length (db j).bytes ≡ u.ilen j)
+           → svm.Runtime.CpiStep.syncOut n0 ws db u ks ≡ svm.Account.ok v' → SyncKept db u v' ws ks)
+      → SyncKept db v v' ws (k ∷ ks)
+    go false t ih = syncKept-skip db v v' ws k ks t (ih v (λ j m w. hl j (rw m (std.Bool.or-true _)) w) (rw t at e))
+    go true t ih = go2 (leb (length (db k).bytes) (n0 k + svm.Runtime.Ixn.MAX_INCREASE)) refl
+      where
+        go2 : (c : Bool) → leb (length (db k).bytes) (n0 k + svm.Runtime.Ixn.MAX_INCREASE) ≡ c → SyncKept db v v' ws (k ∷ ks)
+        go2 false c = absurd (let h2 = rw (t, c) at e in cc)
+        go2 true c =
+          let ek : eqb (length (db k).bytes) (v.ilen k) ≡ true = rw (hl k (rw (eqb-refl k) refl) t) (eqb-refl (v.ilen k)) in
+          syncKept-head db v v' ws k ks t (ih _ (λ j m w. hl j (rw m (std.Bool.or-true _)) w) (rw (t, c, ek) at e))
+
+-- ---- the image holds what rtCpi reads
+
+pub mem-uniq : (seen l : List ℕ) (k : ℕ) → mem k (svm.Runtime.CpiStep.uniq seen l) ≡ (mem k l && not (mem k seen))
+unfolding svm.Runtime.CpiStep.uniq mem
+mem-uniq seen [] k = refl
+mem-uniq seen (x ∷ xs) k = go (mem x seen) refl (mem-uniq seen xs k) (mem-uniq (x ∷ seen) xs k)
+  where
+    go : (t : Bool) → mem x seen ≡ t → mem k (svm.Runtime.CpiStep.uniq seen xs) ≡ (mem k xs && not (mem k seen))
+      → mem k (svm.Runtime.CpiStep.uniq (x ∷ seen) xs) ≡ (mem k xs && not (mem k (x ∷ seen)))
+      → mem k (cond t (svm.Runtime.CpiStep.uniq seen xs) (x ∷ svm.Runtime.CpiStep.uniq (x ∷ seen) xs)) ≡ ((eqb k x || mem k xs) && not (mem k seen))
+    go true t i1 i2 = rw i1 (go2 (eqb k x) refl)
+      where
+        go2 : (b : Bool) → eqb k x ≡ b → (mem k xs && not (mem k seen)) ≡ ((b || mem k xs) && not (mem k seen))
+        go2 true b = rw ((eqb-eq-true_iff k x).0 b, t) (grind_qf)
+        go2 false b = refl
+    go false t i1 i2 = unfold mem in rw i2 (go2 (eqb k x) refl)
+      where
+        go2 : (b : Bool) → eqb k x ≡ b → (b || (mem k xs && not (b || mem k seen))) ≡ ((b || mem k xs) && not (mem k seen))
+        go2 true b = rw ((eqb-eq-true_iff k x).0 b, t) refl
+        go2 false b = grind_qf
+
+pub mem-uniq0 : (l : List ℕ) (k : ℕ) → mem k (svm.Runtime.CpiStep.uniq [] l) ≡ mem k l
+unfolding mem
+mem-uniq0 l k = mem-uniq [] l k ∙ grind_qf
+
+-- one passed account's fields at its first slot
+pub imgOk1 : (ix : Ix) (db : Db) (i k : ℕ) → i < nAccs ix → isDup ix i ≡ false → key ix i ≡ k → svm.Serial.Fits (db k)
+  → (rd 8 (image ix db) (slotAddr ix db i + 72) ≡ (db k).lamports) × (rd 8 (image ix db) (slotAddr ix db i + 80) ≡ length (db k).bytes)
+    × (rd 32 (image ix db) (slotAddr ix db i + 40) ≡ (db k).owner) × (take (length (db k).bytes) (drop (slotAddr ix db i + 88) (image ix db)) ≡ (db k).bytes)
+imgOk1 ix db i k h d e f =
+  let f' : svm.Serial.Fits (db (key ix i)) = rw e f in
+  let dd = svm.Serial.drop-data ix db i h d in
+  let d1 : drop (slotAddr ix db i + 88) (image ix db) ≡ (db (key ix i)).bytes ++ dd.0 = unfold svm.Serial.dataAddr in dd.1 in
+  rw (← e) (svm.Serial.rd-lamports ix db i h d f'.0, svm.Serial.rd-datalen ix db i h d f'.2, svm.Serial.rd-owner ix db i h d f'.1,
+            rw (d1) (take_left (db (key ix i)).bytes dd.0))
+
+pub imgOk-image : (ix : Ix) (db0 db : Db) → SameLens db0 db → ((k : ℕ) → mem k ix.accs ≡ true → svm.Serial.Fits (db k))
+  → svm.Runtime.CpiGlue.ImgOk ix db0 db (image ix db)
+imgOk-image ix db0 db sl hf k mk =
+  let f = firstIdx-key ix k mk in
+  rw (← svm.Serial.slotAddr-cong ix db0 db (firstIdx k ix.accs) sl) (imgOk1 ix db (firstIdx k ix.accs) k f.0 f.2 f.1 (hf k mk))
+
+-- ---- the theorem
+
+-- a successful cpiDb ends with syncOut of the callee's result
+pub cpiDb-out : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ) (ix : Ix)
+  (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (v : View)
+  → svm.Runtime.CpiStep.cpiDb S call tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.ok v
+  → (r2 : Db × ℕ × List ℕ × ℕ) × (svm.Runtime.CpiStep.syncOut n0 (svm.Runtime.Invoke.wKeys ms) r2.0
+       (record (svm.Runtime.CpiStep.viewOf db cu rp ret0) { cu = r2.3; live = r2.0; retProg = r2.1; ret = r2.2 })
+       (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms)) ≡ svm.Account.ok v)
+unfolding svm.Runtime.CpiStep.cpiDb svm.Runtime.CpiStep.cpiStep
+cpiDb-out S call tx stack ix n0 cu rp ret0 db cid ms dat seeds v e =
+  let V = svm.Runtime.CpiStep.viewOf db cu rp ret0 in let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
+  let s1 = svm.Account.bind-ok (svm.Runtime.Budget.charge cu svm.Runtime.Budget.INVOKE_UNITS) _ v e in
+  let s2 = svm.Account.bind-ok (svm.Runtime.Budget.charge s1.0 (length dat / 250 + 34 * length ms / 250)) _ v s1.2 in
+  let s3 = svm.Account.bind-ok (svm.Runtime.Invoke.cpiChecks S tx ix cid ms seeds) _ v s2.2 in
+  let s4 = svm.Account.bind-ok (svm.Runtime.Budget.charge s2.0 (80 * length (svm.Runtime.Invoke.keysOf ms) / 250 + svm.Runtime.CpiStep.accCost V.live V.ilen ks)) _ v s3.2 in
+  let s5 = svm.Account.bind-ok (svm.Runtime.CpiStep.translate V.live n0 (svm.Runtime.Invoke.keysOf ms) V.ilen (λ k. false) ks) _ v s4.2 in
+  let s6 = svm.Account.bind-ok (svm.Runtime.Exec.syncIn ix.prog ix.writable (λ k. record { lam = (V.hdr k).lam; len = V.ilen k; own = (V.hdr k).own }) ks V.live) _ v s5.2 in
+  let s7 = svm.Account.bind-ok (svm.Runtime.Invoke.push stack cid (eqb (svm.Runtime.Ixn.lsum s6.0 [] ks) (svm.Runtime.Ixn.lsum V.live [] ks))) _ v s6.2 in
+  let s8 = svm.Account.bind-ok (call (cid ∷ stack) s4.0 (svm.Runtime.CpiStep.cixOf ix cid ms dat) s6.0) _ v s7.2 in
+  (s8.0, s8.2)
+
+pub ilenOf-eq : (db : Db) (infs : List svm.Runtime.CpiDecode.Info) → svm.Runtime.CpiGlue.InfOk db infs
+  → (k : ℕ) → svm.Runtime.CpiGlue.ilenOf db infs k ≡ length (db k).bytes
+unfolding svm.Runtime.CpiGlue.ilenOf
+ilenOf-eq db infs hn k = go (mem k (svm.Runtime.CpiGlue.infoKeys infs)) refl
+  where
+    go : (t : Bool) → mem k (svm.Runtime.CpiGlue.infoKeys infs) ≡ t
+      → cond t (svm.Runtime.CpiGlue.infoOf infs k).dataLen (length (db k).bytes) ≡ length (db k).bytes
+    go true t = hn k t
+    go false t = refl
+
+-- THE HOST'S sol_invoke_signed_c LEAVES THE IMAGE OF THE CPI'S RESULT IN MEMORY: when the input is
+-- `Serial.image ix db` (nothing pending), the request decodes with one info per meta (pointers
+-- right, current lengths), and the callee kept the lengths and executable flags of the accounts it
+-- got writable and left the rest of the instruction's accounts alone, the host returns 0 with the
+-- input `image ix db'`, the borrowed accounts `db'` and the region table of `db'`, where
+-- `db'` is cpiDb's result (= svm.Cpi.invoke's, CpiStep.cpiDb-invoke)
+pub rtCpi-image : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ) (ix : Ix) (db0 db : Db)
+  (rs : ℕ → ℕ) (m : svm.sBPF.Isa.Mem) (hs : svm.Runtime.Sys.HS) (inOk : ℕ → ℕ → Bool → Bool) (q : svm.Runtime.CpiDecode.CReq) (v : View)
+  → svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ svm.Account.ok q
+  → m.input ≡ image ix db → SameLens db0 db → ((k : ℕ) → mem k ix.accs ≡ true → svm.Serial.Fits (db k))
+  → svm.Runtime.CpiGlue.InfOk db q.infos → svm.Runtime.CpiGlue.PtrOk ix db0 q.infos
+  → svm.Runtime.CpiGlue.infoKeys q.infos ≡ svm.Runtime.Invoke.keysOf q.metas
+  → svm.Runtime.CpiStep.cpiDb S call tx stack ix (λ k. length (db0 k).bytes) hs.cu hs.retProg hs.ret db q.prog q.metas q.dat q.seeds ≡ svm.Account.ok v
+  → ((k : ℕ) → mem k (svm.Runtime.Invoke.wKeys q.metas) ≡ true
+       → (mem k ix.accs ≡ true) × (length (v.live k).bytes ≡ length (db k).bytes) × ((v.live k).executable ≡ (db k).executable))
+  → ((k : ℕ) → mem k ix.accs ≡ true → mem k (svm.Runtime.Invoke.wKeys q.metas) ≡ false → v.live k ≡ db k)
+  → svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m hs db inOk
+    ≡ svm.Runtime.sBPFHost.cok 0 (record m { input = image ix v.live }) (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live
+        (svm.Runtime.CpiGlue.regions ix db0 v.live)
+rtCpi-image S call tx stack ro ix db0 db rs m hs inOk q v hd hin sl hf hn hp hk e hw hfr =
+  let ms = q.metas in let ws = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.wKeys ms) in
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
+  let n0 : ℕ → ℕ = λ k. length (db0 k).bytes in
+  let o = cpiDb-out S call tx stack ix n0 hs.cu hs.retProg hs.ret db q.prog ms q.dat q.seeds v e in
+  let W : View = record (svm.Runtime.CpiStep.viewOf db hs.cu hs.retProg hs.ret) { cu = o.0.3; live = o.0.0; retProg = o.0.1; ret = o.0.2 } in
+  let lv : v.live ≡ o.0.0 = svm.Runtime.CpiStep.syncOut-live n0 (svm.Runtime.Invoke.wKeys ms) o.0.0 W v ks o.1 in
+  let sk = syncOut-kept n0 (svm.Runtime.Invoke.wKeys ms) o.0.0 W v ks
+             (λ k mk mw. ap (λ d. length (d k).bytes) (sym lv) ∙ (hw k mw).1) o.1 in
+  let hb : (k : ℕ) → mem k ws ≡ true → BackOk ix db v k = λ k mk.
+    let mw : mem k (svm.Runtime.Invoke.wKeys ms) ≡ true = sym (mem-uniq0 (svm.Runtime.Invoke.wKeys ms) k) ∙ mk in
+    let mks : mem k ks ≡ true = mem-uniq0 (svm.Runtime.Invoke.keysOf ms) k ∙ svm.Runtime.Invoke.wKeys-keys ms k mw in
+    let h3 = sk.1 k mks mw in let w3 = hw k mw in
+    (w3.0, h3.1 ∙ ap (λ d. (d k).owner) (sym lv), h3.0 ∙ ap (λ d. (d k).lamports) (sym lv), h3.2 ∙ sym w3.1, w3.1, w3.2) in
+  let il : (k : ℕ) → mem k ws ≡ true → v.ilen k ≡ svm.Runtime.CpiGlue.ilenOf db q.infos k =
+    λ k mk. ap (λ f. f k) sk.0 ∙ sym (ilenOf-eq db q.infos hn k) in
+  let hm : svm.Runtime.CpiGlue.ImgOk ix db0 db m.input = rw hin (imgOk-image ix db0 db sl hf) in
+  let bk : backAll ix db0 v ws m.input ≡ image ix v.live =
+    ap (backAll ix db0 v ws) hin ∙ backAll-image ix db0 db v ws db sl hb (λ k. (refl, refl))
+      ∙ image-overW ix v ws db (λ j mj f. hfr j mj (sym (mem-uniq0 (svm.Runtime.Invoke.wKeys ms) j) ∙ f)) in
+  rw (svm.Runtime.CpiGlue.rtCpi-cpiDb S call tx stack ro ix db0 db rs m hs inOk q hd hm hn hp hk, e,
+      lensBack-same (svm.Runtime.sBPFHost.isaMem ro inOk) q.infos v (svm.Runtime.CpiGlue.ilenOf db q.infos) ws (record m { input = backAll ix db0 v ws m.input }) il)
+    (ap (λ x. svm.Runtime.sBPFHost.cok 0 (record m { input = x }) (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live
+                (svm.Runtime.CpiGlue.regions ix db0 v.live)) bk)
+
+-- ---- the two-sided form: with the host-side checks passing, the CPI fails exactly when the callee
+-- does, with the callee's code, and succeeds with the callee's result
+
+-- the host-side stages of cpiDb before the call (CU charges, Agave's checks, the info translation,
+-- the stack push) succeed, leaving `c3` CU
+abbrev pub Stages : svm.Runtime.Pda.Sha → List ℕ → List ℕ → Ix → (ℕ → ℕ) → ℕ → Db → ℕ → List svm.Runtime.Invoke.Meta → List ℕ
+  → List (List (List ℕ)) → ℕ → Type 0
+Stages S tx stack ix n0 cu db cid ms dat seeds c3 =
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
+  (c1 : ℕ) × (svm.Runtime.Budget.charge cu svm.Runtime.Budget.INVOKE_UNITS ≡ svm.Account.ok c1)
+  × (c2 : ℕ) × (svm.Runtime.Budget.charge c1 (length dat / 250 + 34 * length ms / 250) ≡ svm.Account.ok c2)
+  × (pdas : List ℕ) × (svm.Runtime.Invoke.cpiChecks S tx ix cid ms seeds ≡ svm.Account.ok pdas)
+  × (svm.Runtime.Budget.charge c2 (80 * length (svm.Runtime.Invoke.keysOf ms) / 250 + svm.Runtime.CpiStep.accCost db (λ k. length (db k).bytes) ks) ≡ svm.Account.ok c3)
+  × (y : ℕ) × (svm.Runtime.CpiStep.translate db n0 (svm.Runtime.Invoke.keysOf ms) (λ k. length (db k).bytes) (λ k. false) ks ≡ svm.Account.ok y)
+  × (z : ℕ) × (svm.Runtime.Invoke.push stack cid (eqb (svm.Runtime.Ixn.lsum db [] ks) (svm.Runtime.Ixn.lsum db [] ks)) ≡ svm.Account.ok z)
+
+pub cpiDb-call : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ) (ix : Ix)
+  (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (c3 : ℕ)
+  → Stages S tx stack ix n0 cu db cid ms dat seeds c3
+  → svm.Runtime.CpiStep.cpiDb S call tx stack ix n0 cu rp ret0 db cid ms dat seeds
+    ≡ svm.Account.bind (call (cid ∷ stack) c3 (svm.Runtime.CpiStep.cixOf ix cid ms dat) db) (λ r2.
+        svm.Runtime.CpiStep.syncOut n0 (svm.Runtime.Invoke.wKeys ms) r2.0
+          (record (svm.Runtime.CpiStep.viewOf db cu rp ret0) { cu = r2.3; live = r2.0; retProg = r2.1; ret = r2.2 })
+          (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms)))
+unfolding svm.Runtime.CpiStep.cpiDb svm.Runtime.CpiStep.cpiStep
+cpiDb-call S call tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st =
+  rw (st.1, st.3, st.5, st.6, st.8, svm.Runtime.CpiStep.syncIn-id ix.prog ix.writable db (svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms)), st.10) refl
+
+-- (E) the callee fails with c: so does the CPI
+pub cpiDb-err : (S : svm.Runtime.Pda.Sha) (callee : Ix → Db → svm.Account.Res Db) (tx stack : List ℕ) (ix : Ix)
+  (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (c3 c : ℕ)
+  → Stages S tx stack ix n0 cu db cid ms dat seeds c3 → callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.err c
+  → svm.Runtime.CpiStep.cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.err c
+cpiDb-err S callee tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 c st h =
+  cpiDb-call S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st ∙ rw h refl
+
+-- syncOut succeeds when no length grew past the realloc allowance
+pub syncOut-ok : (n0 : ℕ → ℕ) (ws : List ℕ) (db : Db) (v : View) (ks : List ℕ)
+  → ((k : ℕ) → mem k ks ≡ true → mem k ws ≡ true → length (db k).bytes ≤ n0 k + svm.Runtime.Ixn.MAX_INCREASE)
+  → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db v ks ≡ svm.Account.ok v')
+unfolding svm.Runtime.CpiStep.syncOut mem
+syncOut-ok n0 ws db v [] h = (v, refl)
+syncOut-ok n0 ws db v (k ∷ ks) h = go (mem k ws) refl (λ u. syncOut-ok n0 ws db u ks (λ j m w. h j (rw m (std.Bool.or-true _)) w))
+  where
+    go : (t : Bool) → mem k ws ≡ t → ((u : View) → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db u ks ≡ svm.Account.ok v'))
+      → (v' : View) × (svm.Runtime.CpiStep.syncOut n0 ws db v (k ∷ ks) ≡ svm.Account.ok v')
+    go false t ih = rw t (ih v)
+    go true t ih = rw (t, (leb-eq-true_iff _ _).1 (h k (rw (eqb-refl k) refl) t)) (ih _)
+
+-- (O) the callee succeeds with post, growing nothing past the allowance: so does the CPI, with post
+pub cpiDb-ok : (S : svm.Runtime.Pda.Sha) (callee : Ix → Db → svm.Account.Res Db) (tx stack : List ℕ) (ix : Ix)
+  (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db) (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (c3 : ℕ) (post : Db)
+  → Stages S tx stack ix n0 cu db cid ms dat seeds c3 → callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.ok post
+  → ((k : ℕ) → mem k (svm.Runtime.Invoke.wKeys ms) ≡ true → length (post k).bytes ≤ n0 k + svm.Runtime.Ixn.MAX_INCREASE)
+  → (v : View) × (svm.Runtime.CpiStep.cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.ok v) × (v.live ≡ post)
+cpiDb-ok S callee tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 post st h hl =
+  let W : View = record (svm.Runtime.CpiStep.viewOf db cu rp ret0) { cu = c3; live = post; retProg = 0; ret = [] } in
+  let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
+  let so = syncOut-ok n0 (svm.Runtime.Invoke.wKeys ms) post W ks (λ k m w. hl k w) in
+  let e : svm.Runtime.CpiStep.cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.ok so.0 =
+    cpiDb-call S (svm.Runtime.CpiStep.liftC callee) tx stack ix n0 cu rp ret0 db cid ms dat seeds c3 st ∙ rw h so.1 in
+  (so.0, e, svm.Runtime.CpiStep.syncOut-live n0 (svm.Runtime.Invoke.wKeys ms) post W so.0 ks so.1)
+
+-- (E) at the host: with the request decoded as in rtCpi-image and the host-side stages passing, the
+-- host's sol_invoke_signed_c aborts with the callee's code exactly when the callee fails
+pub rtCpi-err : (S : svm.Runtime.Pda.Sha) (callee : Ix → Db → svm.Account.Res Db) (tx stack ro : List ℕ) (ix : Ix) (db0 db : Db)
+  (rs : ℕ → ℕ) (m : svm.sBPF.Isa.Mem) (hs : svm.Runtime.Sys.HS) (inOk : ℕ → ℕ → Bool → Bool) (q : svm.Runtime.CpiDecode.CReq) (c3 c : ℕ)
+  → svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ svm.Account.ok q
+  → m.input ≡ image ix db → SameLens db0 db → ((k : ℕ) → mem k ix.accs ≡ true → svm.Serial.Fits (db k))
+  → svm.Runtime.CpiGlue.InfOk db q.infos → svm.Runtime.CpiGlue.PtrOk ix db0 q.infos
+  → svm.Runtime.CpiGlue.infoKeys q.infos ≡ svm.Runtime.Invoke.keysOf q.metas
+  → Stages S tx stack ix (λ k. length (db0 k).bytes) hs.cu db q.prog q.metas q.dat q.seeds c3
+  → callee (svm.Runtime.CpiStep.cixOf ix q.prog q.metas q.dat) db ≡ svm.Account.err c
+  → svm.Runtime.CpiGlue.rtCpi S (svm.Runtime.CpiStep.liftC callee) tx stack ro ix db0 rs m hs db inOk ≡ svm.Runtime.sBPFHost.cerr c
+rtCpi-err S callee tx stack ro ix db0 db rs m hs inOk q c3 c hd hin sl hf hn hp hk st h =
+  let hm : svm.Runtime.CpiGlue.ImgOk ix db0 db m.input = rw hin (imgOk-image ix db0 db sl hf) in
+  rw (svm.Runtime.CpiGlue.rtCpi-cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ro ix db0 db rs m hs inOk q hd hm hn hp hk,
+      cpiDb-err S callee tx stack ix (λ k. length (db0 k).bytes) hs.cu hs.retProg hs.ret db q.prog q.metas q.dat q.seeds c3 c st h) refl
