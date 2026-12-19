@@ -132,10 +132,14 @@ mdLoc L x v L' m = cond (ltb m 20) (cond (eqb m x) v (L m)) (L' m)
 unfoldable pub zpre : ℕ → List ℕ → List ℕ
 zpre m bs = native.List.replicate m 0 ++ native.List.drop m bs
 
+-- the kernel's scratch locals after it (never read by a declaration; NOT unfoldable, so no reader computes the kernel)
+pub scr : Env → ℕ → ℕ → ℕ → ℕ → ℕ → PS → Loc
+scr e x a b d k s = outL (exec e (svm.sBPF.MulDiv.mulDivP (svm.sBPF.Prog.loc a) (svm.sBPF.Prog.loc b) (svm.sBPF.Prog.loc d) x k) s) s.1
+
 unfoldable mutual
   pub semS : Fs → Env → S → PS → Ln
   semS F e (mulDiv x a b d k) s = ((ltb 0 (s.1 d) && ltb (s.1 a * s.1 b / s.1 d) U, k) ∷ [],
-    (s.0, mdLoc s.1 x (s.1 a * s.1 b / s.1 d) (outL (exec e (elabS (mulDiv x a b d k)) s) s.1)), F)
+    (s.0, mdLoc s.1 x (s.1 a * s.1 b / s.1 d) (scr e x a b d k s)), F)
   semS F e (when v p q) s =
     ((evN F e s.0 s.1 v).0 ++ cond (bval e s.0 s.1 v) (semB (learnC (evN F e s.0 s.1 v).1 v) e p s).0 (semB (evN F e s.0 s.1 v).1 e q s).0,
      cond (noWrite (elab p) && noWrite (elab q))
@@ -339,7 +343,7 @@ progD F bn e p s BL h = let S = svm.sBPF.ProgSpecN.exN-ok F K0 e p s (svm.sBPF.P
 -- ---- the kernel as one step (mulDivP-ok): x := a*b/d, or the declared code
 pub mdD : (F : Fs) (bn : ℕ → Bool) (e : Env) (x a b d k : ℕ) (s : PS) → wS bn (mulDiv x a b d k) ≡ true → BndL bn s.1 → Holds F e s.0
   → SpecD e (elabS (mulDiv x a b d k)) s (setB bn x true) (semS F e (mulDiv x a b d k) s)
-unfolding wS semS elabS setB svm.sBPF.ProgSpec.gthen allOk outL
+unfolding wS semS elabS setB svm.sBPF.ProgSpec.gthen allOk outL scr
 mdD F bn e x a b d k s w BL h =
   let la : a < 20 = (ltb-eq-true_iff a 20).0 (grind_qf w) in let lb : b < 20 = (ltb-eq-true_iff b 20).0 (grind_qf w) in
   let ld : d < 20 = (ltb-eq-true_iff d 20).0 (grind_qf w) in let lx : x < 20 = (ltb-eq-true_iff x 20).0 (grind_qf w) in
@@ -787,3 +791,27 @@ pub semB-eff : (e : Env) (h1 h2 : B) (db : Db) → wB (λ j. true) (bapp h1 h2) 
 semB-eff e h1 h2 db w nc pa =
   eB-ok svm.sBPF.ProgSpecN.F0 (λ j. true) e h1 (db, λ j. 0) (svm.sBPF.Correct.and-l (sym (wB-app (λ j. true) h1 h2) ∙ w)) (λ i il bi. omega)
     (svm.sBPF.ProgSpecN.holds0 e db) nc pa
+
+-- ---- reading an appended block as its parts (tests, state, facts, effects)
+pub app-assocA : {A : Type 0} (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+app-assocA [] ys zs = refl
+app-assocA (x ∷ xs) ys zs = ap (λ l. x ∷ l) (app-assocA xs ys zs)
+
+pub semB-app : (F : Fs) (e : Env) (h1 h2 : B) (s : PS)
+  → semB F e (bapp h1 h2) s ≡ ((semB F e h1 s).0 ++ (semB (semB F e h1 s).2 e h2 (semB F e h1 s).1).0,
+      (semB (semB F e h1 s).2 e h2 (semB F e h1 s).1).1, (semB (semB F e h1 s).2 e h2 (semB F e h1 s).1).2)
+unfolding semB bapp
+semB-app F e bnil h2 s = refl
+semB-app F e (bcons st h) h2 s =
+  let X = semS F e st s in let R = semB-app X.2 e h h2 X.1 in
+  ap (λ (z : Ln). (X.0 ++ z.0, z.1, z.2)) R
+    ∙ ap (λ l. (l, (semB (semB X.2 e h X.1).2 e h2 (semB X.2 e h X.1).1).1, (semB (semB X.2 e h X.1).2 e h2 (semB X.2 e h X.1).1).2))
+        (sym (app-assocA X.0 (semB X.2 e h X.1).0 (semB (semB X.2 e h X.1).2 e h2 (semB X.2 e h X.1).1).0))
+
+pub effB-app : (F : Fs) (e : Env) (h1 h2 : B) (s : PS)
+  → effB F e (bapp h1 h2) s ≡ effB F e h1 s ++ effB (semB F e h1 s).2 e h2 (semB F e h1 s).1
+unfolding effB semB bapp
+effB-app F e bnil h2 s = refl
+effB-app F e (bcons st h) h2 s =
+  let X = semS F e st s in
+  ap (λ l. effS F e st s ++ l) (effB-app X.2 e h h2 X.1) ∙ sym (app-assocA (effS F e st s) (effB X.2 e h X.1) _)
