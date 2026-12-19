@@ -106,32 +106,37 @@ abbrev pub L_I : ℕ
 L_I = 11
 
 -- ---- 128-bit mulDiv: local dst := floor(a * b / d); fails with `e` when d = 0 or the quotient
--- does not fit 64 bits (lean-svm `mulDiv64`). Long multiplication over 32-bit limbs into (hi, lo),
--- then (hi < d) lo / d when hi = 0, else a 64-step restoring division of hi:lo by d. Locals 20..39.
-abbrev pub M32 : Val
-M32 = lit 4294967295
+-- does not fit 64 bits (lean-svm `mulDiv64`). Long multiplication over 32-bit limbs into (hi, lo);
+-- then (hi < d) lo / d when hi = 0, else a 64-step restoring division of hi:lo by d. Arithmetic only
+-- (no and / or), so its proof needs no bit lemmas. Locals 20..39.
+abbrev pub K32 : Val
+K32 = lit 4294967296
+
+abbrev pub subD : Prog
+subD = seq (set 31 (bin osub (loc 31) (loc 39))) (set 32 (bin oadd (loc 32) (lit 1)))
+
+abbrev pub divStep : Prog
+divStep = seqs
+  [ set 36 (bin omod (bin oshr (loc 29) (bin osub (lit 63) (loc 33))) (lit 2))
+  , set 34 (bin oshr (loc 31) (lit 63))
+  , set 31 (bin oadd (bin oshl (loc 31) (lit 1)) (loc 36))
+  , set 32 (bin oshl (loc 32) (lit 1))
+  , ite (vne (loc 34) (lit 0)) subD (ite (vle (loc 39) (loc 31)) subD skip) ]
 
 unfoldable pub mulDivP : Val → Val → Val → ℕ → ℕ → Prog
 mulDivP a b d dst e = seqs
   [ set 37 a, set 38 b, set 39 d
   , req (vne (loc 39) (lit 0)) e
-  , set 20 (bin oand (loc 37) M32), set 21 (bin oshr (loc 37) (lit 32))
-  , set 22 (bin oand (loc 38) M32), set 23 (bin oshr (loc 38) (lit 32))
+  , set 20 (bin omod (loc 37) K32), set 21 (bin odiv (loc 37) K32)
+  , set 22 (bin omod (loc 38) K32), set 23 (bin odiv (loc 38) K32)
   , set 24 (bin omul (loc 20) (loc 22)), set 25 (bin omul (loc 20) (loc 23))
   , set 26 (bin omul (loc 21) (loc 22)), set 27 (bin omul (loc 21) (loc 23))
-  , set 28 (bin oadd (bin oadd (bin oshr (loc 24) (lit 32)) (bin oand (loc 25) M32)) (bin oand (loc 26) M32))
-  , set 29 (bin oor (bin oand (loc 24) M32) (bin oshl (loc 28) (lit 32)))
-  , set 30 (bin oadd (bin oadd (loc 27) (bin oshr (loc 25) (lit 32))) (bin oadd (bin oshr (loc 26) (lit 32)) (bin oshr (loc 28) (lit 32))))
+  , set 28 (bin oadd (bin oadd (bin odiv (loc 24) K32) (bin omod (loc 25) K32)) (bin omod (loc 26) K32))
+  , set 29 (bin oadd (bin omod (loc 24) K32) (bin omul (bin omod (loc 28) K32) K32))
+  , set 30 (bin oadd (bin oadd (loc 27) (bin odiv (loc 25) K32)) (bin oadd (bin odiv (loc 26) K32) (bin odiv (loc 28) K32)))
   , req (vlt (loc 30) (loc 39)) e
   , ite (veq (loc 30) (lit 0)) (set 32 (bin odiv (loc 29) (loc 39)))
-      (seqs [ set 31 (loc 30), set 32 (lit 0)
-            , loop 64 33 (seqs
-      [ set 36 (bin oand (bin oshr (loc 29) (bin osub (lit 63) (loc 33))) (lit 1))
-      , set 34 (bin oshr (loc 31) (lit 63))
-      , set 31 (bin oadd (bin oshl (loc 31) (lit 1)) (loc 36))
-      , set 32 (bin oshl (loc 32) (lit 1))
-      , ite (vor (vne (loc 34) (lit 0)) (vle (loc 39) (loc 31)))
-          (seqs [ set 31 (bin osub (loc 31) (loc 39)), set 32 (bin oor (loc 32) (lit 1)) ]) skip ]) ])
+      (seqs [ set 31 (loc 30), set 32 (lit 0), loop 64 33 divStep ])
   , set dst (loc 32) ]
 
 -- ---- Op 3 CloseReceipt. Accounts: 0 receipt (W), 1 owner (W, S). Data [3].
@@ -231,9 +236,9 @@ insProg = seqs
         (ite (veq (loc L_OP) (lit 5)) cancelP (fail E_INSTR))) ]
 
 pub insProg-wf : wfP insProg ≡ true
-unfolding insProg closeP cancelP requestP mulDivP seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
+unfolding insProg closeP cancelP requestP mulDivP subD divStep seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 insProg-wf = refl
 
 pub insElf : List ℕ
-unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP seqs
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP subD divStep seqs
 insElf = elf (compile insProg)

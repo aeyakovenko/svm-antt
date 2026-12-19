@@ -28,7 +28,7 @@ percolator-antt's model and the CPI ops are next.
 | `src/sBPF/Correct.antt` | M4: expressions (`cv-ok`) |
 | `src/sBPF/CorrectP.antt` | M4: statements (`cp-ok`), incl. loops and writes |
 | `src/sBPF/Prologue.antt` | M4: the account walk (`prologue-ok`) and **the theorem** `compile-ok` |
-| `tools/sbpf/harness` | LiteSVM 0.18.2 runner: loads an ELF, runs one instruction from a JSON fixture, prints status / error / CU / post accounts |
+| `tools/sbpf/harness` | LiteSVM 0.18.4 runner: loads an ELF, runs one instruction from a JSON fixture, prints status / error / CU / post accounts |
 | `tools/sbpf/emit` | `antt nf` a byte-list definition (e.g. `elf (compile p)`) into a `.so` |
 | `tools/sbpf/difftest` | runs each case of `tools/sbpf/cases/*.json` on LiteSVM, on `runP`, and on `Isa.run` of the compiled code, and compares |
 
@@ -177,9 +177,9 @@ them on both binaries with SIMD-0460 on:
 * The one difference: a market account with the right owner and no data. 85709e4 faults (AccountDataTooSmall),
   while percolator-lean dae6a4c (#234, after 85709e4) reads it as a dead market, as percolator-antt's
   model and this program do. Baseline note: frozen-cee92d2 is empty, so 85709e4 is the baseline.
-* ELF: 22,704 B vs 28,056 B.
-* CU (AnTT vs lean): CloseReceipt 1,051 vs 408; CancelWithdraw 553 vs 431; RequestWithdraw 1,345 vs 766
-  (64-bit product), about 6,100-6,850 vs 910-940 with a full 128-bit product. The gap is the compiler's
+* ELF: 23,056 B vs 28,056 B.
+* CU (AnTT vs lean): CloseReceipt 1,051 vs 408; CancelWithdraw 553 vs 431; RequestWithdraw 1,368 vs 766
+  (64-bit product), about 5,900-6,300 vs 910-940 with a full 128-bit product. The gap is the compiler's
   generality: every data write re-checks writable / owner (a 32-byte compare) / bounds, and CloseReceipt
   zeroes the receipt in a 17-round loop of such writes. Hoisting the checks out of a handler is the
   obvious optimization and would need its own correctness step.
