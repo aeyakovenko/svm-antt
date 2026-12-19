@@ -14,7 +14,7 @@ from native.Bool use eqb
 from std.Bool use cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.sBPF.Isa use Insn, Src, Cnd, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
-from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, kLit, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke, Seed, sVal, sKey, sFld, sIxd, DField, dv, dk, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
+from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kw, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke, Seed, sVal, sKey, sFld, sIxd, DField, dv, dk, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
 from svm.sBPF.Host use H_CLOCK, H_LOG64, H_INVOKE
 
@@ -62,10 +62,6 @@ guard k d src c = jmp k d src 3 ∷ failS c
 abbrev pub accAddr : ℕ → List Insn
 accAddr i = ldx 8 2 10 (fo NACCB) ∷ (guard jgt 2 (imm i) E_KEYS ++ [ ldx 8 2 10 (offTbl i) ])
 
--- a 32-byte constant's frame area (kLit)
-abbrev pub KLB : ℕ
-KLB = 3360
-
 -- r := the VM address of frame byte b
 abbrev pub faddr : ℕ → ℕ → List Insn
 faddr r b = [ alu64 amov r (reg 10), alu64 asub r (imm (4096 - b)) ]
@@ -76,10 +72,6 @@ kaddr (kKey i) = accAddr i ++ [ alu64 aadd 2 (imm 8) ]
 kaddr (kOwner i) = accAddr i ++ [ alu64 aadd 2 (imm 40) ]
 kaddr kProg = [ ldx 8 2 10 (fo PIDB) ]
 kaddr (kFld i o) = accAddr i ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm (o + 32)) E_SMALL ++ [ alu64 aadd 2 (imm (88 + o)) ]))
-kaddr (kLit n) = ldi 3 (n % 18446744073709551616) ++ (stx 8 10 3 (fo KLB) ∷ (ldi 3 (n / 18446744073709551616 % 18446744073709551616) ++ (stx 8 10 3 (fo (KLB + 8))
-  ∷ (ldi 3 (n / 340282366920938463463374607431768211456 % 18446744073709551616) ++ (stx 8 10 3 (fo (KLB + 16))
-  ∷ (ldi 3 (n / 6277101735386680763835789423207666416102355444464034512896 % 18446744073709551616) ++ (stx 8 10 3 (fo (KLB + 24))
-  ∷ faddr 2 KLB)))))))
 kaddr (kIxd o) = ldx 8 3 10 (fo IXLENB) ∷ (guard jge 3 (imm (o + 32)) E_IXDATA ++ [ ldx 8 2 10 (fo IXDB), alu64 aadd 2 (imm o) ])
 
 -- r1 := 1 if `cnd k r1 src`, else 0; uses r3
@@ -123,6 +115,7 @@ cv (dat i w o) d = cv o d ++ (accAddr i ++ (ldx 8 3 2 80 ∷ (guard jge 3 (imm w
   ∷ (guard jle 1 (reg 3) E_SMALL ++ [ alu64 aadd 1 (reg 2), ldx w 1 1 88 ])))))
 cv (dlen i) d = accAddr i ++ [ ldx 8 1 2 80 ]
 cv (lam i) d = accAddr i ++ [ ldx 8 1 2 72 ]
+cv (kw i k) d = accAddr i ++ [ ldx 8 1 2 (8 + 8 * k) ]
 cv (signer i) d = accAddr i ++ [ ldx 1 1 2 1 ]
 cv (writable i) d = accAddr i ++ [ ldx 1 1 2 2 ]
 cv (keq a b) d = kaddr a ++ (stx 8 10 2 (offT d) ∷ (kaddr b ++ (ldx 8 3 10 (offT d) ∷ cmp32)))

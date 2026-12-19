@@ -43,7 +43,6 @@ pub data KRef : Type 0 where
   kProg : KRef                -- the program's own id
   kFld : ℕ → ℕ → KRef         -- 32 data bytes of account i at offset o
   kIxd : ℕ → KRef             -- 32 instruction-data bytes at offset o
-  kLit : ℕ → KRef             -- a 32-byte constant (e.g. a program id)
 
 pub data Val : Type 0 where
   lit : ℕ → Val
@@ -58,6 +57,7 @@ pub data Val : Type 0 where
   writable : ℕ → Val          -- 1 if account i is writable, else 0
   keq : KRef → KRef → Val     -- 1 if the two 32-byte values are equal, else 0
   bin : Op → Val → Val → Val
+  kw : ℕ → ℕ → Val            -- word k (0..3, little-endian) of account i's key
 
 -- a PDA seed: a value as 8 LE bytes, an account's key (32), a field of an account's data, or bytes of
 -- the instruction data
@@ -133,7 +133,6 @@ kref e db (kOwner i) = bind (accChk e.ix i) (λ k. ok (db k).owner)
 kref e db kProg = ok e.ix.prog
 kref e db (kFld i o) = bind (accChk e.ix i) (λ k. cond (fits o 32 (length (db k).bytes)) (ok (fld 32 db k o)) (err E_SMALL))
 kref e db (kIxd o) = cond (fits o 32 (ixLen e.ix)) (ok (rd 32 e.ix.ixd o)) (err E_IXDATA)
-kref e db (kLit n) = ok n
 
 unfoldable pub ev : Env → Db → Loc → Val → Res ℕ
 ev e db l (lit n) = ok n
@@ -149,6 +148,7 @@ ev e db l (signer i) = bind (accChk e.ix i) (λ k. ok (b2n (isSigner e.ix i)))
 ev e db l (writable i) = bind (accChk e.ix i) (λ k. ok (b2n (isWritable e.ix i)))
 ev e db l (keq a b) = bind (kref e db a) (λ x. bind (kref e db b) (λ y. ok (b2n (eqb x y))))
 ev e db l (bin op a b) = bind (ev e db l a) (λ x. bind (ev e db l b) (λ y. ok (binop op x y)))
+ev e db l (kw i k) = bind (accChk e.ix i) (λ x. ok (x / 2 ^ (64 * k) % 18446744073709551616))
 
 -- may the program change account k's data (`can_data_be_changed`)
 unfoldable pub canChange : Env → Db → ℕ → ℕ → Bool

@@ -29,7 +29,6 @@ wfK (svm.sBPF.Prog.kOwner i) = ltb i 64
 wfK svm.sBPF.Prog.kProg = true
 wfK (svm.sBPF.Prog.kFld i o) = ltb i 64 && ltb (o + 120) 32768
 wfK (svm.sBPF.Prog.kIxd o) = ltb (o + 32) 2147483648
-wfK (svm.sBPF.Prog.kLit n) = false
 
 -- well-formed values: literals are u64, locals and accounts in their tables, temporaries in theirs
 unfoldable pub wfV : Val → ℕ → Bool
@@ -39,6 +38,7 @@ wfV nacc d = true
 wfV ixlen d = true
 wfV (dlen i) d = ltb i 64
 wfV (lam i) d = ltb i 64
+wfV (svm.sBPF.Prog.kw i k) d = ltb i 64 && ltb k 4
 wfV (signer i) d = ltb i 64
 wfV (writable i) d = ltb i 64
 wfV (ixd w o) d = isW w && wfV o d
@@ -576,6 +576,8 @@ ev-lt X db L (dlen i) d wx sm lb wf x h =
   okb _ x b.2 (rw a.1 (omega (dlen-lt X db i wx sm a.0)))
 ev-lt X db L (lam i) d wx sm lb wf x h =
   let b = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (db k).lamports) x h in okb _ x b.2 (sm b.0).3
+ev-lt X db L (svm.sBPF.Prog.kw i k) d wx sm lb wf x h =
+  let b = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ y. ok (y / 2 ^ (64 * k) % 18446744073709551616)) x h in okb _ x b.2 omega
 ev-lt X db L (signer i) d wx sm lb wf x h =
   let b = svm.Account.bind-ok (svm.sBPF.Prog.accChk X.ix i) (λ k. ok (svm.sBPF.Prog.b2n (svm.Account.isSigner X.ix i))) x h in okb _ x b.2 (b2n-lt _)
 ev-lt X db L (writable i) d wx sm lb wf x h =
@@ -908,7 +910,6 @@ kaddr-ok X C db L E (svm.sBPF.Prog.kFld i ofs) o wx co wf st h =
           ((λ k kl. rw (let e : sa + 88 + ofs + 8 * k ≡ sa + 88 + (ofs + 8 * k) = omega in e)
               (svm.sBPF.Layout.inOk-data X.ix X.db0 X.ix.prog (fi X i) (ofs + 8 * k) 8 false f.0 f.2 (omega (p.1, ln)) (λ z. absurd cc))),
            omega (si, li, p.1, ln), omega (si, li, wx.1, p.1, ln)))))))))
-kaddr-ok X C db L E (svm.sBPF.Prog.kLit n) o wx co wf st h = absurd (unfold wfK in cc)
 kaddr-ok X C db L E (svm.sBPF.Prog.kIxd ofs) o wx co wf st h =
   let I = svm.sBPF.Prog.E_IXDATA in
   let c0 : List Insn = [ ldx 8 3 10 (61440 + IXLENB) ] in
@@ -1127,6 +1128,26 @@ cv-keq X C db L T a b d o wx co wf h =
                 (λ f. cmp32-ok X C db L T' (suc d) (oB + length KB + 1) ka.0 Ab (FailV X db L (keq a b)) co ka.3 f.1
                    (in-eq C _ (oB + length KB + 1) CM (in-r C (oB + length KB) Ld CM h3) omega))))))))))))
 
+pub kw-off : (a k : ℕ) → a + 8 + 8 * k ≡ a + (8 + 8 * k)
+kw-off a k = omega
+
+-- word k of a 32-byte little-endian value is its 8 bytes at offset 8 k
+pub kw-word : (k x : ℕ) (m : List ℕ) (A : ℕ) → k < 4 → x ≡ rd 32 m A → x / 2 ^ (64 * k) % 18446744073709551616 ≡ rd 8 m (A + 8 * k)
+kw-word k x m A kl e =
+  let ws = svm.sBPF.Words.rd32-words m A in
+  let w0 = svm.Bytes.rd-lt 8 m A in let w1 = svm.Bytes.rd-lt 8 m (A + 8) in
+  let w2 = svm.Bytes.rd-lt 8 m (A + 16) in let w3 = svm.Bytes.rd-lt 8 m (A + 24) in
+  go k kl (e ∙ ws) w0 w1 w2 w3
+  where
+    go : (k : ℕ) → k < 4 → x ≡ rd 8 m A + 18446744073709551616 * (rd 8 m (A + 8) + 18446744073709551616 * (rd 8 m (A + 16) + 18446744073709551616 * rd 8 m (A + 24)))
+      → rd 8 m A < 256 ^ 8 → rd 8 m (A + 8) < 256 ^ 8 → rd 8 m (A + 16) < 256 ^ 8 → rd 8 m (A + 24) < 256 ^ 8
+      → x / 2 ^ (64 * k) % 18446744073709551616 ≡ rd 8 m (A + 8 * k)
+    go zero kl e h0 h1 h2 h3 = let e0 : A ≡ A + 0 = omega in omega (e, h0, h1, h2, h3) ∙ ap (λ o. rd 8 m o) e0
+    go (suc zero) kl e h0 h1 h2 h3 = omega (e, h0, h1, h2, h3)
+    go (suc (suc zero)) kl e h0 h1 h2 h3 = omega (e, h0, h1, h2, h3)
+    go (suc (suc (suc zero))) kl e h0 h1 h2 h3 = omega (e, h0, h1, h2, h3)
+    go (suc (suc (suc (suc k)))) kl e h0 h1 h2 h3 = absurd (omega kl)
+
 pub cv-ok : (X : Ctx) (C : Cfg) (v : Val) (d o : ℕ) → WfX X → CfgOk X C → wfV v d ≡ true → In C o (cv v d)
   → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cv v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
 unfolding cv wfV svm.sBPF.Isa.fetch
@@ -1146,6 +1167,16 @@ cv-ok X C (lam i) d o wx co wf h db L T = spec-hdr X C db L T d o i 8 72 (lam i)
   (λ c e. unfold ev in bind-err _ _ c e)
   (λ hi sm. let f = svm.sBPF.Layout.first-of X.ix i hi in
      unfold ev in bind-ok _ _ _ (accChk-ok X.ix i hi) ∙ ap ok (sym (svm.Serial.rd-lamports X.ix db (fi X i) f.0 f.2 (sm _).3 ∙ ap (λ k. (db k).lamports) f.1)))
+cv-ok X C (svm.sBPF.Prog.kw i k) d o wx co wf h db L T =
+  let kl : k < 4 = lt-of (and-r wf) in
+  spec-hdr X C db L T d o i 8 (8 + 8 * k) (svm.sBPF.Prog.kw i k) wx co (lt-of (and-l wf)) (omega kl) h
+  (λ c e. unfold ev in bind-err _ _ c e)
+  (λ hi sm. let f = svm.sBPF.Layout.first-of X.ix i hi in
+     let A = slotAddr X.ix db (fi X i) + 8 in
+     let kk : key X.ix (fi X i) ≡ key X.ix i = f.1 in
+     let rk : rd 32 (image X.ix db) A ≡ key X.ix i = svm.sBPF.Layout.rd-key X.ix db (fi X i) f.0 f.2 (rw kk (wx.2 i hi)) ∙ kk in
+     unfold ev in bind-ok _ _ _ (accChk-ok X.ix i hi)
+       ∙ ap ok (kw-word k (key X.ix i) (image X.ix db) A kl (sym rk) ∙ ap (λ o. rd 8 (image X.ix db) o) (kw-off (slotAddr X.ix db (fi X i)) k)))
 cv-ok X C (signer i) d o wx co wf h db L T = spec-hdr X C db L T d o i 1 1 (signer i) wx co (lt-of wf) omega h
   (λ c e. unfold ev in bind-err _ _ c e)
   (λ hi sm. let f = svm.sBPF.Layout.first-of X.ix i hi in

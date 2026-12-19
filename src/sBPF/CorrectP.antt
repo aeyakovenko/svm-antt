@@ -1242,6 +1242,7 @@ spec-lg X C db L o r (svm.sBPF.Prog.signer i) R ne hk h = absurd cc
 spec-lg X C db L o r (svm.sBPF.Prog.writable i) R ne hk h = absurd cc
 spec-lg X C db L o r (svm.sBPF.Prog.keq x y) R ne hk h = absurd cc
 spec-lg X C db L o r (svm.sBPF.Prog.bin op x y) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.kw i k) R ne hk h = absurd cc
 
 pub cp-log : (X : Ctx) (C : Cfg) (a b c d f : Val) (o : ℕ) → HostOk X C → wfP (log5 a b c d f) ≡ true → In C o (cp (log5 a b c d f))
   → (db : Db) (L : Loc) → Spec C o (cp (log5 a b c d f)) (Rep X db L) (PostS X (log5 a b c d f) db L) (FailS X (log5 a b c d f) db L)
