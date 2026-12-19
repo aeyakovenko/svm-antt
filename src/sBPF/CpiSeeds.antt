@@ -122,5 +122,82 @@ unfoldable pub SdIn : svm.sBPF.Sim.Ctx → List svm.sBPF.Prog.Seed → Type 0
 SdIn X [] = svm.sBPF.Isa.One
 SdIn X (svm.sBPF.Prog.sVal v ∷ sd) = SdIn X sd
 SdIn X (svm.sBPF.Prog.sKey a ∷ sd) = (a < nAccs X.ix) × SdIn X sd
-SdIn X (svm.sBPF.Prog.sFld a f w ∷ sd) = (a < nAccs X.ix) × (f + w ≤ length (X.db0 (key X.ix a)).bytes) × SdIn X sd
+SdIn X (svm.sBPF.Prog.sFld a f w ∷ sd) = (a < nAccs X.ix) × (f + w ≤ length (X.db0 (key X.ix a)).bytes) × (88 + f < 1024) × (w < 1024) × SdIn X sd
 SdIn X (svm.sBPF.Prog.sIxd o w ∷ sd) = ⊥
+
+-- a slice entry (address, width) written at E
+pub ent : (S1 : List ℕ) (E a w : ℕ) → E + 16 ≤ length S1 → a < 18446744073709551616 → w < 18446744073709551616
+  → (svm.Runtime.CpiDecode.u64 (take 16 (drop E (wr 8 (wr 8 S1 E a) (E + 8) w))) 0 ≡ a)
+    × (svm.Runtime.CpiDecode.u64 (take 16 (drop E (wr 8 (wr 8 S1 E a) (E + 8) w))) 8 ≡ w)
+unfolding svm.Runtime.CpiDecode.u64
+ent S1 E a w hl ha hw =
+  let S2 = wr 8 S1 E a in
+  let l2 : length S2 ≡ length S1 = svm.Bytes.length-wr 8 S1 E a in
+  ( svm.sBPF.CpiDec.rd-td 8 16 E 0 _ omega ∙ svm.Bytes.rd-wr_other 8 8 S2 (E + 8) w (E + 0) (inl omega)
+      ∙ ap (λ z. rd 8 S2 z) (let q : E + 0 ≡ E = omega in q) ∙ svm.Bytes.rd-wr_same 8 S1 E a (omega hl) ha
+  , svm.sBPF.CpiDec.rd-td 8 16 E 8 _ omega ∙ svm.Bytes.rd-wr_same 8 S2 (E + 8) w (rw l2 (omega hl)) hw )
+
+pub slicesAt-fwd : (X : svm.sBPF.Sim.Ctx) (db : Db) (m : svm.sBPF.Isa.Mem) (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (L : svm.sBPF.Prog.Loc)
+  (k n : ℕ) (sd : List svm.sBPF.Prog.Seed) (S : List ℕ)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE → length S ≡ svm.sBPF.Isa.STACK_SIZE
+  → m.input ≡ svm.Serial.image X.ix db → ((o w : ℕ) (st : Bool) → inOk o w st ≡ svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog o w st)
+  → SdIn X sd → k + length sd ≤ 8 → n + length sd ≤ 8
+  → take svm.sBPF.Compile.SGB m.stack ≡ take svm.sBPF.Compile.SGB (svm.sBPF.CpiEnc.sdW X L k n sd S)
+  → svm.Runtime.CpiDecode.slicesAt (svm.Runtime.sBPFHost.isaMem ro inOk) m (8589934592 + (svm.sBPF.Compile.SVB + 16 * k)) (length sd) ≡ ok (seedB X db L sd)
+unfolding svm.Runtime.CpiDecode.slicesAt svm.sBPF.CpiEnc.sdW seedB SdIn svm.Serial.slotAddr svm.Serial.dataAddr
+slicesAt-fwd X db m ro inOk L k n [] S wx sm ls lS im io si hk hn hst = refl
+slicesAt-fwd X db m ro inOk L k n (svm.sBPF.Prog.sVal v ∷ sd) S wx sm ls lS im io si hk hn hst =
+  let fc : ℕ → ℕ → Bool → ℕ = λ a b s. 0 in
+  let E = svm.sBPF.Compile.SVB + 16 * k in let V = svm.sBPF.Compile.SLB + 8 * n in
+  let S1 = wr 8 S V (svm.sBPF.CpiEnc.svv L v) in
+  let S2 = wr 8 S1 E (8589934592 + V) in let S3 = wr 8 S2 (E + 8) 8 in
+  let l1 : length S1 ≡ svm.sBPF.Isa.STACK_SIZE = svm.Bytes.length-wr 8 S V _ ∙ lS in
+  let l3 : length S3 ≡ svm.sBPF.Isa.STACK_SIZE = svm.Bytes.length-wr 8 S2 (E + 8) 8 ∙ svm.Bytes.length-wr 8 S1 E _ ∙ l1 in
+  let eE : take 16 (drop E m.stack) ≡ take 16 (drop E S3) =
+    td-prefix svm.sBPF.Compile.SGB E 16 _ _ hst (omega hk) ∙ sdW-keep X L (suc k) (suc n) sd S3 E 16 (omega hk) (omega hn) (inr (inl (omega, omega))) in
+  let eV : take 8 (drop V m.stack) ≡ le 8 (svm.sBPF.CpiEnc.svv L v) =
+    td-prefix svm.sBPF.Compile.SGB V 8 _ _ hst (omega hn) ∙ sdW-keep X L (suc k) (suc n) sd S3 V 8 (omega hk) (omega hn) (inl (omega hn))
+    ∙ td-wr 8 V 8 S2 (E + 8) 8 (inl (omega hn)) ∙ td-wr 8 V 8 S1 E _ (inl (omega hn)) ∙ take-wr 8 S V _ (rw lS (omega hn)) in
+  let en = ent S1 E (8589934592 + V) 8 (rw l1 (omega hk)) (omega hn) omega in
+  rw (svm.sBPF.CpiDec.rdV-stack ro inOk fc m E 16 (rw ls (omega hk)) (omega hk), eE, en.0, en.1,
+      svm.sBPF.CpiDec.rdV-stack ro inOk fc m V 8 (rw ls (omega hn)) (omega hn), eV,
+      std.Path.subst (λ q. svm.Runtime.CpiDecode.slicesAt (svm.Runtime.sBPFHost.isaMem ro inOk) m q (length sd) ≡ ok (seedB X db L sd))
+        (let z : 8589934592 + (svm.sBPF.Compile.SVB + 16 * suc k) ≡ 8589934592 + E + 16 = omega in z)
+        (slicesAt-fwd X db m ro inOk L (suc k) (suc n) sd S3 wx sm ls l3 im io si (omega hk) (omega hn) hst)) refl
+slicesAt-fwd X db m ro inOk L k n (svm.sBPF.Prog.sKey a ∷ sd) S wx sm ls lS im io si hk hn hst =
+  let fc : ℕ → ℕ → Bool → ℕ = λ a b s. 0 in
+  let E = svm.sBPF.Compile.SVB + 16 * k in
+  let S2 = wr 8 S E (svm.sBPF.Sim.tblv X a + 8) in let S3 = wr 8 S2 (E + 8) 32 in
+  let l3 : length S3 ≡ svm.sBPF.Isa.STACK_SIZE = svm.Bytes.length-wr 8 S2 (E + 8) 32 ∙ svm.Bytes.length-wr 8 S E _ ∙ lS in
+  let eE : take 16 (drop E m.stack) ≡ take 16 (drop E S3) =
+    td-prefix svm.sBPF.Compile.SGB E 16 _ _ hst (omega hk) ∙ sdW-keep X L (suc k) n sd S3 E 16 (omega hk) (omega hn) (inr (inl (omega, omega))) in
+  let en = ent S E (svm.sBPF.Sim.tblv X a + 8) 32 (rw lS (omega hk)) (omega (svm.sBPF.CpiEnc.tbl-lt X a wx si.0)) (omega ) in
+  let fo = svm.sBPF.Layout.first-of X.ix a si.0 in
+  let sa : svm.Serial.slotAddr X.ix db (svm.sBPF.Correct.fi X a) ≡ svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X a) = svm.sBPF.Correct.sa-eq X db _ sm in
+  let eK : take 32 (drop (svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X a) + 8) m.input) ≡ le 32 (key X.ix a) =
+    rw (im, sym sa) (svm.Serial.take-key X.ix db (svm.sBPF.Correct.fi X a) fo.0 fo.2) ∙ ap (le 32) fo.1 in
+  rw (svm.sBPF.CpiDec.rdV-stack ro inOk fc m E 16 (rw ls (omega hk)) (omega hk), eE, en.0, en.1,
+      svm.sBPF.CpiDec.key-rdV X db m ro inOk fc a wx sm im si.0 io, eK,
+      std.Path.subst (λ q. svm.Runtime.CpiDecode.slicesAt (svm.Runtime.sBPFHost.isaMem ro inOk) m q (length sd) ≡ ok (seedB X db L sd))
+        (let z : 8589934592 + (svm.sBPF.Compile.SVB + 16 * suc k) ≡ 8589934592 + E + 16 = omega in z)
+        (slicesAt-fwd X db m ro inOk L (suc k) n sd S3 wx sm ls l3 im io si.1 (omega hk) (omega hn) hst)) refl
+slicesAt-fwd X db m ro inOk L k n (svm.sBPF.Prog.sFld a f w ∷ sd) S wx sm ls lS im io si hk hn hst =
+  let fc : ℕ → ℕ → Bool → ℕ = λ a b s. 0 in
+  let E = svm.sBPF.Compile.SVB + 16 * k in
+  let S2 = wr 8 S E (svm.sBPF.Sim.tblv X a + (88 + f)) in let S3 = wr 8 S2 (E + 8) w in
+  let l3 : length S3 ≡ svm.sBPF.Isa.STACK_SIZE = svm.Bytes.length-wr 8 S2 (E + 8) w ∙ svm.Bytes.length-wr 8 S E _ ∙ lS in
+  let eE : take 16 (drop E m.stack) ≡ take 16 (drop E S3) =
+    td-prefix svm.sBPF.Compile.SGB E 16 _ _ hst (omega hk) ∙ sdW-keep X L (suc k) n sd S3 E 16 (omega hk) (omega hn) (inr (inl (omega, omega))) in
+  let en = ent S E (svm.sBPF.Sim.tblv X a + (88 + f)) w (rw lS (omega hk)) (omega (svm.sBPF.CpiEnc.tbl-lt X a wx si.0, si.2)) (omega si.3) in
+  let fo = svm.sBPF.Layout.first-of X.ix a si.0 in
+  let sa : svm.Serial.slotAddr X.ix db (svm.sBPF.Correct.fi X a) ≡ svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X a) = svm.sBPF.Correct.sa-eq X db _ sm in
+  let lw : length (X.db0 (key X.ix a)).bytes ≡ length (db (key X.ix a)).bytes = sym (sm (key X.ix a)).0 in
+  let eF : take w (drop (svm.Serial.slotAddr X.ix X.db0 (svm.sBPF.Correct.fi X a) + 88 + f) m.input) ≡ take w (drop f (db (key X.ix a)).bytes) =
+    rw (im, sym sa) (std.Path.subst (λ j. take w (drop (svm.Serial.dataAddr X.ix db (svm.sBPF.Correct.fi X a) + f) (svm.Serial.image X.ix db)) ≡ take w (drop f (db j).bytes)) fo.1
+      (svm.Serial.take-data X.ix db (svm.sBPF.Correct.fi X a) f w fo.0 fo.2 (rw (fo.1, sym lw) si.1))) in
+  rw (svm.sBPF.CpiDec.rdV-stack ro inOk fc m E 16 (rw ls (omega hk)) (omega hk), eE, en.0, en.1,
+      fld-rdV X db m ro inOk fc a f w wx sm im si.0 si.1 io, eF,
+      std.Path.subst (λ q. svm.Runtime.CpiDecode.slicesAt (svm.Runtime.sBPFHost.isaMem ro inOk) m q (length sd) ≡ ok (seedB X db L sd))
+        (let z : 8589934592 + (svm.sBPF.Compile.SVB + 16 * suc k) ≡ 8589934592 + E + 16 = omega in z)
+        (slicesAt-fwd X db m ro inOk L (suc k) n sd S3 wx sm ls l3 im io si.4 (omega hk) (omega hn) hst)) refl
+slicesAt-fwd X db m ro inOk L k n (svm.sBPF.Prog.sIxd o w ∷ sd) S wx sm ls lS im io si hk hn hst = absurd si
