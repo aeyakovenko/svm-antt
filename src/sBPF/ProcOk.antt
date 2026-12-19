@@ -203,3 +203,68 @@ insnT N BB (svm.sBPF.Prog.ite v p q) = elim (svm.sBPF.ProcC.markOf (svm.sBPF.Pro
   | none ↦ length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q)) ]
 insnT N BB (svm.sBPF.Prog.loop n k b) = 1 + (2 + n * (insnT N BB b + 6))
 insnT N BB p = length (svm.sBPF.Compile.cp p)
+
+-- THE BLOCK THEOREM OF cpT: every statement's block refines its semantics within insnT, given the calls' specs
+pub cpT-okB : (X : svm.sBPF.Sim.Ctx) (C : Cfg) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C → (N : ℕ) (A : ℕ → ℕ) (T : ℕ → svm.sBPF.Prog.Prog) (BB : ℕ → ℕ)
+  → ((j : ℕ) → j < N → (o : ℕ) → svm.sBPF.Hoare.In C o (siteC 10 (A j)) → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc)
+       → svm.sBPF.StepB.SpecB C o (siteC 10 (A j)) (BB j + 7) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (svm.sBPF.ProcC.mark j (T j)) db L)
+           (svm.sBPF.CorrectP.FailS X (svm.sBPF.ProcC.mark j (T j)) db L))
+  → (p : svm.sBPF.Prog.Prog) → MarkOk N T p → (svm.sBPF.CorrectP.hasSys p ≡ true → svm.sBPF.CorrectP.HostOk X C) → (o : ℕ) → wfT N A p ≡ true
+  → svm.sBPF.Hoare.In C o (svm.sBPF.ProcC.cpT N A p)
+  → (db : svm.Account.Db) (L : svm.sBPF.Prog.Loc) → svm.sBPF.StepB.SpecB C o (svm.sBPF.ProcC.cpT N A p) (insnT N BB p) (svm.sBPF.Sim.Rep X db L)
+       (svm.sBPF.CorrectP.PostS X p db L) (svm.sBPF.CorrectP.FailS X p db L)
+unfolding svm.sBPF.ProcC.cpT insnT wfT svm.sBPF.CorrectP.hasSys MarkOk svm.sBPF.CorrectP.leafP
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.seq p q) mk ho o wf h db L =
+  svm.sBPF.CorrectP.cpG-seq X C p q (svm.sBPF.ProcC.cpT N A p) (svm.sBPF.ProcC.cpT N A q) o (insnT N BB p) (insnT N BB q) db L
+    (cpT-okB X C wx co N A T BB si p mk.0 (λ e. ho (svm.sBPF.CorrectP.or-l e)) o (svm.sBPF.Correct.and-l wf) (svm.sBPF.Hoare.in-l C o _ _ h) db L)
+    (λ r. cpT-okB X C wx co N A T BB si q mk.1 (λ e. ho (svm.sBPF.CorrectP.or-r {a = svm.sBPF.CorrectP.hasSys p} e)) (o + length (svm.sBPF.ProcC.cpT N A p))
+      (svm.sBPF.CorrectS.and-r2 {a = wfT N A p} wf) (svm.sBPF.Hoare.in-r C o _ _ h) r.0 r.1)
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.loop n k b) mk ho o wf h db L =
+  let h4 = svm.sBPF.Correct.and-l wf in let h3 = svm.sBPF.Correct.and-l h4 in let h2 = svm.sBPF.Correct.and-l h3 in
+  let B = svm.sBPF.ProcC.cpT N A b in
+  let H3 : List Insn = svm.sBPF.Isa.st 8 10 (61440 + 8 * k) 0 ∷ svm.sBPF.Isa.ldx 8 1 10 (61440 + 8 * k) ∷ svm.sBPF.Isa.jmp svm.sBPF.Isa.jge 1 (svm.sBPF.Isa.imm n) (length B + 4) ∷ [] in
+  svm.sBPF.CorrectP.cpG-loop X C n k b B (insnT N BB b) o (svm.sBPF.Correct.lt-of (svm.sBPF.Correct.and-l h2)) (svm.sBPF.Correct.lt-of (svm.sBPF.CorrectS.and-r2 h2))
+    (svm.sBPF.ProcRun.nt-f (svm.sBPF.CorrectS.and-r2 h3)) (svm.sBPF.Correct.lt-of (svm.sBPF.CorrectS.and-r2 h4)) h
+    (λ db' L'. cpT-okB X C wx co N A T BB si b mk ho (o + 3) (svm.sBPF.CorrectS.and-r2 wf)
+      (svm.sBPF.Hoare.in-eq C _ (o + 3) B (svm.sBPF.Hoare.in-l C (o + length H3) B (svm.sBPF.CorrectP.lpT k (length B)) (svm.sBPF.Hoare.in-r C o H3 _ h)) omega) db' L')
+    db L
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.ite v p q) mk ho o wf h db L =
+  go (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q)) refl wf h
+    (λ w o2 h2. cpT-okB X C wx co N A T BB si p mk.0 (λ e. ho (svm.sBPF.CorrectP.or-l e)) o2 w h2 db L)
+    (λ w o2 h2. cpT-okB X C wx co N A T BB si q mk.1 (λ e. ho (svm.sBPF.CorrectP.or-r {a = svm.sBPF.CorrectP.hasSys p} e)) o2 w h2 db L)
+  where
+    U : (svm.sBPF.Correct.wfV v 0 && ltb (suc (length (svm.sBPF.ProcC.cpT N A p))) 32768 && ltb (length (svm.sBPF.ProcC.cpT N A q)) 32768 && wfT N A p && wfT N A q) ≡ true → svm.sBPF.Hoare.In C o (svm.sBPF.Compile.cv v 0 ++ (svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ ((svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q))))) → (wfT N A p ≡ true → (o2 : ℕ) → svm.sBPF.Hoare.In C o2 (svm.sBPF.ProcC.cpT N A p) → svm.sBPF.StepB.SpecB C o2 (svm.sBPF.ProcC.cpT N A p) (insnT N BB p) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X p db L) (svm.sBPF.CorrectP.FailS X p db L)) → (wfT N A q ≡ true → (o2 : ℕ) → svm.sBPF.Hoare.In C o2 (svm.sBPF.ProcC.cpT N A q) → svm.sBPF.StepB.SpecB C o2 (svm.sBPF.ProcC.cpT N A q) (insnT N BB q) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X q db L) (svm.sBPF.CorrectP.FailS X q db L)) → svm.sBPF.StepB.SpecB C o (svm.sBPF.Compile.cv v 0 ++ (svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ ((svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q))))) (length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q))) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (svm.sBPF.Prog.ite v p q) db L) (svm.sBPF.CorrectP.FailS X (svm.sBPF.Prog.ite v p q) db L)
+    U w hk ihp ihq =
+      let w4 = svm.sBPF.Correct.and-l w in let w3 = svm.sBPF.Correct.and-l w4 in let w2 = svm.sBPF.Correct.and-l w3 in
+      let Av = svm.sBPF.Compile.cv v 0 in
+      let J : List Insn = svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ [] in
+      let rest : List Insn = (svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q)) in
+      let hJ = svm.sBPF.Hoare.in-r C o Av (J ++ rest) hk in
+      let hR = svm.sBPF.Hoare.in-r C (o + length Av) J rest hJ in
+      svm.sBPF.CorrectP.cpG-ite X C v p q (svm.sBPF.ProcC.cpT N A p) (svm.sBPF.ProcC.cpT N A q) o (insnT N BB p) (insnT N BB q) wx co (svm.sBPF.Correct.and-l w2) (svm.sBPF.CorrectS.and-r2 w2) (svm.sBPF.CorrectS.and-r2 w3) hk db L
+        (ihp (svm.sBPF.CorrectS.and-r2 w4) (o + length Av + 1) (svm.sBPF.Hoare.in-l C (o + length Av + 1) (svm.sBPF.ProcC.cpT N A p) _ hR))
+        (ihq (svm.sBPF.CorrectS.and-r2 w) (o + length Av + 1 + length (svm.sBPF.ProcC.cpT N A p) + 1)
+          (svm.sBPF.Hoare.in-r C (o + length Av + 1 + length (svm.sBPF.ProcC.cpT N A p)) (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ []) (svm.sBPF.ProcC.cpT N A q) (svm.sBPF.Hoare.in-r C (o + length Av + 1) (svm.sBPF.ProcC.cpT N A p) _ hR)))
+    go : (mo : Option ℕ) → svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q) ≡ mo
+      → elim mo [ some j ↦ cond (ltb j N) true (svm.sBPF.Correct.wfV v 0 && ltb (suc (length (svm.sBPF.ProcC.cpT N A p))) 32768 && ltb (length (svm.sBPF.ProcC.cpT N A q)) 32768 && wfT N A p && wfT N A q) | none ↦ svm.sBPF.Correct.wfV v 0 && ltb (suc (length (svm.sBPF.ProcC.cpT N A p))) 32768 && ltb (length (svm.sBPF.ProcC.cpT N A q)) 32768 && wfT N A p && wfT N A q ] ≡ true
+      → svm.sBPF.Hoare.In C o (elim mo [ some j ↦ cond (ltb j N) (siteC 10 (A j)) (svm.sBPF.Compile.cv v 0 ++ (svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ ((svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q))))) | none ↦ svm.sBPF.Compile.cv v 0 ++ (svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ ((svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q)))) ])
+      → (wfT N A p ≡ true → (o2 : ℕ) → svm.sBPF.Hoare.In C o2 (svm.sBPF.ProcC.cpT N A p) → svm.sBPF.StepB.SpecB C o2 (svm.sBPF.ProcC.cpT N A p) (insnT N BB p) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X p db L) (svm.sBPF.CorrectP.FailS X p db L)) → (wfT N A q ≡ true → (o2 : ℕ) → svm.sBPF.Hoare.In C o2 (svm.sBPF.ProcC.cpT N A q) → svm.sBPF.StepB.SpecB C o2 (svm.sBPF.ProcC.cpT N A q) (insnT N BB q) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X q db L) (svm.sBPF.CorrectP.FailS X q db L))
+      → svm.sBPF.StepB.SpecB C o (elim mo [ some j ↦ cond (ltb j N) (siteC 10 (A j)) (svm.sBPF.Compile.cv v 0 ++ (svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ ((svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q))))) | none ↦ svm.sBPF.Compile.cv v 0 ++ (svm.sBPF.Isa.jmp svm.sBPF.Isa.jeq 1 (svm.sBPF.Isa.imm 0) (suc (length (svm.sBPF.ProcC.cpT N A p))) ∷ ((svm.sBPF.ProcC.cpT N A p) ++ (svm.sBPF.Isa.ja (length (svm.sBPF.ProcC.cpT N A q)) ∷ (svm.sBPF.ProcC.cpT N A q)))) ])
+          (elim mo [ some j ↦ cond (ltb j N) (BB j + 7) (length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q))) | none ↦ length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max (insnT N BB p) (insnT N BB q)) ]) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X (svm.sBPF.Prog.ite v p q) db L) (svm.sBPF.CorrectP.FailS X (svm.sBPF.Prog.ite v p q) db L)
+    go none e w hk ihp ihq = U w hk ihp ihq
+    go (some j) e w hk ihp ihq = svm.sBPF.StepB.bcase (ltb j N)
+      (λ lt. let mq = markOf-some v p q j e in let pj : p ≡ T j = mk.2 j e ((native.Bool.ltb-eq-true_iff j N).0 lt) in
+        let ep : svm.sBPF.ProcC.mark j (T j) ≡ (svm.sBPF.Prog.ite v p q) = ap (λ z. svm.sBPF.Prog.ite z (T j) svm.sBPF.Prog.skip) (sym mq.0)
+          ∙ ap (λ z. svm.sBPF.Prog.ite v z svm.sBPF.Prog.skip) (sym pj) ∙ ap (svm.sBPF.Prog.ite v p) (sym mq.1) in
+        rw lt (std.Path.subst (λ z. svm.sBPF.StepB.SpecB C o (siteC 10 (A j)) (BB j + 7) (svm.sBPF.Sim.Rep X db L) (svm.sBPF.CorrectP.PostS X z db L) (svm.sBPF.CorrectP.FailS X z db L))
+          ep (si j ((native.Bool.ltb-eq-true_iff j N).0 lt) o (rw lt at hk) db L)))
+      (λ ge. rw ge (U (rw ge at w) (rw ge at hk) ihp ihq))
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.invoke a ms ds sd) mk ho o wf h db L = svm.sBPF.CorrectI.ff (unfold svm.sBPF.CorrectP.wfP in wf)
+cpT-okB X C wx co N A T BB si svm.sBPF.Prog.skip mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co svm.sBPF.Prog.skip ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.set n v) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.set n v) ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.fail c) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.fail c) ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.wfld i w ofs v) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.wfld i w ofs v) ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.wkey i ofs r) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.wkey i ofs r) ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.wlam i v) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.wlam i v) ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.clock a b) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.clock a b) ho o wf h db L refl
+cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.log5 a b c d f) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.log5 a b c d f) ho o wf h db L refl
