@@ -75,6 +75,7 @@ case("wd-e-funds", D, wd(rsh + 1))
 case("wd-e-short", D, wd(5)[:8])
 case("wd-e-9acc", D, wd(5), drop=9)
 case("wd-e-alias", D, wd(5), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + D["tokProg"]["key"], "mkt"])
+case("wd-e-short-alias", D, wd(5)[:8], metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + D["tokProg"]["key"], "mkt"])  # lean 677ca71: 109 before the length check
 case("wd-e-mintmm", D, wd(5), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "hex:" + "22" * 32, "vault", "hex:" + D["tokProg"]["key"], "perc"])
 case("wd-e-owner-nosig", D, wd(5), over={"owner": {"signer": False}})
 case("wd-e-rec-ownermm", D, wd(5), over={"receipt": {"data": patch(D["receipt"]["data"], 48, b"\x07" * 32)}})

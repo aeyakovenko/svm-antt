@@ -347,6 +347,8 @@ CU: InitPool 6.3K vs 4.5K, Deposit 6.9K vs 4.6K, Withdraw 6.2K vs 4.7K.
 | ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | 5326285 | 14,840 B | 306653db995a5d05c75865407d561e6a9cd5bfcf55fa40ef24c1e3e0f51b7669 |
 | ops 0-5 (CorrectI.insFull-runCode; conditional on CallOkI) | `src/sBPF/InsFull.antt insFullElf` | 5326285 | 174,032 B | 66da09d2d5e6215ff87d0c80172961983753c329139ef22ea40151ab72dc1cf9 |
 
+Upstream 677ca71 (insurance_module.so 28,808 B, 4064730e…, frozen-677ca71) moved Withdraw's `ix.len >= 9` check after the duplicate-account checks (Query.CpiUpdate2). InsFull follows. The ops 0-5 build at that commit is 174,040 B, sha 79ac8f561ed6892a111ea7006fee77686249ef2e407b83141979cc485e8432bb. On the 74 CPI cases (with the new `wd-e-short-alias`) it is identical to 677ca71 74/74; against r16 it is 73/74, the one difference being that case (109 vs InvalidInstructionData). On the 104 ops-3-5 cases against 677ca71 it is 103/104: the same lean-side `dbl-op4-0acc` difference as before.
+
 All the ops 3-5 builds give the same results on the 104 cases (102/104 vs r16, 103/104 vs upstream ea503af, the same two lean-side differences). The ops 0-5 builds give the same results on the 73 CPI cases, against both Core builds. Re-run at 5326285.
 
 ## On the runtime's host (svm.sBPF.Lift, RtLift, InsRt)
