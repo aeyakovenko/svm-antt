@@ -6,6 +6,7 @@ from native.List use length
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Account, Db, fld
+from svm.sBPF.Prog use exec
 from svm.Contract use bc
 from std.List use List, [], ◌∷◌, ◌++◌
 
@@ -292,3 +293,74 @@ pub linv-frame-decl : (L : LS) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B)
   → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
 linv-frame-decl L e h1 h2 db w nc pa m A =
   rw (svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa) (svm.Contract.eff-free (LInvS L) (rsL L) _ db (linv-dep L) m A)
+
+-- ==== THE INVARIANT READS ONLY P'S LIVE ACCOUNTS (magics ≠ 0): so foreign programs, reaping and any step keeping P's
+-- accounts (svm.Trace.od-pkeep / od-reap / od-keeps) keep it
+pub pool-live : (L : LS) (a : Account) → (L.pMag ≡ 0 → ⊥) → isPoolL L a ≡ true → svm.Trace.Live L.P a
+unfolding isPoolL
+pool-live L a nz h = ((eqb-eq-true_iff _ _).0 (grind_qf h), λ z. let m = svm.Trace.rd-zeros-of 4 a.bytes L.pMo z in
+  nz (sym ((eqb-eq-true_iff _ _).0 (grind_qf h)) ∙ m))
+
+pub rec-live : (L : LS) (p : ℕ) (a : Account) → (L.rMag ≡ 0 → ⊥) → recL L p a ≡ true → svm.Trace.Live L.P a
+unfolding recL
+rec-live L p a nz h = ((eqb-eq-true_iff _ _).0 (grind_qf h), λ z. let m = svm.Trace.rd-zeros-of 4 a.bytes L.rMo z in
+  nz (sym ((eqb-eq-true_iff _ _).0 (grind_qf h)) ∙ m))
+
+pub linv-od : (L : LS) → (L.pMag ≡ 0 → ⊥) → (L.rMag ≡ 0 → ⊥) → svm.Trace.OwnedDep L.P (LInvS L)
+unfolding isPoolL recL
+linv-od L np nr d e ag =
+  let hp : (p : ℕ) → isPoolL L (e p) ≡ true → isPoolL L (d p) ≡ true = λ p pe. let x = ag p (pool-live L (e p) np pe) in rw (← x.0, ← x.1) pe in
+  linv-step L d e hp (ledger-mono L d e
+    (λ p pe. let x = ag p (pool-live L (e p) np pe) in (hp p pe, unfold fld in rw x.0 omega))
+    (λ p r re. let x = ag r (rec-live L p (e r) nr re) in (rw (← x.0, ← x.1) re, unfold fld in rw x.0 omega)))
+
+-- ==== CPI TAILS: a block whose only writes are CPIs (anywhere, also inside forks) keeps any invariant of P's live accounts,
+-- when every callee result keeps P's accounts
+unfoldable mutual
+  pub coS : svm.sBPF.Decl.S → Bool
+  coS (svm.sBPF.Decl.prog (svm.sBPF.Prog.invoke pid ms ds sd)) = true
+  coS (svm.sBPF.Decl.prog p) = svm.sBPF.ProgSpecN.noWrite p
+  coS (svm.sBPF.Decl.when v p q) = coB p && coB q
+  coS (svm.sBPF.Decl.put f v) = false
+  coS (svm.sBPF.Decl.zero i n t) = false
+  coS (svm.sBPF.Decl.mulDiv x a b d k) = true
+  coS st = true
+
+  pub coB : svm.sBPF.Decl.B → Bool
+  coB svm.sBPF.Decl.bnil = true
+  coB (svm.sBPF.Decl.bcons st h) = coS st && coB h
+
+pub md-nw : (a b d x k : ℕ) → svm.sBPF.ProgSpecN.noWrite (svm.sBPF.MulDiv.mulDivP (svm.sBPF.Prog.loc a) (svm.sBPF.Prog.loc b) (svm.sBPF.Prog.loc d) x k) ≡ true
+unfolding svm.sBPF.ProgSpecN.noWrite svm.sBPF.MulDiv.mulDivP svm.sBPF.Examples.seqs
+md-nw a b d x k = refl
+
+mutual
+  unfolding coS coB svm.sBPF.Decl.elabS svm.sBPF.Decl.elab exec svm.sBPF.ProgSpecN.noWrite
+  pub tailS-keep : (P : ℕ) (I : Db → Type 0) → svm.Trace.OwnedDep P I → (e : svm.sBPF.Prog.Env)
+    → ((cix : svm.Account.Ix) (d d' : Db) → svm.Cpi.invoke e.callee e.ix.prog cix d ≡ svm.Account.ok d' → svm.Trace.PKeep P d d')
+    → (st : svm.sBPF.Decl.S) (s t : svm.sBPF.Prog.PS) → coS st ≡ true → exec e (svm.sBPF.Decl.elabS st) s ≡ svm.Account.ok t → I s.0 → I t.0
+  tailS-keep P I od e kc (svm.sBPF.Decl.prog (svm.sBPF.Prog.invoke pid ms ds sd)) s t c r a =
+    let b1 = svm.Account.bind-ok (svm.sBPF.Prog.metaKeys e.ix ms) _ t r in
+    let b2 = svm.Account.bind-ok (svm.sBPF.Prog.evData e s.0 s.1 ds) _ t b1.2 in
+    let b3 = svm.Account.bind-ok (svm.sBPF.Prog.accChk e.ix pid) _ t b2.2 in
+    let b4 = svm.Account.bind-ok (svm.sBPF.Prog.seedChk e s.0 s.1 sd) _ t b3.2 in
+    let b5 = svm.Account.bind-ok (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix b3.0 ms b1.0 b2.0) s.0) _ t b4.2 in
+    let tq : t ≡ (b5.0, s.1) = sym (svm.sBPF.CorrectP.okPS-inj _ _ b5.2) in
+    rw tq (svm.Trace.od-pkeep P I od s.0 b5.0 (kc _ s.0 b5.0 b5.1) a)
+  tailS-keep P I od e kc (svm.sBPF.Decl.when v p q) s t c r a =
+    let b = svm.Account.bind-ok (svm.sBPF.Prog.ev e s.0 s.1 v) (λ x. cond (eqb x 0) (exec e (svm.sBPF.Decl.elab q) s) (exec e (svm.sBPF.Decl.elab p) s)) t r in
+    svm.sBPF.StepB.bcase (eqb b.0 0)
+      (λ z. tailB-keep P I od e kc q s t (svm.sBPF.Correct.and-r {a = coB p} c) (rw z at b.2) a)
+      (λ z. tailB-keep P I od e kc p s t (svm.sBPF.Correct.and-l c) (rw z at b.2) a)
+  tailS-keep P I od e kc (svm.sBPF.Decl.put f v) s t c r a = absurd (let x : false ≡ true = c in cc)
+  tailS-keep P I od e kc (svm.sBPF.Decl.zero i n t') s t c r a = absurd (let x : false ≡ true = c in cc)
+  tailS-keep P I od e kc (svm.sBPF.Decl.mulDiv x y z d k) s t c r a = rw (svm.sBPF.ProgSpecN.nw-db e (svm.sBPF.MulDiv.mulDivP (svm.sBPF.Prog.loc y) (svm.sBPF.Prog.loc z) (svm.sBPF.Prog.loc d) x k) s t (md-nw y z d x k) r) a
+  tailS-keep P I od e kc st s t c r a = rw (svm.sBPF.ProgSpecN.nw-db e (svm.sBPF.Decl.elabS st) s t c r) a
+
+  pub tailB-keep : (P : ℕ) (I : Db → Type 0) → svm.Trace.OwnedDep P I → (e : svm.sBPF.Prog.Env)
+    → ((cix : svm.Account.Ix) (d d' : Db) → svm.Cpi.invoke e.callee e.ix.prog cix d ≡ svm.Account.ok d' → svm.Trace.PKeep P d d')
+    → (h : svm.sBPF.Decl.B) (s t : svm.sBPF.Prog.PS) → coB h ≡ true → exec e (svm.sBPF.Decl.elab h) s ≡ svm.Account.ok t → I s.0 → I t.0
+  tailB-keep P I od e kc svm.sBPF.Decl.bnil s t c r a = rw (sym (svm.sBPF.CorrectP.okPS-inj _ _ r)) a
+  tailB-keep P I od e kc (svm.sBPF.Decl.bcons st h) s t c r a =
+    let b = svm.Account.bind-ok _ _ t r in
+    tailB-keep P I od e kc h b.0 t (svm.sBPF.Correct.and-r {a = coS st} c) b.2 (tailS-keep P I od e kc st s b.0 (svm.sBPF.Correct.and-l c) b.1 a)
