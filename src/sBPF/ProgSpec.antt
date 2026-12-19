@@ -464,3 +464,112 @@ unfolding allOk
 allOk-app [] ds = refl
 allOk-app ((true, c) ∷ cs) ds = allOk-app cs ds
 allOk-app ((false, c) ∷ cs) ds = refl
+
+-- ---- the effects with CPIs: data writes and lamport sets, and the calls (the callee's whole effect through the CPI
+-- boundary, svm.Cpi.invoke), in order
+pub data CEff : Type 0 where
+  ef : svm.Contract.Eff → CEff
+  cpi : Ix → CEff
+
+unfoldable pub applyC : Env → List CEff → Db → Res Db
+applyC e [] db = ok db
+applyC e (ef x ∷ r) db = applyC e r (svm.Contract.apply1 x db)
+applyC e (cpi cix ∷ r) db = bind (svm.Cpi.invoke e.callee e.ix.prog cix db) (applyC e r)
+
+pub applyC-app : (e : Env) (xs ys : List CEff) (db : Db) → applyC e (xs ++ ys) db ≡ bind (applyC e xs db) (applyC e ys)
+unfolding applyC
+applyC-app e [] ys db = refl
+applyC-app e (ef x ∷ xs) ys db = applyC-app e xs ys _
+applyC-app e (cpi c ∷ xs) ys db = bind-step (svm.Cpi.invoke e.callee e.ix.prog c db) (λ d. applyC-app e xs ys d) ∙ sym (bind-assoc (svm.Cpi.invoke e.callee e.ix.prog c db) (applyC e xs) (applyC e ys))
+  where
+    bind-step : (r : Res Db) → ((d : Db) → applyC e (xs ++ ys) d ≡ bind (applyC e xs d) (applyC e ys)) → bind r (λ d. applyC e (xs ++ ys) d) ≡ bind r (λ d. bind (applyC e xs d) (applyC e ys))
+    bind-step (ok d) h = h d
+    bind-step (err c) h = refl
+    bind-assoc : (r : Res Db) (f : Db → Res Db) (g : Db → Res Db) → bind (bind r f) g ≡ bind r (λ a. bind (f a) g)
+    bind-assoc (ok a) f g = refl
+    bind-assoc (err c) f g = refl
+
+unfoldable pub iterC : (PS → Lg PS) → (PS → List CEff) → ℕ → ℕ → ℕ → PS → List CEff
+iterC f g n k zero t = []
+iterC f g n k (suc fu) t = cond (ltb (t.1 k) n) (g t ++ iterC f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) []
+
+unfoldable pub exC : Env → Prog → PS → List CEff
+exC e (svm.sBPF.Prog.seq p q) s = exC e p s ++ exC e q (ex e p s).1
+exC e (svm.sBPF.Prog.ite v p q) s = elim (failOf q) [ some c ↦ exC e p s | none ↦ elim (failOf p)
+  [ some c ↦ exC e q s | none ↦ cond (eqb (evL e s.0 s.1 v).1 0) (exC e q s) (exC e p s) ] ]
+exC e (svm.sBPF.Prog.wfld i w o v) s = ef (svm.Contract.wfield w (key e.ix i) (evL e s.0 s.1 o).1 (evL e s.0 s.1 v).1) ∷ []
+exC e (svm.sBPF.Prog.wkey i o r) s = ef (svm.Contract.wfield 32 (key e.ix i) o (kL e s.0 r).1) ∷ []
+exC e (svm.sBPF.Prog.wlam i v) s = ef (svm.Contract.wlam (key e.ix i) (evL e s.0 s.1 v).1) ∷ []
+exC e (svm.sBPF.Prog.loop n k b) s = iterC (λ t. ex e b t) (λ t. exC e b t) n k n (s.0, setL s.1 k 0)
+exC e (svm.sBPF.Prog.invoke pid ms ds sd) s = cpi (svm.sBPF.Prog.cpiIx e.ix (key e.ix pid) ms (metaL e.ix ms).1 (dataL e s.0 s.1 ds).1) ∷ []
+exC e p s = []
+
+pub resL-ok : {A : Type 0} (r : Res A) (d : A) → allOk (resL r d).0 ≡ true → r ≡ ok (resL r d).1
+unfolding resL allOk
+resL-ok (ok a) d h = refl
+resL-ok (err c) d h = svm.sBPF.CorrectI.ff h
+
+pub allOk-L : (A B : List (Bool × ℕ)) → allOk (A ++ B) ≡ true → allOk A ≡ true
+allOk-L A B h = svm.sBPF.Correct.and-l (sym (allOk-app A B) ∙ h)
+
+pub allOk-R : (A B : List (Bool × ℕ)) → allOk (A ++ B) ≡ true → allOk B ≡ true
+allOk-R A B h = svm.sBPF.CorrectS.and-r2 (sym (allOk-app A B) ∙ h)
+
+pub iter-C : (e : Env) (f : PS → Lg PS) (g : PS → List CEff) → ((t : PS) → allOk (f t).0 ≡ true → applyC e (g t) t.0 ≡ ok (f t).1.0)
+  → (n k fu : ℕ) (t : PS) → allOk (iterLg f n k fu t).0 ≡ true → applyC e (iterC f g n k fu t) t.0 ≡ ok (iterLg f n k fu t).1.0
+unfolding iterLg iterC applyC
+iter-C e f g h n k zero t pa = refl
+iter-C e f g h n k (suc fu) t pa = bc (ltb (t.1 k) n) (iter-C e f g h n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) pa
+  where
+    bc : (b : Bool) → (allOk (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).0 ≡ true → applyC e (iterC f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) (f t).1.0 ≡ ok (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1.0) → allOk (cond {A = Lg PS} b ((f t).0 ++ (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).0,
+        (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1) ([], t)).0 ≡ true
+      → applyC e (cond b (g t ++ iterC f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))) []) t.0
+        ≡ ok (cond {A = Lg PS} b ((f t).0 ++ (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).0,
+          (iterLg f n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))).1) ([], t)).1.0
+    bc true ih q = applyC-app e (g t) _ t.0 ∙ ap (λ r. bind r (applyC e (iterC f g n k fu ((f t).1.0, setL (f t).1.1 k (svm.sBPF.Isa.wadd ((f t).1.1 k) 1))))) (h t (allOk-L _ _ q))
+      ∙ ih (allOk-R _ _ q)
+    bc false ih q = refl
+
+-- a branch's CPI effects
+pub ite-C : (e : Env) (x : Lg ℕ) (p q : Prog) (s : PS) (fp fq : Option ℕ)
+  → (allOk (ex e p s).0 ≡ true → applyC e (exC e p s) s.0 ≡ ok (ex e p s).1.0) → (allOk (ex e q s).0 ≡ true → applyC e (exC e q s) s.0 ≡ ok (ex e q s).1.0)
+  → allOk (iteL x (ex e p s) (ex e q s) fp fq).0 ≡ true
+  → applyC e (elim fq [ some c ↦ exC e p s | none ↦ elim fp [ some c ↦ exC e q s | none ↦ cond (eqb x.1 0) (exC e q s) (exC e p s) ] ]) s.0
+    ≡ ok (iteL x (ex e p s) (ex e q s) fp fq).1.0
+unfolding allOk
+ite-C e x p q s fp (some c) hp hq pa = hp (svm.sBPF.CorrectS.and-r2 (allOk-R x.0 _ pa))
+ite-C e x p q s (some c) none hp hq pa = hq (svm.sBPF.CorrectS.and-r2 (allOk-R x.0 _ pa))
+ite-C e x p q s none none hp hq pa = bc (eqb x.1 0) (allOk-R x.0 _ pa)
+  where
+    bc : (b : Bool) → allOk (cond b (ex e q s) (ex e p s)).0 ≡ true → applyC e (cond b (exC e q s) (exC e p s)) s.0 ≡ ok (cond b (ex e q s) (ex e p s)).1.0
+    bc true r = hq r
+    bc false r = hp r
+
+-- THE CPI EFFECTS: a passing run's accounts are its extraction's effects applied, calls included
+pub db-exC : (e : Env) (p : Prog) (s : PS) → allOk (ex e p s).0 ≡ true → applyC e (exC e p s) s.0 ≡ ok (ex e p s).1.0
+unfolding ex exC applyC allOk wdataL svm.Contract.apply1
+db-exC e (svm.sBPF.Prog.seq p q) s pa = applyC-app e (exC e p s) _ s.0
+  ∙ ap (λ r. bind r (applyC e (exC e q (ex e p s).1))) (db-exC e p s (allOk-L (ex e p s).0 (ex e q (ex e p s).1).0 pa)) ∙ db-exC e q (ex e p s).1 (allOk-R (ex e p s).0 (ex e q (ex e p s).1).0 pa)
+db-exC e (svm.sBPF.Prog.ite v p q) s pa = ite-C e (evL e s.0 s.1 v) p q s (failOf p) (failOf q) (λ h. db-exC e p s h) (λ h. db-exC e q s h) pa
+db-exC e (svm.sBPF.Prog.loop n k b) s pa = iter-C e (λ t. ex e b t) (λ t. exC e b t) (λ t h. db-exC e b t h) n k n _ pa
+db-exC e (svm.sBPF.Prog.invoke pid ms ds sd) s pa =
+  let M = metaL e.ix ms in let Dd = dataL e s.0 s.1 ds in
+  let R0 = (resL (cpiR e pid ms ds s) s).0 in let S0 = seedL e s.0 s.1 sd in
+  let r1 = allOk-R M.0 (Dd.0 ++ (accT e.ix pid ++ (S0 ++ R0))) pa in let r2 = allOk-R Dd.0 (accT e.ix pid ++ (S0 ++ R0)) r1 in let r3 = allOk-R (accT e.ix pid) (S0 ++ R0) r2 in let r4 = allOk-R S0 R0 r3 in
+  let co = resL-ok (cpiR e pid ms ds s) s r4 in
+  let b = svm.Account.bind-ok (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix (key e.ix pid) ms M.1 Dd.1) s.0) (λ db'. ok (db', s.1)) (resL (cpiR e pid ms ds s) s).1 co in
+  ap (λ r. bind r (applyC e [])) b.1 ∙ ap (λ r. elim r [ ok y ↦ ok y.0 | err c ↦ ok s.0 ]) b.2
+db-exC e (svm.sBPF.Prog.fail c) s pa = svm.sBPF.CorrectI.ff pa
+db-exC e svm.sBPF.Prog.skip s pa = refl
+db-exC e (svm.sBPF.Prog.set n v) s pa = refl
+db-exC e (svm.sBPF.Prog.wfld i w o v) s pa = refl
+db-exC e (svm.sBPF.Prog.wkey i o r) s pa = refl
+db-exC e (svm.sBPF.Prog.wlam i v) s pa = refl
+db-exC e (svm.sBPF.Prog.clock a b) s pa = refl
+db-exC e (svm.sBPF.Prog.log5 a b c d f) s pa = refl
+
+-- a program's result, CPIs included
+pub run-C : (e : Env) (p : Prog) (db post : Db) → svm.sBPF.Prog.runP e p db ≡ ok post → applyC e (exC e p (db, λ j. 0)) db ≡ ok post
+unfolding svm.sBPF.Prog.runP
+run-C e p db post h = let b = svm.Account.bind-ok _ _ post h in let r = ex-ok e p (db, λ j. 0) b.0 b.1 in
+  db-exC e p (db, λ j. 0) r.0 ∙ ap (λ z. ok z.0) r.1 ∙ b.2
