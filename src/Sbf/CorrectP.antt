@@ -18,7 +18,7 @@ from svm.Sbf.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, 
 from svm.Sbf.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-same, setR-other
 from svm.Sbf.Prog use Val, Prog, Loc, PS, ev, exec, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
 from svm.Sbf.Compile use cv, cp, TMPB
-from svm.Sbf.Correct use WfX, CfgOk, wfV, wfK, isW, Pre, PostV, FailV, cv-ok, ev-lt, lt-of, and-l, and-r, spec-stf, spec-ldf, spec-alu
+from svm.Sbf.Correct use WfX, CfgOk, wfV, wfK, isW, Pre, PostV, FailV, cv-ok, ev-lt, lt-of, and-l, and-r, spec-stf, spec-ldf, spec-alu, WordsOk, KAt
 
 -- does p write local k (a `set`, a loop counter, a clock target)?
 unfoldable pub assigns : Prog → ℕ → Bool
@@ -698,3 +698,105 @@ cp-wfld X C i w o v q wx co wf h db L =
             (λ t z. (z.0.0, exec-wfld X db L i w o v off x z.1.0 z.1.1 ∙ z.0.1))
             (spec-pure C (oM + 1 + 1) Tl _ _ _ ((ev (envOf X) db L o ≡ ok off) × (ev (envOf X) db L v ≡ ok x))
                (wfld-tail X C db L i w off x (oM + 1 + 1) wx co il ww (in-eq C _ (oM + 1 + 1) Tl (in-r C (oM + 1) Ld Tl (in-r C oM M r4 h3)) omega))))))))))
+
+-- ---- copying a 32-byte value into account data
+-- the relation without its input part (the input in between stores is no database's image)
+abbrev pub RepI : Ctx → Db → Loc → St → Type 0
+RepI X db L s = (s.stat ≡ running) × (s.frames ≡ []) × (s.regs 10 ≡ TOP) × svm.Sbf.Sim.Frm X L s.mem.stack × svm.Sbf.Sim.Same X.db0 db
+  × ((n : ℕ) → L n < U64)
+
+abbrev pub cpyT : ℕ → List Insn
+cpyT o = [ ldx 8 1 5 0, ldx 8 3 5 8, ldx 8 4 5 16, ldx 8 0 5 24
+         , stx 8 2 1 (88 + o), stx 8 2 3 (96 + o), stx 8 2 4 (104 + o), stx 8 2 0 (112 + o) ]
+
+pub cpy-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (i o A q : ℕ) (R : St → Type 0) → WfX X → CfgOk X C → svm.Sbf.Sim.Same X.db0 db → i < nAccs X.ix
+  → o + 120 < 32768 → canCh X db i ≡ true → o + 32 ≤ length (db (key X.ix i)).bytes → WordsOk X A → In C q (cpyT o)
+  → let sa = slotAddr X.ix X.db0 (svm.Sbf.Correct.fi X i) in
+    Spec C q (cpyT o) (λ s. Rep X db L s × (s.regs 5 ≡ MMI + A) × (s.regs 2 ≡ MMI + sa))
+      (λ t. Rep X (svm.Account.put 32 db (key X.ix i) o (rd 32 (image X.ix db) A)) L t) R
+unfolding setR
+cpy-ok X C db L i o A q R wx co sm hi ol cc lb wa h =
+  let f = svm.Sbf.Layout.first-of X.ix i hi in
+  let j = svm.Sbf.Correct.fi X i in
+  let sa = slotAddr X.ix X.db0 j in
+  let si = svm.Sbf.Layout.slot-in X.ix X.db0 j f.0 f.2 in
+  let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+  let M0 = image X.ix db in
+  let w0 = rd 8 M0 (A + 0) in let w1 = rd 8 M0 (A + 8) in let w2 = rd 8 M0 (A + 16) in let w3 = rd 8 M0 (A + 24) in
+  let k = key X.ix i in
+  let ln : length (db k).bytes ≡ length (X.db0 (key X.ix j)).bytes = (sm k).0 ∙ ap (λ kk. length (X.db0 kk).bytes) (sym f.1) in
+  let d = sa + (88 + o) in
+  let M1 = wr 8 M0 d w0 in let M2 = wr 8 M1 (sa + (96 + o)) w1 in let M3 = wr 8 M2 (sa + (104 + o)) w2 in let M4 = wr 8 M3 (sa + (112 + o)) w3 in
+  let lM0 : length M0 ≡ length (image X.ix X.db0) = svm.Sbf.Correct.len-image-eq X db sm in
+  let P0 : St → Type 0 = λ t. Rep X db L t × (t.regs 5 ≡ MMI + A) × (t.regs 2 ≡ MMI + sa) in
+  let Q1 : St → Type 0 = λ t. P0 t × (t.regs 1 ≡ w0) in
+  let Q2 : St → Type 0 = λ t. Q1 t × (t.regs 3 ≡ w1) in
+  let Q3 : St → Type 0 = λ t. Q2 t × (t.regs 4 ≡ w2) in
+  let Q4 : St → Type 0 = λ t. Q3 t × (t.regs 0 ≡ w3) in
+  let T1 : St → Type 0 = λ t. RepI X db L t × (t.regs 2 ≡ MMI + sa) × (t.regs 3 ≡ w1) × (t.regs 4 ≡ w2) × (t.regs 0 ≡ w3) × (t.mem.input ≡ M1) in
+  let T2 : St → Type 0 = λ t. RepI X db L t × (t.regs 2 ≡ MMI + sa) × (t.regs 4 ≡ w2) × (t.regs 0 ≡ w3) × (t.mem.input ≡ M2) in
+  let T3 : St → Type 0 = λ t. RepI X db L t × (t.regs 2 ≡ MMI + sa) × (t.regs 0 ≡ w3) × (t.mem.input ≡ M3) in
+  let ld : (t : St) (kk : ℕ) → kk < 4 → Rep X db L t → (A + 8 * kk + 8 ≤ length t.mem.input) × (C.inOk (A + 8 * kk) 8 false ≡ true) × (A + 8 * kk < 4294967296) =
+    λ t kk kl r. svm.Sbf.Correct.ld-word X C db L t A kk co wa kl r in
+  let stok : (kk : ℕ) → kk < 4 → C.inOk (sa + (88 + o + 8 * kk)) 8 true ≡ true =
+    λ kk kl. co _ 8 true ∙ rw (let e : sa + (88 + o + 8 * kk) ≡ sa + 88 + (o + 8 * kk) = omega in e)
+      (svm.Sbf.Layout.inOk-data X.ix X.db0 X.ix.prog j (o + 8 * kk) 8 true f.0 f.2 (omega (lb, ln, kl)) (λ c. changeable-of X db i sm hi cc)) in
+  let c0 : List Insn = [ ldx 8 1 5 0 ] in let c1 : List Insn = [ ldx 8 3 5 8 ] in let c2 : List Insn = [ ldx 8 4 5 16 ] in let c3 : List Insn = [ ldx 8 0 5 24 ] in
+  let c4 : List Insn = [ stx 8 2 1 (88 + o) ] in let c5 : List Insn = [ stx 8 2 3 (96 + o) ] in let c6 : List Insn = [ stx 8 2 4 (104 + o) ] in let c7 : List Insn = [ stx 8 2 0 (112 + o) ] in
+  let r6 : List Insn = c6 ++ c7 in let r5 : List Insn = c5 ++ r6 in let r4 : List Insn = c4 ++ r5 in let r3 : List Insn = c3 ++ r4 in
+  let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = c1 ++ r2 in
+  let h1 = in-r C q c0 r1 h in let h2 = in-r C (q + 1) c1 r2 h1 in let h3 = in-r C (q + 1 + 1) c2 r3 h2 in let h4 = in-r C (q + 1 + 1 + 1) c3 r4 h3 in
+  let h5 = in-r C (q + 1 + 1 + 1 + 1) c4 r5 h4 in let h6 = in-r C (q + 1 + 1 + 1 + 1 + 1) c5 r6 h5 in let h7 = in-r C (q + 1 + 1 + 1 + 1 + 1 + 1) c6 c7 h6 in
+  let x = rd 32 M0 A in
+  let K = svm.Sbf.Words.K64 in
+  let e1 : d + 8 ≡ sa + (96 + o) = omega in let e2 : d + 16 ≡ sa + (104 + o) = omega in let e3 : d + 24 ≡ sa + (112 + o) = omega in
+  let a0 = svm.Sbf.Words.wr32-words M0 d w0 w1 w2 w3 (svm.Bytes.rd-lt 8 M0 (A + 0)) (svm.Bytes.rd-lt 8 M0 (A + 8)) (svm.Bytes.rd-lt 8 M0 (A + 16)) in
+  let a1 : wr 32 M0 d (w0 + K * (w1 + K * (w2 + K * w3))) ≡ M4 = rw (e1, e2, e3) at a0 in
+  let a2 : w0 + K * (w1 + K * (w2 + K * w3)) ≡ x = rw (add-zero A) (sym (svm.Sbf.Words.rd32-words M0 A)) in
+  let a3 : d ≡ svm.Serial.dataAddr X.ix db j + o = unfold svm.Serial.dataAddr in rw (svm.Sbf.Correct.sa-eq X db j sm) omega in
+  let fin : M4 ≡ image X.ix (svm.Account.put 32 db k o x) =
+    sym a1 ∙ ap (λ v. wr 32 M0 d v) a2 ∙ ap (λ a. wr 32 M0 a x) a3
+      ∙ svm.Serial.wr-data X.ix db j 32 o x f.0 f.2 (rw f.1 lb)
+      ∙ ap (λ kk. image X.ix (svm.Account.put 32 db kk o x)) f.1 in
+  spec-seq C q c0 r1 _ Q1 _ _
+    (svm.Sbf.Correct.spec-ldin C q 8 1 5 0 _ _ _ (in-l C q c0 r1 h) (λ s z.
+       let l = ld s 0 omega z.0 in
+       (z.0.0, A, z.1, omega, omega l.2, rw (add-zero A) (omega l.0), l.1,
+        ((rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.input (A + 0)) (λ c. absurd omega) z.0, z.1, z.2), rw z.0.3 refl))))
+  (spec-seq C (q + 1) c1 r2 _ Q2 _ _
+    (svm.Sbf.Correct.spec-ldin C (q + 1) 8 3 5 8 _ _ _ (in-l C (q + 1) c1 r2 h1) (λ s z.
+       let l = ld s 1 omega z.0.0 in
+       (z.0.0.0, A, z.0.1, omega, omega l.2, omega l.0, l.1,
+        (((rep-reg X db L s (suc s.pc) 3 (rd 8 s.mem.input (A + 8)) (λ c. absurd omega) z.0.0, z.0.1, z.0.2), z.1), rw z.0.0.3 refl))))
+  (spec-seq C (q + 1 + 1) c2 r3 _ Q3 _ _
+    (svm.Sbf.Correct.spec-ldin C (q + 1 + 1) 8 4 5 16 _ _ _ (in-l C (q + 1 + 1) c2 r3 h2) (λ s z.
+       let l = ld s 2 omega z.0.0.0 in
+       (z.0.0.0.0, A, z.0.0.1, omega, omega l.2, omega l.0, l.1,
+        ((((rep-reg X db L s (suc s.pc) 4 (rd 8 s.mem.input (A + 16)) (λ c. absurd omega) z.0.0.0, z.0.0.1, z.0.0.2), z.0.1), z.1), rw z.0.0.0.3 refl))))
+  (spec-seq C (q + 1 + 1 + 1) c3 r4 _ Q4 _ _
+    (svm.Sbf.Correct.spec-ldin C (q + 1 + 1 + 1) 8 0 5 24 _ _ _ (in-l C (q + 1 + 1 + 1) c3 r4 h3) (λ s z.
+       let l = ld s 3 omega z.0.0.0.0 in
+       (z.0.0.0.0.0, A, z.0.0.0.1, omega, omega l.2, omega l.0, l.1,
+        (((((rep-reg X db L s (suc s.pc) 0 (rd 8 s.mem.input (A + 24)) (λ c. absurd omega) z.0.0.0.0, z.0.0.0.1, z.0.0.0.2), z.0.0.1), z.0.1), z.1), rw z.0.0.0.0.3 refl))))
+  (spec-seq C (q + 1 + 1 + 1 + 1) c4 r5 _ T1 _ _
+    (spec-stin C (q + 1 + 1 + 1 + 1) 8 2 1 (88 + o) _ _ _ (in-l C (q + 1 + 1 + 1 + 1) c4 r5 h4) (λ s z.
+       let r = z.0.0.0.0.0 in
+       let st0 = stok 0 omega in
+       (r.0, sa, z.0.0.0.0.2, omega ol, omega (si, li, wx.1, lb, ln), rw (r.3, lM0) (omega (si, li, lb, ln)), rw (add-zero (88 + o)) at st0,
+        ((r.0, r.1, r.2, r.4, r.5, r.6), z.0.0.0.0.2, z.0.0.1, z.0.1, z.1, rw (r.3, z.0.0.0.1) refl))))
+  (spec-seq C (q + 1 + 1 + 1 + 1 + 1) c5 r6 _ T2 _ _
+    (spec-stin C (q + 1 + 1 + 1 + 1 + 1) 8 2 3 (96 + o) _ _ _ (in-l C (q + 1 + 1 + 1 + 1 + 1) c5 r6 h5) (λ s z.
+       (z.0.0, sa, z.1, omega ol, omega (si, li, wx.1, lb, ln), rw (z.5, svm.Bytes.length-wr 8 M0 d w0, lM0) (omega (si, li, lb, ln)),
+        rw (let e : 96 + o ≡ 88 + o + 8 * 1 = omega in e) (stok 1 omega),
+        (z.0, z.1, z.3, z.4, rw (z.5, z.2) refl))))
+  (spec-seq C (q + 1 + 1 + 1 + 1 + 1 + 1) c6 c7 _ T3 _ _
+    (spec-stin C (q + 1 + 1 + 1 + 1 + 1 + 1) 8 2 4 (104 + o) _ _ _ (in-l C (q + 1 + 1 + 1 + 1 + 1 + 1) c6 c7 h6) (λ s z.
+       (z.0.0, sa, z.1, omega ol, omega (si, li, wx.1, lb, ln),
+        rw (z.4, svm.Bytes.length-wr 8 M1 (sa + (96 + o)) w1, svm.Bytes.length-wr 8 M0 d w0, lM0) (omega (si, li, lb, ln)),
+        rw (let e : 104 + o ≡ 88 + o + 8 * 2 = omega in e) (stok 2 omega),
+        (z.0, z.1, z.3, rw (z.4, z.2) refl))))
+    (spec-stin C (q + 1 + 1 + 1 + 1 + 1 + 1 + 1) 8 2 0 (112 + o) _ _ _ h7 (λ s z.
+       (z.0.0, sa, z.1, omega ol, omega (si, li, wx.1, lb, ln),
+        rw (z.3, svm.Bytes.length-wr 8 M2 (sa + (104 + o)) w2, svm.Bytes.length-wr 8 M1 (sa + (96 + o)) w1, svm.Bytes.length-wr 8 M0 d w0, lM0) (omega (si, li, lb, ln)),
+        rw (let e : 112 + o ≡ 88 + o + 8 * 3 = omega in e) (stok 3 omega),
+        (z.0.0, z.0.1, z.0.2, rw (z.3, z.2) fin, z.0.3, same-put X db 32 k o x z.0.4, z.0.5))))))))))
