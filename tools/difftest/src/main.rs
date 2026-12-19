@@ -1040,7 +1040,7 @@ fn main() {
         let (lite, cu) = run_litesvm(&live, v);
         lite_cu.push(cu);
         let t = std::time::Instant::now();
-        let out = Command::new(&antt).current_dir(&model_dir).args(["nf", "--step-limit", "4000000000", "src/Vectors.antt", &format!("v{i}")]).output().expect("antt nf");
+        let out = Command::new(&antt).current_dir(&model_dir).args(["nf", "--step-limit", "4000000000", "--memory-limit", "48GiB", "src/Vectors.antt", &format!("v{i}")]).output().expect("antt nf");
         let ms = t.elapsed().as_millis();
         let model = parse_nf(&String::from_utf8_lossy(&out.stdout));
         if model == lite {

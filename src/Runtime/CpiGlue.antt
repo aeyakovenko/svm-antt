@@ -84,7 +84,7 @@ rtCpi S call tx stack ro ix db0 rs m hs acc inOk = let I : MemI Mem = isaMem ro 
   | ok q ↦
     let n0 : ℕ → ℕ = λ k. length (db0 k).bytes in
     let im = m.input in
-    let live : Db = λ k. record (acc k) { bytes = take (length (acc k).bytes) (drop (slotOf ix db0 k + 88) im) } in
+    let live : Db = λ k. cond (mem k ix.accs) (record (acc k) { bytes = take (length (acc k).bytes) (drop (slotOf ix db0 k + 88) im) }) (acc k) in
     let hdr : ℕ → Out = λ k. record { lam = rd 8 im (slotOf ix db0 k + 72); len = rd 8 im (slotOf ix db0 k + 80); own = rd 32 im (slotOf ix db0 k + 40) } in
     let il0 : ℕ → ℕ = λ k. (infoOf q.infos k).dataLen in
     let bad : ℕ → Bool = λ k. not (ptrOk (infoOf q.infos k) (MM_INPUT + slotOf ix db0 k)) in
