@@ -444,6 +444,40 @@ setR-other rs d v j h = rw h refl
 pub eqb-sym-f : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
 eqb-sym-f a b h = svm.sBPF.StepB.bcase (eqb b a) (λ e. absurd (ne-of a b h (sym ((native.Bool.eqb-eq-true_iff b a).0 e)))) (λ e. e)
 
+pub ok9-noD10 : (i : Insn) → ok9 i ≡ true → noD10 i ≡ true
+unfolding ok9 noD10 okD
+ok9-noD10 (alu64 op d src) h = svm.sBPF.CorrectS.and-r2 {a = not (eqb d 9)} (svm.sBPF.Correct.and-l h)
+ok9-noD10 (lddw d v) h = svm.sBPF.CorrectS.and-r2 {a = not (eqb d 9)} h
+ok9-noD10 (lddw2 v) h = refl
+ok9-noD10 (ldx w d b off) h = svm.sBPF.CorrectS.and-r2 {a = not (eqb d 9)} (svm.sBPF.Correct.and-l h)
+ok9-noD10 (stx w b r off) h = refl
+ok9-noD10 (st w b off i) h = refl
+ok9-noD10 (ja off) h = refl
+ok9-noD10 (jmp k d src off) h = refl
+ok9-noD10 (syscall n) h = refl
+ok9-noD10 (alu32 op d src) h = svm.sBPF.CorrectI.ff h
+ok9-noD10 (jmp32 k d src off) h = svm.sBPF.CorrectI.ff h
+ok9-noD10 (call n) h = svm.sBPF.CorrectI.ff h
+ok9-noD10 (callx d) h = svm.sBPF.CorrectI.ff h
+ok9-noD10 exit h = svm.sBPF.CorrectI.ff h
+
+pub no10-noD10 : (i : Insn) → no10 i ≡ true → noD10 i ≡ true
+unfolding no10 noD10
+no10-noD10 (alu64 op d src) h = svm.sBPF.Correct.and-l h
+no10-noD10 (lddw d v) h = h
+no10-noD10 (lddw2 v) h = refl
+no10-noD10 (ldx w d b off) h = svm.sBPF.Correct.and-l h
+no10-noD10 (stx w b r off) h = refl
+no10-noD10 (st w b off i) h = refl
+no10-noD10 (ja off) h = refl
+no10-noD10 (jmp k d src off) h = refl
+no10-noD10 (syscall n) h = refl
+no10-noD10 (alu32 op d src) h = svm.sBPF.CorrectI.ff h
+no10-noD10 (jmp32 k d src off) h = svm.sBPF.CorrectI.ff h
+no10-noD10 (call n) h = svm.sBPF.CorrectI.ff h
+no10-noD10 (callx d) h = svm.sBPF.CorrectI.ff h
+no10-noD10 exit h = svm.sBPF.CorrectI.ff h
+
 mod _ {H : Type 0} where
   abbrev pub Keep : StH H → StH H → ℕ → Type 0
   Keep s t r = (t.frames ≡ s.frames) × (t.regs r ≡ s.regs r)
@@ -516,3 +550,114 @@ mod _ {H : Type 0} where
   exec-keep9 C s (call n) h = svm.sBPF.CorrectI.ff h
   exec-keep9 C s (callx d) h = svm.sBPF.CorrectI.ff h
   exec-keep9 C s exit h = svm.sBPF.CorrectI.ff h
+
+  -- ---- the steps of the simulation (C0: Cr with the reference code)
+  pub step-body : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (i : Insn)
+    → svm.sBPF.Hoare.NT Cr → HI Cr (svm.sBPF.Isa.wadd B D) → s.stat ≡ svm.sBPF.Isa.running → s.frames ≡ [] → s.regs 10 ≡ B
+    → fetch cref s.pc ≡ std.Option.some i → fetch Cr.code s.pc ≡ std.Option.some (rn i) → ok9 i ≡ true
+    → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
+  step-body Cr cref B D G s i nt hi r f t fc fr ok =
+    let C0 = record Cr { code = cref } in
+    let k = exec-keep10 C0 s i (ok9-noD10 i ok) in
+    svm.sBPF.Hoare.step-exec Cr (TR B D G s) (rn i) nt r fr
+      ∙ ap (λ z. exec Cr z (rn i)) (TR-sw B D G s f t)
+      ∙ exec-ren C0 Cr.code (svm.sBPF.Isa.wadd B D) G s i ok hi
+      ∙ sym (TR-sw B D G (exec C0 s i) (k.0 ∙ f) (k.1 ∙ t))
+      ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s i nt r fc))
+
+  pub step-low : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (i : Insn)
+    → svm.sBPF.Hoare.NT Cr → ((R : ℕ) → HI10 Cr R) → s.stat ≡ svm.sBPF.Isa.running → s.regs 9 ≡ B
+    → fetch cref s.pc ≡ std.Option.some i → fetch Cr.code s.pc ≡ std.Option.some i → cls9 i ≡ true
+    → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
+  step-low Cr cref B D G s i nt hi r b9 fc fr ok =
+    let C0 = record Cr { code = cref } in
+    let nd = no10-noD10 i (svm.sBPF.Correct.and-l ok) in
+    let k10 = exec-keep10 C0 s i nd in let k9 = exec-keep9 C0 s i ok in
+    let t = exec C0 s i in
+    svm.sBPF.Hoare.step-exec Cr (TR B D G s) i nt r fr
+      ∙ ap (λ z. exec Cr z i) (TR-sh B D G s b9)
+      ∙ exec-same C0 Cr.code (svm.sBPF.Isa.wadd (s.regs 10) D) (std.List.◌++◌ (std.List.map (shF D) s.frames) G) s i (svm.sBPF.Correct.and-l ok) (hi _)
+      ∙ ap (λ R. Sg (s10 R) (std.List.◌++◌ (std.List.map (shF D) s.frames) G) t) (ap (λ x. svm.sBPF.Isa.wadd x D) (sym k10.1))
+      ∙ ap (λ F. Sg (s10 (svm.sBPF.Isa.wadd (t.regs 10) D)) F t) (ap (λ fs. std.List.◌++◌ (std.List.map (shF D) fs) G) (sym k10.0))
+      ∙ sym (TR-sh B D G t (k9.1 ∙ b9))
+      ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s i nt r fc))
+
+  pub trR-set9 : (B D : ℕ) (rs : ℕ → ℕ) (v : ℕ) → trR B D (setR rs 9 v) ≡ setR (trR B D rs) 9 B
+  unfolding setR
+  trR-set9 B D rs v = funext _ _ (λ j. svm.sBPF.StepB.bcase (eqb j 9)
+    (λ e. rw e refl)
+    (λ e. svm.sBPF.StepB.bcase (eqb j 10) (λ e2. rw (e, e2) refl) (λ e2. rw (e, e2) refl)))
+
+  -- the site: `mov r9, r10` in the reference, `mov r9, r9` in the bytes: both leave r9 = B
+  pub step-site : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H)
+    → svm.sBPF.Hoare.NT Cr → B < svm.sBPF.Isa.U64 → s.stat ≡ svm.sBPF.Isa.running → s.regs 10 ≡ B
+    → fetch cref s.pc ≡ std.Option.some (alu64 svm.sBPF.Isa.amov 9 (reg 10)) → fetch Cr.code s.pc ≡ std.Option.some (alu64 svm.sBPF.Isa.amov 9 (reg 9))
+    → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
+  unfolding exec svm.sBPF.Isa.alu svm.sBPF.Isa.setOpt operand
+  step-site Cr cref B D G s nt bl r t fc fr =
+    let C0 = record Cr { code = cref } in
+    let m : B % svm.sBPF.Isa.U64 ≡ B = native.Nat.mod-eq_of_lt bl in
+    let e2 : record (TR B D G s) { pc = suc s.pc; regs = setR (trR B D s.regs) 9 (B % svm.sBPF.Isa.U64) } ≡ record (TR B D G s) { pc = suc s.pc; regs = setR (trR B D s.regs) 9 B } =
+      ap (λ v. record (TR B D G s) { pc = suc s.pc; regs = setR (trR B D s.regs) 9 v }) m in
+    let e3 = ap (λ z. record (TR B D G s) { pc = suc s.pc; regs = z }) (sym (trR-set9 B D s.regs B)) in
+    let e5 : TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 B }) ≡ TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 (s.regs 10 % svm.sBPF.Isa.U64) }) =
+      ap (λ v. TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 v })) (sym m ∙ ap (λ x. x % svm.sBPF.Isa.U64) (sym t)) in
+    svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr ∙ e2 ∙ e3 ∙ e5
+      ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s _ nt r fc))
+
+  pub trR-set10 : (B D : ℕ) (rs : ℕ → ℕ) (F : ℕ)
+    → trR B D (setR rs 10 (svm.sBPF.Isa.wadd (rs 10) F)) ≡ setR (trR B D rs) 10 (svm.sBPF.Isa.wadd (svm.sBPF.Isa.wadd (rs 10) D) F)
+  unfolding setR
+  trR-set10 B D rs F = funext _ _ (λ j. svm.sBPF.StepB.bcase (eqb j 9)
+    (λ e. let q : j ≡ 9 = (native.Bool.eqb-eq-true_iff j 9).0 e in rw (e, q) refl)
+    (λ e. svm.sBPF.StepB.bcase (eqb j 10) (λ e2. rw (e, e2) (waddC (rs 10) F D)) (λ e2. rw (e, e2) refl)))
+
+  pub length-TRf : (D : ℕ) (fs G : List Frame) → length (std.List.◌++◌ (std.List.map (shF D) fs) G) ≡ length fs + length G
+  length-TRf D fs G = native.List.length-append _ G ∙ ap (λ n. n + length G) (native.List.length-map fs (shF D))
+
+  -- a call, at any depth (r9 = B): both push a frame; the bytes' frame is the reference's shifted
+  pub step-call : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (k : ℕ)
+    → svm.sBPF.Hoare.NT Cr → s.stat ≡ svm.sBPF.Isa.running → s.regs 9 ≡ B → length cref ≡ length Cr.code
+    → length s.frames + length G + 1 < svm.sBPF.Isa.MAX_DEPTH
+    → fetch cref s.pc ≡ std.Option.some (call k) → fetch Cr.code s.pc ≡ std.Option.some (call k)
+    → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
+  unfolding exec svm.sBPF.Isa.callTo
+  step-call Cr cref B D G s k nt r b9 ln dp fc fr =
+    let C0 = record Cr { code = cref } in
+    let d1 : native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length (std.List.◌++◌ (std.List.map (shF D) s.frames) G))) ≡ false =
+      (native.Bool.leb-eq-false_iff _ _).1 (rw (length-TRf D s.frames G) (omega dp)) in
+    let d0 : native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames)) ≡ false = (native.Bool.leb-eq-false_iff _ _).1 (omega dp) in
+    svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr
+      ∙ go (svm.sBPF.Isa.ctgt (length cref) s.pc k) (ap (λ n. svm.sBPF.Isa.ctgt n s.pc k) (sym ln)) d0 d1
+      ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s _ nt r fc))
+    where
+      go : (o : std.Option.Option ℕ) → svm.sBPF.Isa.ctgt (length Cr.code) s.pc k ≡ o
+        → native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames)) ≡ false
+        → native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (length (std.List.◌++◌ (std.List.map (shF D) s.frames) G))) ≡ false
+        → svm.sBPF.Isa.callTo (TR B D G s) (svm.sBPF.Isa.ctgt (length Cr.code) s.pc k) ≡ TR B D G (svm.sBPF.Isa.callTo s o)
+      go std.Option.none e d0 d1 = rw e refl
+      go (std.Option.some t) e d0 d1 = rw (e, d0, d1, b9, trR-set10 B D s.regs svm.sBPF.Isa.FRAME) refl
+
+  abbrev pub rest : (ℕ → ℕ) → Frame → (ℕ → ℕ)
+  rest rs f = setR (setR (setR (setR (setR rs 6 f.r6) 7 f.r7) 8 f.r8) 9 f.r9) 10 f.r10
+
+  pub trR-ret : (B D : ℕ) (rs : ℕ → ℕ) (f : Frame) → f.r9 ≡ B → trR B D (rest rs f) ≡ rest (trR B D rs) (shF D f)
+  unfolding setR
+  trR-ret B D rs f h = funext _ _ (λ j. go j (eqb j 6) refl (eqb j 7) refl (eqb j 8) refl (eqb j 9) refl (eqb j 10) refl)
+    where
+      go : (j : ℕ) (a : Bool) → eqb j 6 ≡ a → (b : Bool) → eqb j 7 ≡ b → (c : Bool) → eqb j 8 ≡ c → (d : Bool) → eqb j 9 ≡ d → (e : Bool) → eqb j 10 ≡ e
+        → trR B D (rest rs f) j ≡ rest (trR B D rs) (shF D f) j
+      go j a ea b eb c ec true ed e ee = rw ((native.Bool.eqb-eq-true_iff j 9).0 ed) (sym h)
+      go j a ea b eb c ec false ed true ee = rw (ed, ee) refl
+      go j a ea b eb c ec false ed false ee = rw (ed, ee, ea, eb, ec) refl
+
+  -- an exit below depth 0 (the frame's r9 = B): both pop a frame
+  pub step-ret : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (f : Frame) (fs : List Frame)
+    → svm.sBPF.Hoare.NT Cr → s.stat ≡ svm.sBPF.Isa.running → s.frames ≡ f ∷ fs → f.r9 ≡ B
+    → fetch cref s.pc ≡ std.Option.some exit → fetch Cr.code s.pc ≡ std.Option.some exit
+    → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
+  unfolding exec svm.sBPF.Isa.ret
+  step-ret Cr cref B D G s f fs nt r fe h fc fr =
+    svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr
+      ∙ rw fe (ap (λ z. record (TR B D G s) { pc = f.ret; frames = std.List.◌++◌ (std.List.map (shF D) fs) G; regs = z }) (sym (trR-ret B D s.regs f h)))
+      ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec (record Cr { code = cref }) s _ nt r fc))
