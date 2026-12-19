@@ -113,7 +113,7 @@ CpiOut S ro X db L p t = ((e : ℕ) × (svm.Runtime.sBPFHost.rtHostC S ro svm.sB
 pub cpi-ok : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ)
   (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (st0 : List ℕ) (q : svm.Runtime.CpiDecode.CReq)
-  → svm.sBPF.Correct.WfX X → svm.sBPF.CpiEnc.WfInv pid ms ds sd → svm.sBPF.CpiDec.dvOnly ds ≡ true
+  → svm.sBPF.Correct.WfX X → svm.sBPF.CpiEnc.WfInv pid ms ds sd
   → svm.sBPF.Sim.Rep X db L t
   → t.hs.cpi ≡ svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0
   → svm.sBPF.CpiEnc.ChkOk X db L pid ms ds sd
@@ -132,11 +132,11 @@ pub cpi-ok : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db �
   → svm.Serial.SameLens X.db0 db → ((k : ℕ) → svm.Account.mem k X.ix.accs ≡ true → svm.Serial.Fits (db k))
   → CpiOut S ro X db L (svm.sBPF.Prog.invoke pid ms ds sd) t
 unfolding svm.Runtime.sBPFHost.rtHostC svm.sBPF.Prog.exec
-cpi-ok S call tx stack ro X db L t pid ms ds sd st0 q wx wi dv r hc ck te l0 rg cr co kp ed E0 sl fi =
+cpi-ok S call tx stack ro X db L t pid ms ds sd st0 q wx wi r hc ck te l0 rg cr co kp ed E0 sl fi =
   let n0 : ℕ → ℕ = λ k. length (X.db0 k).bytes in
   let mt = svm.sBPF.CpiDec.expMetas X.ix ms in
   let bs = svm.sBPF.CpiEnc.datB X db L ds in
-  let dq = svm.sBPF.CpiDec.dec-ok X db L t.mem t.regs ro t.hs.inOk pid ms ds sd st0 q wx wi dv r.5 r.3 r.4.0 l0 ck te rg.0 rg.1 rg.2 ed in
+  let dq = svm.sBPF.CpiDec.dec-ok X db L t.mem t.regs ro t.hs.inOk pid ms ds sd st0 q wx wi r.5 r.3 r.4.0 l0 ck te rg.0 rg.1 rg.2 ed in
   let hn : svm.Runtime.CpiGlue.InfOk db q.infos = rw dq.3 (infOk-exp X db 0 ms) in
   let hp : svm.Runtime.CpiGlue.PtrOk X.ix X.db0 q.infos = rw dq.3 (ptrOk-exp X db 0 ms (omega wi.2)) in
   let hk : svm.Runtime.CpiGlue.infoKeys q.infos ≡ svm.Runtime.Invoke.keysOf q.metas = rw (dq.3, dq.1) (infoKeys-exp X db 0 ms ∙ sym (keysOf-exp X.ix ms)) in
@@ -171,7 +171,7 @@ cpi-ok S call tx stack ro X db L t pid ms ds sd st0 q wx wi dv r hc ck te l0 rg 
 pub cpi-step : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ)
   (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH)
   (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (st0 : List ℕ)
-  → svm.sBPF.Correct.WfX X → svm.sBPF.CpiEnc.WfInv pid ms ds sd → svm.sBPF.CpiDec.dvOnly ds ≡ true
+  → svm.sBPF.Correct.WfX X → svm.sBPF.CpiEnc.WfInv pid ms ds sd
   → svm.sBPF.Sim.Rep X db L t
   → t.hs.cpi ≡ svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 → svm.sBPF.RtLift.AgB X.ix t.hs.acc db
   → svm.sBPF.CpiEnc.ChkOk X db L pid ms ds sd
@@ -187,7 +187,7 @@ pub cpi-step : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db 
        → Keeps X db v (svm.sBPF.CpiDec.expMetas X.ix ms))
   → CpiOut S ro X db L (svm.sBPF.Prog.invoke pid ms ds sd) t
 unfolding svm.Runtime.sBPFHost.rtHostC svm.sBPF.Prog.exec
-cpi-step S call tx stack ro X db L t pid ms ds sd st0 wx wi dv r hc ha ck te l0 rg cr co kp =
+cpi-step S call tx stack ro X db L t pid ms ds sd st0 wx wi r hc ha ck te l0 rg cr co kp =
   let rs = t.regs in let m = t.mem in let hs = t.hs.hs in let inOk = t.hs.inOk in
   let sm = r.5 in
   let E0 : svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 rs m hs t.hs.acc inOk ≡ svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 rs m hs db inOk =
@@ -201,4 +201,4 @@ cpi-step S call tx stack ro X db L t pid ms ds sd st0 wx wi dv r hc ha ck te l0 
       → svm.Serial.SameLens X.db0 db → ((k : ℕ) → svm.Account.mem k X.ix.accs ≡ true → svm.Serial.Fits (db k))
       → CpiOut S ro X db L (svm.sBPF.Prog.invoke pid ms ds sd) t
     go (err c) ed E0 sl fi = inl (c, rw (hc, E0, rtCpi-dec-err S call tx stack ro X.ix X.db0 db t.regs t.mem t.hs.hs t.hs.inOk c ed) refl)
-    go (ok q) ed E0 sl fi = cpi-ok S call tx stack ro X db L t pid ms ds sd st0 q wx wi dv r hc ck te l0 rg cr co kp ed E0 sl fi
+    go (ok q) ed E0 sl fi = cpi-ok S call tx stack ro X db L t pid ms ds sd st0 q wx wi r hc ck te l0 rg cr co kp ed E0 sl fi
