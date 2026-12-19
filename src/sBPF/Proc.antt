@@ -1,0 +1,206 @@
+-- B2 PROCEDURES. A procedure's body is compiled with base register r9 (= frame 0) instead of r10 and run
+-- under an internal call (its own frame: r10 moved by FRAME; tools/sbpf/call-test). The transfer: the
+-- body, renamed, runs as the depth-0 body (`exec-ren`), so its existing Spec carries over.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit, CfgH, StH, Frame, SysRes, sysOk, sysErr, setR, exec, operand
+
+pub funext : {A B : Type 0} (f g : A → B) → ((x : A) → f x ≡ g x) → f ≡ g
+funext f g h = λ i x. h x i
+
+
+-- the base register of a procedure body: r10 renamed to r9
+abbrev pub r9 : ℕ → ℕ
+r9 r = cond (eqb r 10) 9 r
+
+unfoldable pub rnS : Src → Src
+rnS (reg r) = reg (r9 r)
+rnS (imm i) = imm i
+
+unfoldable pub rn : Insn → Insn
+rn (alu64 op d src) = alu64 op d (rnS src)
+rn (ldx w d b off) = ldx w d (r9 b) off
+rn (stx w b r off) = stx w (r9 b) (r9 r) off
+rn (st w b off i) = st w (r9 b) off i
+rn (jmp k d src off) = jmp k (r9 d) (rnS src) off
+rn i = i
+
+-- a body instruction: no r9, no write to r9 / r10, no call, no exit, no 32-bit forms
+unfoldable pub okS9 : Src → Bool
+okS9 (reg r) = not (eqb r 9)
+okS9 (imm i) = true
+
+abbrev pub okD : ℕ → Bool
+okD d = not (eqb d 9) && not (eqb d 10)
+
+unfoldable pub ok9 : Insn → Bool
+ok9 (alu64 op d src) = okD d && okS9 src
+ok9 (lddw d v) = okD d
+ok9 (lddw2 v) = true
+ok9 (ldx w d b off) = okD d && not (eqb b 9)
+ok9 (stx w b r off) = not (eqb b 9) && not (eqb r 9)
+ok9 (st w b off i) = not (eqb b 9)
+ok9 (ja off) = true
+ok9 (jmp k d src off) = not (eqb d 9) && okS9 src
+ok9 (syscall h) = true
+ok9 i = false
+
+-- the register file at depth d: r9 holds frame 0's r10, r10 the callee's frame
+abbrev pub swp : ℕ → (ℕ → ℕ) → (ℕ → ℕ)
+swp R rs j = cond (eqb j 9) (rs 10) (cond (eqb j 10) R (rs j))
+
+pub swp-r9 : (R : ℕ) (rs : ℕ → ℕ) (r : ℕ) → (eqb r 9 ≡ false) → swp R rs (r9 r) ≡ rs r
+swp-r9 R rs r h = svm.sBPF.StepB.bcase (eqb r 10)
+  (λ e. let q : r ≡ 10 = (native.Bool.eqb-eq-true_iff r 10).0 e in rw (e, q) refl)
+  (λ e. rw (e, h, e) refl)
+
+pub ne-of : (a b : ℕ) → eqb a b ≡ false → a ≡ b → ⊥
+ne-of a b h e = svm.sBPF.CorrectI.ff (sym h ∙ (native.Bool.eqb-eq-true_iff a b).1 e)
+
+pub okD-9 : (d : ℕ) → okD d ≡ true → eqb d 9 ≡ false
+unfolding okD
+okD-9 d h = svm.sBPF.StepB.bcase (eqb d 9) (λ e. svm.sBPF.CorrectI.ff (rw e at h)) (λ e. e)
+
+pub okD-10 : (d : ℕ) → okD d ≡ true → eqb d 10 ≡ false
+unfolding okD
+okD-10 d h = svm.sBPF.StepB.bcase (eqb d 10) (λ e. svm.sBPF.CorrectI.ff (rw e at (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 9)} h))) (λ e. e)
+
+pub swp-d : (R : ℕ) (rs : ℕ → ℕ) (d : ℕ) → okD d ≡ true → swp R rs d ≡ rs d
+swp-d R rs d h = std.Path.subst (λ b. cond b (rs 10) (cond (eqb d 10) R (rs d)) ≡ rs d) (sym (okD-9 d h))
+  (std.Path.subst (λ c. cond false (rs 10) (cond c R (rs d)) ≡ rs d) (sym (okD-10 d h)) refl)
+
+pub swp-set : (R : ℕ) (rs : ℕ → ℕ) (d v : ℕ) → okD d ≡ true → setR (swp R rs) d v ≡ swp R (setR rs d v)
+unfolding setR
+swp-set R rs d v h = funext _ _ (λ j. go j (eqb j d) refl (eqb j 9) refl (eqb j 10) refl)
+  where
+    go : (j : ℕ) (a : Bool) → eqb j d ≡ a → (b : Bool) → eqb j 9 ≡ b → (c : Bool) → eqb j 10 ≡ c
+      → cond a v (cond b (rs 10) (cond c R (rs j))) ≡ cond b (cond (eqb 10 d) v (rs 10)) (cond c R (cond a v (rs j)))
+    go j true ea true eb c ec = absurd (ne-of d 9 (okD-9 d h) (sym ((native.Bool.eqb-eq-true_iff j d).0 ea) ∙ (native.Bool.eqb-eq-true_iff j 9).0 eb))
+    go j true ea false eb true ec = absurd (ne-of d 10 (okD-10 d h) (sym ((native.Bool.eqb-eq-true_iff j d).0 ea) ∙ (native.Bool.eqb-eq-true_iff j 10).0 ec))
+    go j true ea false eb false ec = refl
+    go j false ea true eb c ec =
+      let d10 : eqb 10 d ≡ false = svm.sBPF.StepB.bcase (eqb 10 d) (λ e. absurd (ne-of d 10 (okD-10 d h) (sym ((native.Bool.eqb-eq-true_iff 10 d).0 e)))) (λ e. e) in
+      rw d10 refl
+    go j false ea false eb c ec = refl
+
+mod _ {H : Type 0} where
+  -- a body's state at call depth > 0: the frame-0 base in r9, the callee's frame in r10, frames F
+  abbrev pub sw : ℕ → List Frame → StH H → StH H
+  sw R F s = record s { regs = swp R s.regs; frames = F }
+
+  pub setOpt-sw : (R : ℕ) (F : List Frame) (s : StH H) (d : ℕ) (x : std.Option.Option ℕ) → okD d ≡ true
+    → svm.sBPF.Isa.setOpt (sw R F s) d x ≡ sw R F (svm.sBPF.Isa.setOpt s d x)
+  unfolding svm.sBPF.Isa.setOpt
+  setOpt-sw R F s d (std.Option.some v) h = rw (swp-set R s.regs d v h) refl
+  setOpt-sw R F s d std.Option.none h = refl
+
+  pub setOptE-sw : (R : ℕ) (F : List Frame) (s : StH H) (d e : ℕ) (x : std.Option.Option ℕ) → okD d ≡ true
+    → svm.sBPF.Isa.setOptE (sw R F s) d e x ≡ sw R F (svm.sBPF.Isa.setOptE s d e x)
+  unfolding svm.sBPF.Isa.setOptE
+  setOptE-sw R F s d e (std.Option.some v) h = rw (swp-set R s.regs d v h) refl
+  setOptE-sw R F s d e std.Option.none h = refl
+
+  pub memOptE-sw : (R : ℕ) (F : List Frame) (s : StH H) (e : ℕ) (x : std.Option.Option svm.sBPF.Isa.Mem)
+    → svm.sBPF.Isa.memOptE (sw R F s) e x ≡ sw R F (svm.sBPF.Isa.memOptE s e x)
+  unfolding svm.sBPF.Isa.memOptE
+  memOptE-sw R F s e (std.Option.some m) = refl
+  memOptE-sw R F s e std.Option.none = refl
+
+  pub goto-sw : (R : ℕ) (F : List Frame) (s : StH H) (x : std.Option.Option ℕ) → svm.sBPF.Isa.goto (sw R F s) x ≡ sw R F (svm.sBPF.Isa.goto s x)
+  unfolding svm.sBPF.Isa.goto
+  goto-sw R F s (std.Option.some t) = refl
+  goto-sw R F s std.Option.none = refl
+
+  pub branch-sw : (R : ℕ) (F : List Frame) (s : StH H) (b : Bool) (off : ℕ) → svm.sBPF.Isa.branch (sw R F s) b off ≡ sw R F (svm.sBPF.Isa.branch s b off)
+  unfolding svm.sBPF.Isa.branch
+  branch-sw R F s true off = goto-sw R F s _
+  branch-sw R F s false off = refl
+
+  pub sysRet-sw : (R : ℕ) (F : List Frame) (s : StH H) (x : SysRes H) → svm.sBPF.Isa.sysRet (sw R F s) x ≡ sw R F (svm.sBPF.Isa.sysRet s x)
+  unfolding svm.sBPF.Isa.sysRet
+  sysRet-sw R F s (sysOk r m h) = rw (swp-set R s.regs 0 r refl) refl
+  sysRet-sw R F s (sysErr e) = refl
+
+  pub opnd-sw : (R : ℕ) (rs : ℕ → ℕ) (src : Src) → okS9 src ≡ true → operand (swp R rs) (rnS src) ≡ operand rs src
+  unfolding operand rnS okS9
+  opnd-sw R rs (reg r) h = swp-r9 R rs r (svm.sBPF.StepB.bcase (eqb r 9) (λ e. svm.sBPF.CorrectI.ff (rw e at h)) (λ e. e))
+  opnd-sw R rs (imm i) h = refl
+
+  -- the host reads no r9 / r10 (rtHostC and stdHost read r1..r5)
+  abbrev pub HI : CfgH H → ℕ → Type 0
+  HI C R = (n : ℕ) (rs : ℕ → ℕ) (m : svm.sBPF.Isa.Mem) (h : H) → C.host n (swp R rs) m h ≡ C.host n rs m h
+
+  pub load-code : (C : CfgH H) (c' : List Insn) (h : H) (m : svm.sBPF.Isa.Mem) (w a : ℕ)
+    → svm.sBPF.Isa.load (record C { code = c' }) h m w a ≡ svm.sBPF.Isa.load C h m w a
+  unfolding svm.sBPF.Isa.load
+  load-code C c' h m w a = go (a / 4294967296) refl
+    where
+      go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.load (record C { code = c' }) h m w a ≡ svm.sBPF.Isa.load C h m w a
+      go zero e = rw e refl
+      go (suc zero) e = rw e refl
+      go (suc (suc zero)) e = rw e refl
+      go (suc (suc (suc zero))) e = rw e refl
+      go (suc (suc (suc (suc zero)))) e = rw e refl
+      go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+  pub store-code : (C : CfgH H) (c' : List Insn) (h : H) (m : svm.sBPF.Isa.Mem) (w a v : ℕ)
+    → svm.sBPF.Isa.store (record C { code = c' }) h m w a v ≡ svm.sBPF.Isa.store C h m w a v
+  unfolding svm.sBPF.Isa.store
+  store-code C c' h m w a v = go (a / 4294967296) refl
+    where
+      go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.store (record C { code = c' }) h m w a v ≡ svm.sBPF.Isa.store C h m w a v
+      go zero e = rw e refl
+      go (suc zero) e = rw e refl
+      go (suc (suc zero)) e = rw e refl
+      go (suc (suc (suc zero))) e = rw e refl
+      go (suc (suc (suc (suc zero)))) e = rw e refl
+      go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+  -- THE TRANSFER, one instruction: the renamed body instruction at depth > 0 does what the instruction
+  -- does at depth 0 (the code may differ: no body instruction reads it)
+  pub exec-ren : (C : CfgH H) (c' : List Insn) (R : ℕ) (F : List Frame) (s : StH H) (i : Insn) → ok9 i ≡ true → HI C R
+    → exec (record C { code = c' }) (sw R F s) (rn i) ≡ sw R F (exec C s i)
+  unfolding exec rn ok9 svm.sBPF.Isa.fault
+  exec-ren C c' R F s (alu64 op d src) h hi =
+    let d9 = okD-9 d (svm.sBPF.Correct.and-l h) in let d10 = okD-10 d (svm.sBPF.Correct.and-l h) in
+    let e1 : swp R s.regs d ≡ s.regs d = swp-d R s.regs d (svm.sBPF.Correct.and-l h) in
+    let e2 = opnd-sw R s.regs src (svm.sBPF.CorrectS.and-r2 {a = okD d} h) in
+    ap (λ a. svm.sBPF.Isa.setOpt (sw R F s) d (svm.sBPF.Isa.alu op a (operand (swp R s.regs) (rnS src)))) e1
+      ∙ ap (λ b. svm.sBPF.Isa.setOpt (sw R F s) d (svm.sBPF.Isa.alu op (s.regs d) b)) e2 ∙ setOpt-sw R F s d _ (svm.sBPF.Correct.and-l h)
+  exec-ren C c' R F s (lddw d v) h hi = rw (swp-set R s.regs d _ h) refl
+  exec-ren C c' R F s (lddw2 v) h hi = refl
+  exec-ren C c' R F s (ldx w d b off) h hi =
+    let b9 : eqb b 9 ≡ false = svm.sBPF.StepB.bcase (eqb b 9) (λ e. svm.sBPF.CorrectI.ff (rw e at (svm.sBPF.CorrectS.and-r2 {a = okD d} h))) (λ e. e) in
+    let ad : svm.sBPF.Isa.wadd (swp R s.regs (r9 b)) (svm.sBPF.Isa.sext16 off) ≡ svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off) = ap (λ x. svm.sBPF.Isa.wadd x (svm.sBPF.Isa.sext16 off)) (swp-r9 R s.regs b b9) in
+    ap (λ a. svm.sBPF.Isa.setOptE (sw R F s) d (C.faultCode s.hs a w false) (svm.sBPF.Isa.load (record C { code = c' }) s.hs s.mem w a)) ad
+      ∙ ap (svm.sBPF.Isa.setOptE (sw R F s) d (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w false)) (load-code C c' s.hs s.mem w _)
+      ∙ setOptE-sw R F s d _ _ (svm.sBPF.Correct.and-l h)
+  exec-ren C c' R F s (stx w b r off) h hi =
+    let b9 : eqb b 9 ≡ false = svm.sBPF.StepB.bcase (eqb b 9) (λ e. svm.sBPF.CorrectI.ff (rw e at (svm.sBPF.Correct.and-l {a = not (eqb b 9)} {b = not (eqb r 9)} h))) (λ e. e) in
+    let r9' : eqb r 9 ≡ false = svm.sBPF.StepB.bcase (eqb r 9) (λ e. svm.sBPF.CorrectI.ff (rw e at (svm.sBPF.CorrectS.and-r2 {a = not (eqb b 9)} h))) (λ e. e) in
+    let ad : svm.sBPF.Isa.wadd (swp R s.regs (r9 b)) (svm.sBPF.Isa.sext16 off) ≡ svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off) = ap (λ x. svm.sBPF.Isa.wadd x (svm.sBPF.Isa.sext16 off)) (swp-r9 R s.regs b b9) in
+    ap (λ a. svm.sBPF.Isa.memOptE (sw R F s) (C.faultCode s.hs a w true) (svm.sBPF.Isa.store (record C { code = c' }) s.hs s.mem w a (swp R s.regs (r9 r)))) ad
+      ∙ ap (λ v. svm.sBPF.Isa.memOptE (sw R F s) (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true) (svm.sBPF.Isa.store (record C { code = c' }) s.hs s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) v)) (swp-r9 R s.regs r r9')
+      ∙ ap (svm.sBPF.Isa.memOptE (sw R F s) (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true)) (store-code C c' s.hs s.mem w _ _)
+      ∙ memOptE-sw R F s _ _
+  exec-ren C c' R F s (st w b off i) h hi =
+    let b9 : eqb b 9 ≡ false = svm.sBPF.StepB.bcase (eqb b 9) (λ e. svm.sBPF.CorrectI.ff (rw e at h)) (λ e. e) in
+    let ad : svm.sBPF.Isa.wadd (swp R s.regs (r9 b)) (svm.sBPF.Isa.sext16 off) ≡ svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off) = ap (λ x. svm.sBPF.Isa.wadd x (svm.sBPF.Isa.sext16 off)) (swp-r9 R s.regs b b9) in
+    ap (λ a. svm.sBPF.Isa.memOptE (sw R F s) (C.faultCode s.hs a w true) (svm.sBPF.Isa.store (record C { code = c' }) s.hs s.mem w a (svm.sBPF.Isa.sext32 i))) ad
+      ∙ ap (svm.sBPF.Isa.memOptE (sw R F s) (C.faultCode s.hs (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) w true)) (store-code C c' s.hs s.mem w _ _)
+      ∙ memOptE-sw R F s _ _
+  exec-ren C c' R F s (ja off) h hi = goto-sw R F s _
+  exec-ren C c' R F s (jmp k d src off) h hi =
+    let d9 : eqb d 9 ≡ false = svm.sBPF.StepB.bcase (eqb d 9) (λ e. svm.sBPF.CorrectI.ff (rw e at (svm.sBPF.Correct.and-l {a = not (eqb d 9)} {b = okS9 src} h))) (λ e. e) in
+    ap (λ x. svm.sBPF.Isa.branch (sw R F s) (svm.sBPF.Isa.cnd k x (operand (swp R s.regs) (rnS src))) off) (swp-r9 R s.regs d d9)
+      ∙ ap (λ y. svm.sBPF.Isa.branch (sw R F s) (svm.sBPF.Isa.cnd k (s.regs d) y) off) (opnd-sw R s.regs src (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 9)} h))
+      ∙ branch-sw R F s _ off
+  exec-ren C c' R F s (syscall n) h hi = rw (hi n s.regs s.mem s.hs) (sysRet-sw R F s _)
+  exec-ren C c' R F s (alu32 op d src) h hi = svm.sBPF.CorrectI.ff h
+  exec-ren C c' R F s (jmp32 k d src off) h hi = svm.sBPF.CorrectI.ff h
+  exec-ren C c' R F s (call n) h hi = svm.sBPF.CorrectI.ff h
+  exec-ren C c' R F s (callx d) h hi = svm.sBPF.CorrectI.ff h
+  exec-ren C c' R F s exit h hi = svm.sBPF.CorrectI.ff h
