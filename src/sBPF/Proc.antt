@@ -550,22 +550,31 @@ mod _ {H : Type 0} where
   ne9 r h = svm.sBPF.StepB.bcase (eqb r 9) (λ e. svm.sBPF.CorrectI.ff (rw e at h)) (λ e. e)
 
   -- callee code keeps the frames and r9
-  pub exec-keep9 : (C : CfgH H) (s : StH H) (i : Insn) → cls9 i ≡ true → Keep s (exec C s i) 9
-  unfolding exec no10 noW9 svm.sBPF.Isa.fault
-  exec-keep9 C s (alu64 op d src) h = keep-setOpt s d 9 _ (eqb-sym-f d 9 (ne9 d (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 10) && okS10 src} h)))
-  exec-keep9 C s (lddw d v) h = (refl, setR-other s.regs d _ 9 (eqb-sym-f d 9 (ne9 d (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 10)} h))))
-  exec-keep9 C s (lddw2 v) h = (refl, refl)
-  exec-keep9 C s (ldx w d b off) h = keep-setOptE s d _ 9 _ (eqb-sym-f d 9 (ne9 d (svm.sBPF.CorrectS.and-r2 {a = not (eqb d 10) && not (eqb b 10)} h)))
-  exec-keep9 C s (stx w b r off) h = keep-memOptE s _ 9 _
-  exec-keep9 C s (st w b off i) h = keep-memOptE s _ 9 _
-  exec-keep9 C s (ja off) h = keep-goto s 9 _
-  exec-keep9 C s (jmp k d src off) h = keep-branch s 9 _ off
-  exec-keep9 C s (syscall n) h = keep-sysRet s 9 _ refl
-  exec-keep9 C s (alu32 op d src) h = svm.sBPF.CorrectI.ff h
-  exec-keep9 C s (jmp32 k d src off) h = svm.sBPF.CorrectI.ff h
-  exec-keep9 C s (call n) h = svm.sBPF.CorrectI.ff h
-  exec-keep9 C s (callx d) h = svm.sBPF.CorrectI.ff h
-  exec-keep9 C s exit h = svm.sBPF.CorrectI.ff h
+  pub exec-keep9 : (C : CfgH H) (s : StH H) (i : Insn) → noD10 i ≡ true → noW9 i ≡ true → Keep s (exec C s i) 9
+  unfolding exec noD10 noW9 svm.sBPF.Isa.fault
+  exec-keep9 C s (alu64 op d src) h w = keep-setOpt s d 9 _ (eqb-sym-f d 9 (ne9 d w))
+  exec-keep9 C s (lddw d v) h w = (refl, setR-other s.regs d _ 9 (eqb-sym-f d 9 (ne9 d w)))
+  exec-keep9 C s (lddw2 v) h w = (refl, refl)
+  exec-keep9 C s (ldx wd d b off) h w = keep-setOptE s d _ 9 _ (eqb-sym-f d 9 (ne9 d w))
+  exec-keep9 C s (stx wd b r off) h w = keep-memOptE s _ 9 _
+  exec-keep9 C s (st wd b off i) h w = keep-memOptE s _ 9 _
+  exec-keep9 C s (ja off) h w = keep-goto s 9 _
+  exec-keep9 C s (jmp k d src off) h w = keep-branch s 9 _ off
+  exec-keep9 C s (syscall n) h w = keep-sysRet s 9 _ refl
+  exec-keep9 C s (alu32 op d src) h w = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s (jmp32 k d src off) h w = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s (call n) h w = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s (callx d) h w = svm.sBPF.CorrectI.ff h
+  exec-keep9 C s exit h w = svm.sBPF.CorrectI.ff h
+
+  -- body code (ok9) writes no r9
+  pub ok9-noW9 : (i : Insn) → ok9 i ≡ true → noW9 i ≡ true
+  unfolding ok9 noW9 okD
+  ok9-noW9 (alu64 op d src) h = svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-l h)
+  ok9-noW9 (lddw d v) h = svm.sBPF.Correct.and-l h
+  ok9-noW9 (ldx wd d b off) h = svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-l h)
+  ok9-noW9 (alu32 op d src) h = svm.sBPF.CorrectI.ff h
+  ok9-noW9 i h = refl
 
   -- ---- the steps of the simulation (C0: Cr with the reference code)
   pub step-body : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (i : Insn)
@@ -588,7 +597,7 @@ mod _ {H : Type 0} where
   step-low Cr cref B D G s i nt hi r b9 fc fr ok =
     let C0 = record Cr { code = cref } in
     let nd = no10-noD10 i (svm.sBPF.Correct.and-l ok) in
-    let k10 = exec-keep10 C0 s i nd in let k9 = exec-keep9 C0 s i ok in
+    let k10 = exec-keep10 C0 s i nd in let k9 = exec-keep9 C0 s i nd (svm.sBPF.CorrectS.and-r2 {a = no10 i} ok) in
     let t = exec C0 s i in
     svm.sBPF.Hoare.step-exec Cr (TR B D G s) i nt r fr
       ∙ ap (λ z. exec Cr z i) (TR-sh B D G s b9)
@@ -604,19 +613,20 @@ mod _ {H : Type 0} where
     (λ e. rw e refl)
     (λ e. svm.sBPF.StepB.bcase (eqb j 10) (λ e2. rw (e, e2) refl) (λ e2. rw (e, e2) refl)))
 
-  -- the site: `mov r9, r10` in the reference, `mov r9, r9` in the bytes: both leave r9 = B
-  pub step-site : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H)
-    → svm.sBPF.Hoare.NT Cr → B < svm.sBPF.Isa.U64 → s.stat ≡ svm.sBPF.Isa.running → s.regs 10 ≡ B
-    → fetch cref s.pc ≡ std.Option.some (alu64 svm.sBPF.Isa.amov 9 (reg 10)) → fetch Cr.code s.pc ≡ std.Option.some (alu64 svm.sBPF.Isa.amov 9 (reg 9))
+  -- the site: `mov r9, r<b>` in the reference (r10 in the body, r9 below), `mov r9, r9` in the bytes: both
+  -- leave r9 = B
+  pub step-site : (Cr : CfgH H) (cref : List Insn) (B D : ℕ) (G : List Frame) (s : StH H) (b : ℕ)
+    → svm.sBPF.Hoare.NT Cr → B < svm.sBPF.Isa.U64 → s.stat ≡ svm.sBPF.Isa.running → s.regs b ≡ B
+    → fetch cref s.pc ≡ std.Option.some (alu64 svm.sBPF.Isa.amov 9 (reg b)) → fetch Cr.code s.pc ≡ std.Option.some (alu64 svm.sBPF.Isa.amov 9 (reg 9))
     → svm.sBPF.Isa.step Cr (TR B D G s) ≡ TR B D G (svm.sBPF.Isa.step (record Cr { code = cref }) s)
   unfolding exec svm.sBPF.Isa.alu svm.sBPF.Isa.setOpt operand
-  step-site Cr cref B D G s nt bl r t fc fr =
+  step-site Cr cref B D G s b nt bl r t fc fr =
     let C0 = record Cr { code = cref } in
     let m : B % svm.sBPF.Isa.U64 ≡ B = native.Nat.mod-eq_of_lt bl in
     let e2 : record (TR B D G s) { pc = suc s.pc; regs = setR (trR B D s.regs) 9 (B % svm.sBPF.Isa.U64) } ≡ record (TR B D G s) { pc = suc s.pc; regs = setR (trR B D s.regs) 9 B } =
       ap (λ v. record (TR B D G s) { pc = suc s.pc; regs = setR (trR B D s.regs) 9 v }) m in
     let e3 = ap (λ z. record (TR B D G s) { pc = suc s.pc; regs = z }) (sym (trR-set9 B D s.regs B)) in
-    let e5 : TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 B }) ≡ TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 (s.regs 10 % svm.sBPF.Isa.U64) }) =
+    let e5 : TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 B }) ≡ TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 (s.regs b % svm.sBPF.Isa.U64) }) =
       ap (λ v. TR B D G (record s { pc = suc s.pc; regs = setR s.regs 9 v })) (sym m ∙ ap (λ x. x % svm.sBPF.Isa.U64) (sym t)) in
     svm.sBPF.Hoare.step-exec Cr (TR B D G s) _ nt r fr ∙ e2 ∙ e3 ∙ e5
       ∙ ap (TR B D G) (sym (svm.sBPF.Hoare.step-exec C0 s _ nt r fc))
