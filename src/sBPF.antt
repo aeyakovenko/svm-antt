@@ -9,6 +9,7 @@ pub mod ProcC
 pub mod Elf
 pub mod ElfRt
 pub mod ProgSpec
+pub mod ProgSpecN
 pub mod Examples
 pub mod Diff
 pub mod Hoare

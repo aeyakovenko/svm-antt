@@ -1,0 +1,108 @@
+-- THE NORMALISED EXTRACTION. `exN` is `ex` (ProgSpec) with its test list read the way a specification states it:
+-- a require's test is the condition itself (no `b2n`), the runtime's account / bounds guards that tests already
+-- passed imply are dropped, and a branch that writes no account joins its locals instead of forking the state.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind, allOk
+from svm.sBPF.Prog use Prog, Val, KRef, Env, PS, Loc, Op, setL, b2n, binop, fits, ev, exec
+from svm.sBPF.ProgSpec use gthen, Lg, evL, kL, accT
+
+-- ---- boolean tests: a value that is 0 / 1 read as its condition
+unfoldable pub isLit0 : Val → Bool
+isLit0 (svm.sBPF.Prog.lit n) = eqb n 0
+isLit0 v = false
+
+unfoldable pub isB : Val → Bool
+isB (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = true
+isB (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = true
+isB (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = true
+isB (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = true
+isB (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) = isB a && isB b
+isB (svm.sBPF.Prog.bin svm.sBPF.Prog.oor a b) = isB a && isB b
+isB (svm.sBPF.Prog.keq a b) = true
+isB (svm.sBPF.Prog.signer i) = true
+isB (svm.sBPF.Prog.writable i) = true
+isB v = false
+
+-- the condition of v (≠ 0), as a specification writes it
+unfoldable pub bval : Env → Db → Loc → Val → Bool
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = cond (isB a && isLit0 b) (not (bval e db l a)) (eqb (evL e db l a).1 (evL e db l b).1)
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = cond (isB a && isLit0 b) (bval e db l a) (not (eqb (evL e db l a).1 (evL e db l b).1))
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = ltb (evL e db l a).1 (evL e db l b).1
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = leb (evL e db l a).1 (evL e db l b).1
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) = cond (isB a && isB b) (bval e db l a && bval e db l b) (not (eqb (bit_and (evL e db l a).1 (evL e db l b).1) 0))
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oor a b) = cond (isB a && isB b) (bval e db l a || bval e db l b) (not (eqb (bit_or (evL e db l a).1 (evL e db l b).1) 0))
+bval e db l (svm.sBPF.Prog.keq a b) = eqb (kL e db a).1 (kL e db b).1
+bval e db l (svm.sBPF.Prog.signer i) = isSigner e.ix i
+bval e db l (svm.sBPF.Prog.writable i) = isWritable e.ix i
+bval e db l v = not (eqb (evL e db l v).1 0)
+
+pub nb : (c : Bool) → not (eqb (b2n c) 0) ≡ c
+unfolding b2n
+nb true = refl
+nb false = refl
+
+pub eb : (c : Bool) → eqb (b2n c) 0 ≡ not c
+unfolding b2n
+eb true = refl
+eb false = refl
+
+pub band : (x y : Bool) → bit_and (b2n x) (b2n y) ≡ b2n (x && y)
+unfolding b2n
+band true true = refl
+band true false = refl
+band false true = refl
+band false false = refl
+
+pub bor : (x y : Bool) → bit_or (b2n x) (b2n y) ≡ b2n (x || y)
+unfolding b2n
+bor true true = refl
+bor true false = refl
+bor false true = refl
+bor false false = refl
+
+pub lit0 : (b : Val) → isLit0 b ≡ true → b ≡ svm.sBPF.Prog.lit 0
+unfolding isLit0
+lit0 (svm.sBPF.Prog.lit n) h = ap svm.sBPF.Prog.lit ((native.Bool.eqb-eq-true_iff n 0).0 h)
+lit0 b h = svm.sBPF.CorrectI.ff h
+
+-- the condition is the value ≠ 0; a 0 / 1 value is b2n of its condition
+abbrev pub BV : Env → Db → Loc → Val → Type 0
+BV e db l v = (bval e db l v ≡ not (eqb (evL e db l v).1 0)) × (isB v ≡ true → (evL e db l v).1 ≡ b2n (bval e db l v))
+
+pub bv-of : (e : Env) (db : Db) (l : Loc) (v : Val) (c : Bool) → (evL e db l v).1 ≡ b2n c → bval e db l v ≡ c → BV e db l v
+bv-of e db l v c x b = (b ∙ sym (nb c) ∙ ap (λ z. not (eqb z 0)) (sym x), λ h. x ∙ ap b2n (sym b))
+
+pub bv : (e : Env) (db : Db) (l : Loc) (v : Val) → BV e db l v
+unfolding bval isB evL binop
+bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) (eqb (evL e db l a).1 (evL e db l b).1) refl
+  (svm.sBPF.StepB.bcase (isB a && isLit0 b)
+    (λ h. rw h (sym (eb (bval e db l a)) ∙ ap (λ z. eqb z 0) (sym ((bv e db l a).1 (svm.sBPF.Correct.and-l h)))
+       ∙ ap (λ w. eqb (evL e db l a).1 (evL e db l w).1) (sym (lit0 b (svm.sBPF.CorrectS.and-r2 h)))))
+    (λ h. rw h refl))
+bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) (not (eqb (evL e db l a).1 (evL e db l b).1)) refl
+  (svm.sBPF.StepB.bcase (isB a && isLit0 b)
+    (λ h. rw h (sym (nb (bval e db l a)) ∙ ap (λ z. not (eqb z 0)) (sym ((bv e db l a).1 (svm.sBPF.Correct.and-l h)))
+       ∙ ap (λ w. not (eqb (evL e db l a).1 (evL e db l w).1)) (sym (lit0 b (svm.sBPF.CorrectS.and-r2 h)))))
+    (λ h. rw h refl))
+bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) (ltb (evL e db l a).1 (evL e db l b).1) refl refl
+bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) (leb (evL e db l a).1 (evL e db l b).1) refl refl
+bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) = svm.sBPF.StepB.bcase (isB a && isB b)
+  (λ h. bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) (bval e db l a && bval e db l b)
+     (ap (λ z. bit_and z (evL e db l b).1) ((bv e db l a).1 (svm.sBPF.Correct.and-l h)) ∙ ap (bit_and (b2n (bval e db l a))) ((bv e db l b).1 (svm.sBPF.CorrectS.and-r2 h))
+       ∙ band (bval e db l a) (bval e db l b)) (rw h refl))
+  (λ h. (rw h refl, λ h2. svm.sBPF.CorrectI.ff (sym h ∙ h2)))
+bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oor a b) = svm.sBPF.StepB.bcase (isB a && isB b)
+  (λ h. bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oor a b) (bval e db l a || bval e db l b)
+     (ap (λ z. bit_or z (evL e db l b).1) ((bv e db l a).1 (svm.sBPF.Correct.and-l h)) ∙ ap (bit_or (b2n (bval e db l a))) ((bv e db l b).1 (svm.sBPF.CorrectS.and-r2 h))
+       ∙ bor (bval e db l a) (bval e db l b)) (rw h refl))
+  (λ h. (rw h refl, λ h2. svm.sBPF.CorrectI.ff (sym h ∙ h2)))
+bv e db l (svm.sBPF.Prog.keq a b) = bv-of e db l (svm.sBPF.Prog.keq a b) (eqb (kL e db a).1 (kL e db b).1) refl refl
+bv e db l (svm.sBPF.Prog.signer i) = bv-of e db l (svm.sBPF.Prog.signer i) (isSigner e.ix i) refl refl
+bv e db l (svm.sBPF.Prog.writable i) = bv-of e db l (svm.sBPF.Prog.writable i) (isWritable e.ix i) refl refl
+bv e db l v = (refl, λ h. svm.sBPF.CorrectI.ff h)
