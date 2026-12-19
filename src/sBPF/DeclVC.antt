@@ -495,3 +495,39 @@ pub bnd-pre : (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) → sv
 bnd-pre e h1 h2 db w pa =
   (svm.sBPF.Decl.dB-ok svm.sBPF.ProgSpecN.F0 (λ j. true) e h1 (db, λ j. 0) (svm.sBPF.Correct.and-l (sym (svm.sBPF.Decl.wB-app (λ j. true) h1 h2) ∙ w))
     (λ i il bi. omega) (svm.sBPF.ProgSpecN.holds0 e db)).1 pa
+
+-- ==== PACKAGED PER-OP STEPS: the theorem supplies the tests (by error code) and the bounded locals itself; the op gives
+-- what they imply (sizes, binding, the VC), typically ONE grind_qf over them
+abbrev pub TestsOf : svm.sBPF.Prog.Env → svm.sBPF.Decl.B → Db → Type 0
+TestsOf e h db = (c : ℕ) → svm.sBPF.Decl.tC (svm.sBPF.Decl.tsB svm.sBPF.ProgSpecN.F0 e h (db, λ j. 0)) c ≡ true
+
+abbrev pub BndOf : svm.sBPF.Prog.Env → svm.sBPF.Decl.B → Db → Type 0
+BndOf e h db = svm.sBPF.Decl.BndL (svm.sBPF.Decl.bB (λ j. true) h) (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h (db, λ j. 0)).1.1
+
+-- (iii) one item ir and its parent ip
+pub linv-declG : (L : LS) (N : ℕ) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) (ir ip : ℕ) → L.rLen < L.pLen
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.sBPF.Decl.Dist e N → ir < N → ip < N → (ir ≡ ip → ⊥)
+  → onB h1 ir ip ≡ true → svm.sBPF.Decl.tB N h1 ip L.pMo 4 ≡ false
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → (TestsOf e h1 db → BndOf e h1 db →
+       (length (db (svm.Account.key e.ix ir)).bytes ≡ L.rLen) × (L.pLen ≤ length (db (svm.Account.key e.ix ip)).bytes)
+     × (svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.bOff 32 ≡ svm.Account.key e.ix ip)
+     × (svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.vOff 8 + TL L db (svm.Account.key e.ix ip)
+        ≤ cond (recL L (svm.Account.key e.ix ip) (db (svm.Account.key e.ix ir))) (vL L db (svm.Account.key e.ix ir)) 0 + svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ip L.tOff 8))
+  → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+linv-declG L N e h1 h2 db ir ip rp w nc D ir< ip< ne on tp pa ob =
+  let O = ob (svm.sBPF.Decl.tests-of svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) pa) (bnd-pre e h1 h2 db w pa) in
+  linv-decl L N e h1 h2 db ir ip rp w nc D ir< ip< ne on tp pa O.0 O.1 O.2 O.3
+
+-- (ii) kill (lamport writes allowed)
+pub linv-killG : (L : LS) (N : ℕ) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) (ir : ℕ) → L.rLen < L.pLen
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.sBPF.Decl.Dist e N → onBL h1 ir ir ≡ true
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → (TestsOf e h1 db → BndOf e h1 db →
+       (length (db (svm.Account.key e.ix ir)).bytes ≡ L.rLen) × (eqb (svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.rMo 4) L.rMag ≡ false))
+  → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+linv-killG L N e h1 h2 db ir rp w nc D on pa ob =
+  let O = ob (svm.sBPF.Decl.tests-of svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) pa) (bnd-pre e h1 h2 db w pa) in
+  linv-kill-declL L N e h1 h2 db ir rp w nc D on pa O.0 O.1
