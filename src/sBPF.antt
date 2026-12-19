@@ -15,4 +15,5 @@ pub mod Correct
 pub mod CorrectP
 pub mod Prologue
 pub mod Oracle
+pub mod MulDiv
 pub mod Ins

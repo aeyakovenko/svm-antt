@@ -1,0 +1,247 @@
+-- 128-bit mulDiv in Prog, and its proof: `mulDivP a b d dst e` sets local dst to floor(a * b / d), or
+-- fails with e exactly when d = 0 or the quotient does not fit 64 bits (lean-svm `mulDiv64`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Isa use wadd, wsub, wmul
+from svm.sBPF.Prog use Prog, Val, Env, Loc, PS, setL, b2n, binop, ev, exec, iterL, lit, loc, bin, oadd, osub, omul, odiv, omod, oshl, oshr, ceq, cne, clt, cle, skip, seq, set, ite, fail, loop
+from svm.sBPF.Examples use seqs, req
+
+abbrev pub K32 : Val
+K32 = lit 4294967296
+
+-- one division step: shift the next bit of lo into the remainder; subtract d when it fits
+abbrev pub subD : Prog
+subD = seq (set 31 (bin osub (loc 31) (loc 39))) (set 32 (bin oadd (loc 32) (lit 1)))
+
+abbrev pub divStep : Prog
+divStep = seqs
+  [ set 36 (bin omod (bin oshr (loc 29) (bin osub (lit 63) (loc 33))) (lit 2))
+  , set 34 (bin oshr (loc 31) (lit 63))
+  , set 31 (bin oadd (bin oshl (loc 31) (lit 1)) (loc 36))
+  , set 32 (bin oshl (loc 32) (lit 1))
+  , ite (bin cne (loc 34) (lit 0)) subD (ite (bin cle (loc 39) (loc 31)) subD skip) ]
+
+-- the limbs: 20 a0, 21 a1, 22 b0, 23 b1, 24..27 partial products, 28 middle column, 29 lo, 30 hi
+abbrev pub limbsP : Prog
+limbsP = seqs
+  [ set 20 (bin omod (loc 37) K32), set 21 (bin odiv (loc 37) K32)
+  , set 22 (bin omod (loc 38) K32), set 23 (bin odiv (loc 38) K32)
+  , set 24 (bin omul (loc 20) (loc 22)), set 25 (bin omul (loc 20) (loc 23))
+  , set 26 (bin omul (loc 21) (loc 22)), set 27 (bin omul (loc 21) (loc 23))
+  , set 28 (bin oadd (bin oadd (bin odiv (loc 24) K32) (bin omod (loc 25) K32)) (bin omod (loc 26) K32))
+  , set 29 (bin oadd (bin omod (loc 24) K32) (bin omul (bin omod (loc 28) K32) K32))
+  , set 30 (bin oadd (bin oadd (loc 27) (bin odiv (loc 25) K32)) (bin oadd (bin odiv (loc 26) K32) (bin odiv (loc 28) K32))) ]
+
+abbrev pub divP : Prog
+divP = ite (bin ceq (loc 30) (lit 0)) (set 32 (bin odiv (loc 29) (loc 39)))
+  (seqs [ set 31 (loc 30), set 32 (lit 0), loop 64 33 divStep ])
+
+unfoldable pub mulDivP : Val → Val → Val → ℕ → ℕ → Prog
+mulDivP a b d dst e = seqs
+  [ set 37 a, set 38 b, set 39 d
+  , req (bin cne (loc 39) (lit 0)) e
+  , limbsP
+  , req (bin clt (loc 30) (loc 39)) e
+  , divP
+  , set dst (loc 32) ]
+
+-- ---- one step, semantically
+pub cond-ok2 : {A : Type 0} (b1 b2 : Bool) (x y : A) → cond (eqb (b2n (not b1)) 0) (cond (eqb (b2n b2) 0) (ok x) (ok y)) (ok y) ≡ ok (cond (not b1 || b2) y x)
+unfolding b2n
+cond-ok2 true true x y = refl
+cond-ok2 true false x y = refl
+cond-ok2 false true x y = refl
+cond-ok2 false false x y = refl
+
+-- the step's values at (lo, z, j, r, q)
+abbrev pub sBit : ℕ → ℕ → ℕ
+sBit lo j = binop omod (binop oshr lo (binop osub 63 j)) 2
+abbrev pub sR1 : ℕ → ℕ → ℕ → ℕ
+sR1 lo j r = binop oadd (binop oshl r 1) (sBit lo j)
+abbrev pub sSub : ℕ → ℕ → ℕ → ℕ → Bool
+sSub lo z j r = not (eqb (binop oshr r 63) 0) || leb z (sR1 lo j r)
+
+-- the locals after the shift, and after the subtraction
+abbrev pub sB : Loc → Loc
+sB L = setL (setL (setL (setL L 36 (sBit (L 29) (L 33))) 34 (binop oshr (L 31) 63)) 31 (sR1 (L 29) (L 33) (L 31))) 32 (binop oshl (L 32) 1)
+abbrev pub sS : Loc → Loc
+sS L = setL (setL (sB L) 31 (binop osub (sR1 (L 29) (L 33) (L 31)) (L 39))) 32 (binop oadd (binop oshl (L 32) 1) 1)
+
+pub bind-ok-r : (r : Res PS) → bind r (λ t. ok t) ≡ r
+bind-ok-r (ok t) = refl
+bind-ok-r (err c) = refl
+
+pub exec-divStep : (e : Env) (db : Db) (L : Loc) → exec e divStep (db, L)
+  ≡ ok (db, cond (sSub (L 29) (L 39) (L 33) (L 31)) (sS L) (sB L))
+unfolding exec ev seqs binop b2n setL
+exec-divStep e db L = bind-ok-r _ ∙ cond-ok2 (eqb (binop oshr (L 31) 63) 0) (leb (L 39) (sR1 (L 29) (L 33) (L 31))) (db, sB L) (db, sS L)
+  ∙ ap (λ (c : PS). ok c) (go (sSub (L 29) (L 39) (L 33) (L 31)))
+  where
+    go : (b : Bool) → ◌≡◌ {A = PS} (cond b (db, sS L) (db, sB L)) (db, cond b (sS L) (sB L))
+    go true = refl
+    go false = refl
+
+-- ---- one step, arithmetically. With P = 2^j and D = 2^(64-j), the invariant is
+--   r < z  and  q * z + r = hi * P + lo / D
+-- (q * z + r is the top j bits of hi:lo divided by z, with remainder r).
+abbrev pub U : ℕ
+U = 18446744073709551616
+
+-- the core, over atoms: T = lo / D, t = lo / D' (D = 2 D'), P = 2^j
+abbrev pub cR1 : ℕ → ℕ → ℕ
+cR1 r t = (r * 2 % U + t % 2) % U
+
+abbrev pub cSub : ℕ → ℕ → ℕ → Bool
+cSub z r t = not (eqb (r / 9223372036854775808) 0) || leb z (cR1 r t)
+
+abbrev pub GoalC : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+GoalC hi z r q P t b = (cond b ((cR1 r t + (U - z % U)) % U) (cR1 r t) < z)
+  × (cond b ((q * 2 % U + 1) % U) (q * 2 % U) * z + cond b ((cR1 r t + (U - z % U)) % U) (cR1 r t) ≡ hi * (P * 2) + t)
+
+pub core-math : (hi z r q P t : ℕ) → 0 < z → z < U → r < z → q * 2 < U
+  → q * z + r ≡ hi * P + t / 2 → GoalC hi z r q P t (cSub z r t)
+core-math hi z r q P t hz0 hz hr hq inv = go (eqb (r / 9223372036854775808) 0) refl (leb z (cR1 r t)) refl
+  where
+    go : (b1 : Bool) → eqb (r / 9223372036854775808) 0 ≡ b1 → (b2 : Bool) → leb z (cR1 r t) ≡ b2 → GoalC hi z r q P t (not b1 || b2)
+    go true e1 true e2 =
+      let c0 : r / 9223372036854775808 ≡ 0 = (native.Bool.eqb-eq-true_iff _ 0).0 e1 in
+      let le : z ≤ cR1 r t = (native.Bool.leb-eq-true_iff z _).0 e2 in
+      let er : cR1 r t ≡ r * 2 + t % 2 = omega c0 in
+      let ew : (cR1 r t + (U - z % U)) % U ≡ r * 2 + t % 2 - z = omega (er, le, hr, hz) in
+      let eq : (q * 2 % U + 1) % U ≡ q * 2 + 1 = omega hq in
+      let tt : t ≡ t / 2 * 2 + t % 2 = omega in
+      (omega (ew, le, hr), rw (eq, ew) (grind (inv, tt, le, er, hr, hz)))
+    go true e1 false e2 =
+      let c0 : r / 9223372036854775808 ≡ 0 = (native.Bool.eqb-eq-true_iff _ 0).0 e1 in
+      let lt : cR1 r t < z = (native.Bool.leb-eq-false_iff z _).0 e2 in
+      let er : cR1 r t ≡ r * 2 + t % 2 = omega c0 in
+      let eq : q * 2 % U ≡ q * 2 = omega hq in
+      let tt : t ≡ t / 2 * 2 + t % 2 = omega in
+      (lt, rw (eq, er) (grind (inv, tt)))
+    go false e1 b2 e2 =
+      let c1 : r / 9223372036854775808 ≢ 0 = (native.Bool.eqb-eq-false_iff _ 0).0 e1 in
+      let er : cR1 r t ≡ r * 2 + t % 2 - U = omega (c1, hr, hz) in
+      let ew : (cR1 r t + (U - z % U)) % U ≡ r * 2 + t % 2 - z = omega (c1, hr, hz, er) in
+      let eq : (q * 2 % U + 1) % U ≡ q * 2 + 1 = omega hq in
+      let tt : t ≡ t / 2 * 2 + t % 2 = omega in
+      (omega (ew, hr, c1), rw (eq, ew) (grind (inv, tt, c1, hr, hz)))
+
+-- the Prog's values are the core's atoms
+pub sBit-eq : (lo j : ℕ) → j < 64 → sBit lo j ≡ lo / 2 ^ (63 - j) % 2
+unfolding binop wsub
+sBit-eq lo j hj = ap (λ n. lo / 2 ^ n % 2) e
+  where
+    e : (63 + (U - j % U)) % U % 64 ≡ 63 - j
+    e = omega hj
+
+pub sR1-eq : (lo j r : ℕ) → j < 64 → sR1 lo j r ≡ cR1 r (lo / 2 ^ (63 - j))
+unfolding binop wadd wmul
+sR1-eq lo j r hj = ap (λ b. (r * 2 % U + b) % U) (sBit-eq lo j hj)
+
+pub step-math : (lo hi z j r q : ℕ) → lo < U → 0 < z → z < U → hi < z → j < 64 → r < z
+  → q * z + r ≡ hi * 2 ^ j + lo / 2 ^ (64 - j)
+  → (cond (sSub lo z j r) (binop osub (sR1 lo j r) z) (sR1 lo j r) < z)
+    × (cond (sSub lo z j r) (binop oadd (binop oshl q 1) 1) (binop oshl q 1) * z + cond (sSub lo z j r) (binop osub (sR1 lo j r) z) (sR1 lo j r)
+       ≡ hi * 2 ^ suc j + lo / 2 ^ (64 - suc j))
+unfolding binop wadd wsub wmul
+step-math lo hi z j r q hlo hz0 hz hhi hj hr inv =
+  let P : ℕ = 2 ^ j in
+  let t : ℕ = lo / 2 ^ (63 - j) in
+  let eD : 2 ^ (64 - j) ≡ 2 ^ (63 - j) * 2 = ap (λ n. 2 ^ n) e64 ∙ native.Nat.pow-suc 2 (63 - j) in
+  let ePD : P * 2 ^ (64 - j) ≡ U = sym (native.Nat.pow-add 2 j (64 - j)) ∙ ap (λ n. 2 ^ n) ejj in
+  let hP : P ≤ 9223372036854775808 = native.Bits.two-pow-le-two-pow j 63 (omega hj) in
+  let et : lo / 2 ^ (64 - j) ≡ t / 2 = ap (λ n. lo / n) eD ∙ sym (native.Nat.div-div-eq-div-mul lo (2 ^ (63 - j)) 2) in
+  let hlD : lo / 2 ^ (64 - j) < P = (native.Nat.div-lt_iff_lt-mul (native.Bits.two-pow-pos (64 - j))).1 (rw ePD hlo) in
+  let hq : q < P = grind (inv, hlD, hhi, hr, hz0) in
+  let c = core-math hi z r q P t hz0 hz hr (omega (hq, hP)) (inv ∙ ap (λ n. hi * P + n) et) in
+  let e1 : sR1 lo j r ≡ cR1 r t = sR1-eq lo j r hj in
+  let eS : sSub lo z j r ≡ cSub z r t = ap (λ x. not (eqb (r / 9223372036854775808) 0) || leb z x) e1 in
+  let eR : hi * 2 ^ suc j + lo / 2 ^ (64 - suc j) ≡ hi * (P * 2) + t = ap (λ n. hi * n + lo / 2 ^ (64 - suc j)) (native.Nat.pow-suc 2 j) ∙ ap (λ n. hi * (P * 2) + lo / 2 ^ n) e63 in
+  rw (eS, e1, eR) c
+  where
+    e64 : 64 - j ≡ suc (63 - j)
+    e64 = omega hj
+    ejj : j + (64 - j) ≡ 64
+    ejj = omega hj
+    e63 : 64 - suc j ≡ 63 - j
+    e63 = omega hj
+
+-- ---- the loop
+pub cond-app : (b : Bool) (f g : Loc) (m : ℕ) → cond b f g m ≡ cond b (f m) (g m)
+cond-app true f g m = refl
+cond-app false f g m = refl
+
+pub cond-same : {A : Type 0} (b : Bool) (x : A) → cond b x x ≡ x
+cond-same true x = refl
+cond-same false x = refl
+
+pub cond-t : {A : Type 0} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+cond-t b x y h = rw h refl
+
+-- locals the loop leaves alone
+abbrev pub Keep : ℕ → Type 0
+Keep m = (eqb m 31 ≡ false) × (eqb m 32 ≡ false) × (eqb m 33 ≡ false) × (eqb m 34 ≡ false) × (eqb m 36 ≡ false)
+
+abbrev pub LInv : ℕ → ℕ → ℕ → ℕ → Loc → Type 0
+LInv lo hi z j L = (L 29 ≡ lo) × (L 39 ≡ z) × (L 33 ≡ j) × (L 31 < z) × (L 32 * z + L 31 ≡ hi * 2 ^ j + lo / 2 ^ (64 - j))
+
+-- the locals after one round: the step, then the counter
+abbrev pub nextL : Loc → Loc
+nextL L = setL (cond (sSub (L 29) (L 39) (L 33) (L 31)) (sS L) (sB L)) 33 (wadd (cond (sSub (L 29) (L 39) (L 33) (L 31)) (sS L) (sB L) 33) 1)
+
+pub setL-at : (L : Loc) (n v m : ℕ) → setL L n v m ≡ cond (eqb m n) v (L m)
+unfolding setL
+setL-at L n v m = refl
+
+pub fr : (L : Loc) (n v m : ℕ) → eqb m n ≡ false → setL L n v m ≡ L m
+fr L n v m h = setL-at L n v m ∙ rw h refl
+
+pub next-keep : (L : Loc) (m : ℕ) → Keep m → nextL L m ≡ L m
+next-keep L m k =
+  let sb = sSub (L 29) (L 39) (L 33) (L 31) in
+  let B1 = setL L 36 (sBit (L 29) (L 33)) in
+  let B2 = setL B1 34 (binop oshr (L 31) 63) in
+  let B3 = setL B2 31 (sR1 (L 29) (L 33) (L 31)) in
+  let b : sB L m ≡ L m = fr B3 32 _ m k.1 ∙ fr B2 31 _ m k.0 ∙ fr B1 34 _ m k.3 ∙ fr L 36 _ m k.4 in
+  let S1 = setL (sB L) 31 (binop osub (sR1 (L 29) (L 33) (L 31)) (L 39)) in
+  let s : sS L m ≡ L m = fr S1 32 _ m k.1 ∙ fr (sB L) 31 _ m k.0 ∙ b in
+  fr (cond sb (sS L) (sB L)) 33 _ m k.2 ∙ cond-app sb (sS L) (sB L) m ∙ rw (s, b) (cond-same sb (L m))
+
+pub next-inv : (lo hi z j : ℕ) (L : Loc) → lo < U → 0 < z → z < U → hi < z → j < 64 → LInv lo hi z j L → LInv lo hi z (suc j) (nextL L)
+unfolding setL
+next-inv lo hi z j L hlo hz0 hz hhi hj i =
+  let sb = sSub (L 29) (L 39) (L 33) (L 31) in
+  let k29 : Keep 29 = (refl, refl, refl, refl, refl) in
+  let k39 : Keep 39 = (refl, refl, refl, refl, refl) in
+  let e31 : nextL L 31 ≡ cond sb (binop osub (sR1 (L 29) (L 33) (L 31)) (L 39)) (sR1 (L 29) (L 33) (L 31)) = cond-app sb (sS L) (sB L) 31 in
+  let e32 : nextL L 32 ≡ cond sb (binop oadd (binop oshl (L 32) 1) 1) (binop oshl (L 32) 1) = cond-app sb (sS L) (sB L) 32 in
+  let e33 : nextL L 33 ≡ suc j = ap (λ x. wadd x 1) (cond-app sb (sS L) (sB L) 33 ∙ cond-same sb (L 33) ∙ i.2) ∙ unfold wadd in omega hj in
+  let sm = step-math lo hi z j (L 31) (L 32) hlo hz0 hz hhi hj i.3 i.4 in
+  (next-keep L 29 k29 ∙ i.0, next-keep L 39 k39 ∙ i.1, e33,
+   rw (e31, i.0, i.1, i.2) sm.0, rw (e31, e32, i.0, i.1, i.2) sm.1)
+
+-- one round of the loop at counter j < 64 is the step, then the count
+pub iter-step : (e : Env) (db : Db) (f j : ℕ) (L : Loc) → L 33 ≡ j → j < 64
+  → iterL (λ t. exec e divStep t) 64 33 (suc f) (db, L) ≡ iterL (λ t. exec e divStep t) 64 33 f (db, nextL L)
+unfolding iterL
+iter-step e db f j L h hj = cond-t (ltb (L 33) 64) _ _ (ap (λ x. ltb x 64) h ∙ (native.Bool.ltb-eq-true_iff j 64).1 hj)
+  ∙ ap (λ r. bind r (λ u. iterL (λ t. exec e divStep t) 64 33 f (u.0, setL u.1 33 (wadd (u.1 33) 1)))) (exec-divStep e db L)
+
+-- the whole loop from counter j: it ends at 64 with the invariant, leaving the other locals alone
+pub loop-ok : (e : Env) (db : Db) (lo hi z : ℕ) → lo < U → 0 < z → z < U → hi < z
+  → (f j : ℕ) (L : Loc) → j + f ≡ 64 → LInv lo hi z j L
+  → (L' : Loc) × (iterL (λ t. exec e divStep t) 64 33 f (db, L) ≡ ok (db, L')) × LInv lo hi z 64 L' × ((m : ℕ) → Keep m → L' m ≡ L m)
+unfolding iterL
+loop-ok e db lo hi z hlo hz0 hz hhi zero j L hf i = (L, refl, std.Path.subst (λ x. LInv lo hi z x L) the64 i, λ m k. refl)
+  where
+    the64 : j ≡ 64
+    the64 = omega hf
+loop-ok e db lo hi z hlo hz0 hz hhi (suc f) j L hf i =
+  let hj : j < 64 = omega hf in
+  let r = loop-ok e db lo hi z hlo hz0 hz hhi f (suc j) (nextL L) (omega hf) (next-inv lo hi z j L hlo hz0 hz hhi hj i) in
+  (r.0, iter-step e db f j L i.2 hj ∙ r.1, r.2, λ m k. r.3 m k ∙ next-keep L m k)
