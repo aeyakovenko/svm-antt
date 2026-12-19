@@ -1174,3 +1174,27 @@ pub od-step : (P p : ℕ) (I : Db → Type 0) → OwnedDep P I → (p ≡ P → 
 od-step P p I od ni cs es d d' h w = od-pkeep P I od d d'
   ( λ k o. step-others p cs es d d' h w k (λ x. ni (sym x ∙ o))
   , λ k n o. let s = svm.Contract.step-ok cs es d d' h in absurd (n (sym (rw (← s.1) (svm.Contract.apply-owner es d k)) ∙ o)) )
+
+-- ---- the earlier lifting (used downstream): I given as kept by any PKeep step (loc), reaping supplied by the user
+pub record PInv (w : World) (P : ℕ) (I : Db → Type 0) : Type 0 where
+  -- I reads only P's accounts (P's zeroed accounts not at all)
+  pub loc : (d e : Db) → PKeep P d e → I d → I e
+  -- P's own instructions keep I
+  pub own : (ix : Ix) (db post : Db) → ix.prog ≡ P → signersOk w ix.signers ≡ true → w.run P ix db ≡ ok post → Frame ix db post → I db → I post
+  -- the other registry programs keep I
+  pub others : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → (ix.prog ≡ P → ⊥) → signersOk w ix.signers ≡ true
+    → w.run ix.prog ix db ≡ ok post → Frame ix db post → I db → I post
+  pub reaps : (ws : List ℕ) (db : Db) → I db → I (reapWs ws db)
+  pub reg : mem P w.regIds ≡ true
+
+pub pinv-keeps : (w : World) (P : ℕ) (I : Db → Type 0) → PInv w P I → RelKeeps w I
+pinv-keeps w P I pi = record
+  { ours = λ ix db post m s h fr a. bcT (eqb ix.prog P)
+      (λ q. let e = (eqb-eq-true_iff ix.prog P).0 q in pi.own ix db post e s (std.Path.subst (λ z. w.run z ix db ≡ ok post) e h) fr a)
+      (λ q. pi.others ix db post m (λ e. let q2 : eqb P P ≡ false = std.Path.subst (λ z. eqb z P ≡ false) e q in absurd (grind_qf (q2, eqb-refl P))) s h fr a)
+  ; foreign = λ ix db post m s f sp fr a. pi.loc db post (foreign-pkeep w P db post pi.reg f) a
+  ; reaps = λ ws db a. pi.reaps ws db a
+  ; ext = λ d d' e a. pi.loc d d' (λ k o. rw (e k) (refl, refl, omega), λ k nP eo. absurd (nP (rw (e k) at eo))) a }
+
+pub pinv-trace : (w : World) (P : ℕ) (I : Db → Type 0) → PInv w P I → (g d : St) → I g.db → Reach w g d → I d.db
+pinv-trace w P I pi = rel-trace w I (pinv-keeps w P I pi)

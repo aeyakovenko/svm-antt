@@ -32,7 +32,7 @@ isB v = false
 -- the condition of v (≠ 0), as a specification writes it
 unfoldable pub bval : Env → Db → Loc → Val → Bool
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = cond (isB a && isLit0 b) (not (bval e db l a)) (eqb (evL e db l a).1 (evL e db l b).1)
-bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = cond (isLit0 b) (cond (isB a) (bval e db l a) (ltb 0 (evL e db l a).1)) (not (eqb (evL e db l a).1 (evL e db l b).1))
+bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = cond (isB a && isLit0 b) (bval e db l a) (not (eqb (evL e db l a).1 (evL e db l b).1))
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = ltb (evL e db l a).1 (evL e db l b).1
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = leb (evL e db l a).1 (evL e db l b).1
 bval e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) = cond (isB a && isB b) (bval e db l a && bval e db l b) (not (eqb (bit_and (evL e db l a).1 (evL e db l b).1) 0))
@@ -71,9 +71,6 @@ unfolding isLit0
 lit0 (svm.sBPF.Prog.lit n) h = ap svm.sBPF.Prog.lit ((native.Bool.eqb-eq-true_iff n 0).0 h)
 lit0 b h = svm.sBPF.CorrectI.ff h
 
-pub lt0 : (x : ℕ) → ltb 0 x ≡ not (eqb x 0)
-lt0 x = svm.sBPF.StepB.bcase (eqb x 0) (λ h. rw ((native.Bool.eqb-eq-true_iff x 0).0 h) refl) (λ h. rw h ((native.Bool.ltb-eq-true_iff 0 x).1 (grind_qf h)))
-
 -- the condition is the value ≠ 0; a 0 / 1 value is b2n of its condition
 abbrev pub BV : Env → Db → Loc → Val → Type 0
 BV e db l v = (bval e db l v ≡ not (eqb (evL e db l v).1 0)) × (isB v ≡ true → (evL e db l v).1 ≡ b2n (bval e db l v))
@@ -89,11 +86,9 @@ bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq a b) = bv-of e db l (svm.sBPF.Pro
        ∙ ap (λ w. eqb (evL e db l a).1 (evL e db l w).1) (sym (lit0 b (svm.sBPF.CorrectS.and-r2 h)))))
     (λ h. rw h refl))
 bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cne a b) (not (eqb (evL e db l a).1 (evL e db l b).1)) refl
-  (svm.sBPF.StepB.bcase (isLit0 b)
-    (λ h. let e0 = ap (λ w. not (eqb (evL e db l a).1 (evL e db l w).1)) (sym (lit0 b h)) in
-      rw h (svm.sBPF.StepB.bcase (isB a)
-        (λ g. rw g (sym (nb (bval e db l a)) ∙ ap (λ z. not (eqb z 0)) (sym ((bv e db l a).1 g)) ∙ e0))
-        (λ g. rw g (lt0 (evL e db l a).1 ∙ e0))))
+  (svm.sBPF.StepB.bcase (isB a && isLit0 b)
+    (λ h. rw h (sym (nb (bval e db l a)) ∙ ap (λ z. not (eqb z 0)) (sym ((bv e db l a).1 (svm.sBPF.Correct.and-l h)))
+       ∙ ap (λ w. not (eqb (evL e db l a).1 (evL e db l w).1)) (sym (lit0 b (svm.sBPF.CorrectS.and-r2 h)))))
     (λ h. rw h refl))
 bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.clt a b) (ltb (evL e db l a).1 (evL e db l b).1) refl refl
 bv e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) = bv-of e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle a b) (leb (evL e db l a).1 (evL e db l b).1) refl refl
