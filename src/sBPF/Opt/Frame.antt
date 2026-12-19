@@ -1,0 +1,139 @@
+-- A frame lemma for Prog's locals: a program that never mentions local K (reads it, assigns it, uses it
+-- as a loop counter or Clock target, or passes it to a CPI) runs the same whatever K holds, and leaves
+-- K as it found it (`exec-frame`). Opt.Outline keeps a return id in such a local.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, fun_ext, ◌≡◌, ◌∙◌
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Prog use Op, KRef, Val, Prog, Env, Loc, PS, DField, dv, dk, setL, ev, exec, iterL, evData, withDb, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kw, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
+from svm.sBPF.Opt.Unroll use bind-ext, or-ff
+from svm.sBPF.CorrectP use or-f-l, or-f-r
+
+unfoldable pub mentV : ℕ → Val → Bool
+mentV K (loc n) = eqb n K
+mentV K (ixd w o) = mentV K o
+mentV K (dat i w o) = mentV K o
+mentV K (bin op a b) = mentV K a || mentV K b
+mentV K v = false
+
+unfoldable pub mentD : ℕ → List DField → Bool
+mentD K [] = false
+mentD K (dv w v ∷ ds) = mentV K v || mentD K ds
+mentD K (dk r ∷ ds) = mentD K ds
+
+unfoldable pub mentP : ℕ → Prog → Bool
+mentP K (seq p q) = mentP K p || mentP K q
+mentP K (set n v) = eqb n K || mentV K v
+mentP K (ite v p q) = mentV K v || (mentP K p || mentP K q)
+mentP K (wfld i w o v) = mentV K o || mentV K v
+mentP K (wlam i v) = mentV K v
+mentP K (loop n k b) = eqb k K || mentP K b
+mentP K (clock a b) = eqb a K || eqb b K
+mentP K (log5 a b c d f) = mentV K a || (mentV K b || (mentV K c || (mentV K d || mentV K f)))
+mentP K (invoke pid ms ds sd) = mentD K ds
+mentP K p = false
+
+-- the result with local K set to x
+unfoldable pub mapK : ℕ → ℕ → Res PS → Res PS
+mapK K x (ok s) = ok (s.0, setL s.1 K x)
+mapK K x (err c) = err c
+
+pub setL-K : (L : Loc) (K x n : ℕ) → eqb n K ≡ false → setL L K x n ≡ L n
+unfolding setL
+setL-K L K x n h = rw ((eqb-eq-false_iff n K).1 (λ e. absurd (let z = (eqb-eq-false_iff n K).0 h in z e))) refl
+
+pub setL-comm : (L : Loc) (K x n y : ℕ) → eqb n K ≡ false → setL (setL L K x) n y ≡ setL (setL L n y) K x
+unfolding setL
+setL-comm L K x n y h = fun_ext (λ j. go j (eqb j n) (eqb j K) refl refl)
+  where
+    go : (j : ℕ) (a b : Bool) → eqb j n ≡ a → eqb j K ≡ b → cond a y (cond b x (L j)) ≡ cond b x (cond a y (L j))
+    go j true true ea eb = absurd (let z = (eqb-eq-false_iff n K).0 h in z (sym ((eqb-eq-true_iff j n).0 ea) ∙ (eqb-eq-true_iff j K).0 eb))
+    go j true false ea eb = refl
+    go j false true ea eb = refl
+    go j false false ea eb = refl
+
+pub ev-frame : (e : Env) (db : Db) (L : Loc) (K x : ℕ) (v : Val) → mentV K v ≡ false → ev e db (setL L K x) v ≡ ev e db L v
+unfolding mentV ev
+ev-frame e db L K x (loc n) h = ap ok (setL-K L K x n h)
+ev-frame e db L K x (ixd w o) h = rw (ev-frame e db L K x o h) refl
+ev-frame e db L K x (dat i w o) h = rw (ev-frame e db L K x o h) refl
+ev-frame e db L K x (bin op a b) h = rw (ev-frame e db L K x a (or-f-l h), ev-frame e db L K x b (or-f-r {a = mentV K a} h)) refl
+ev-frame e db L K x v h = refl
+
+pub evData-frame : (e : Env) (db : Db) (L : Loc) (K x : ℕ) (ds : List DField) → mentD K ds ≡ false → evData e db (setL L K x) ds ≡ evData e db L ds
+unfolding mentD evData
+evData-frame e db L K x [] h = refl
+evData-frame e db L K x (dv w v ∷ ds) h = rw (ev-frame e db L K x v (or-f-l h), evData-frame e db L K x ds (or-f-r {a = mentV K v} h)) refl
+evData-frame e db L K x (dk r ∷ ds) h = rw (evData-frame e db L K x ds h) refl
+
+pub mapK-bind : {A : Type 0} (K x : ℕ) (r : Res A) (f : A → Res PS) → mapK K x (bind r f) ≡ bind r (λ a. mapK K x (f a))
+unfolding mapK
+mapK-bind K x (ok a) f = refl
+mapK-bind K x (err c) f = refl
+
+pub bind-mapK : (K x : ℕ) (r : Res PS) (g h : PS → Res PS) → ((t : PS) → g (t.0, setL t.1 K x) ≡ mapK K x (h t))
+  → bind (mapK K x r) g ≡ mapK K x (bind r h)
+unfolding mapK
+bind-mapK K x (ok t) g h e = e t
+bind-mapK K x (err c) g h e = refl
+
+pub withDb-frame : (K x : ℕ) (L : Loc) (r : Res Db) → withDb (setL L K x) r ≡ mapK K x (withDb L r)
+unfolding withDb mapK
+withDb-frame K x L (ok d) = refl
+withDb-frame K x L (err c) = refl
+
+pub cond-mapK : (K x : ℕ) (b : Bool) (r1 r2 : Res PS) → cond b (mapK K x r1) (mapK K x r2) ≡ mapK K x (cond b r1 r2)
+cond-mapK K x true r1 r2 = refl
+cond-mapK K x false r1 r2 = refl
+
+pub iter-frame : (body : PS → Res PS) (n k K x : ℕ) → eqb k K ≡ false → ((t : PS) → body (t.0, setL t.1 K x) ≡ mapK K x (body t))
+  → (f : ℕ) (t : PS) → iterL body n k f (t.0, setL t.1 K x) ≡ mapK K x (iterL body n k f t)
+unfolding iterL mapK
+iter-frame body n k K x hk hb zero t = refl
+iter-frame body n k K x hk hb (suc f) t =
+  rw (setL-K t.1 K x k hk, hb t)
+    (ap (λ r. cond (ltb (t.1 k) n) r (ok (t.0, setL t.1 K x)))
+        (bind-mapK K x (body t) _ (λ u. iterL body n k f (u.0, setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1))) (λ u.
+           rw (setL-K u.1 K x k hk, setL-comm u.1 K x k (svm.sBPF.Isa.wadd (u.1 k) 1) hk)
+             (iter-frame body n k K x hk hb f (u.0, setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1)))))
+      ∙ cond-mapK K x (ltb (t.1 k) n) _ (ok t))
+
+-- THE FRAME LEMMA
+pub exec-frame : (e : Env) (K x : ℕ) (p : Prog) → mentP K p ≡ false → (s : PS) → exec e p (s.0, setL s.1 K x) ≡ mapK K x (exec e p s)
+unfolding mentP exec mapK
+exec-frame e K x skip h s = refl
+exec-frame e K x (seq p q) h s =
+  rw (exec-frame e K x p (or-f-l h) s) (bind-mapK K x (exec e p s) _ _ (λ t. exec-frame e K x q (or-f-r {a = mentP K p} h) t))
+exec-frame e K x (set n v) h s =
+  rw (ev-frame e s.0 s.1 K x v (or-f-r {a = eqb n K} h), mapK-bind K x (ev e s.0 s.1 v) (λ y. ok (s.0, setL s.1 n y)))
+    (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. ap (λ l. ok (s.0, l)) (setL-comm s.1 K x n y (or-f-l h)))))
+exec-frame e K x (ite v p q) h s =
+  let r = or-f-r {a = mentV K v} h in
+  rw (ev-frame e s.0 s.1 K x v (or-f-l h), exec-frame e K x p (or-f-l r) s, exec-frame e K x q (or-f-r {a = mentP K p} r) s,
+      mapK-bind K x (ev e s.0 s.1 v) (λ y. cond (eqb y 0) (exec e q s) (exec e p s)))
+    (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. cond-mapK K x (eqb y 0) (exec e q s) (exec e p s))))
+exec-frame e K x (fail c) h s = refl
+exec-frame e K x (wfld i w o v) h s =
+  rw (ev-frame e s.0 s.1 K x o (or-f-l h), ev-frame e s.0 s.1 K x v (or-f-r {a = mentV K o} h), mapK-bind K x (ev e s.0 s.1 o) _)
+    (ap (bind (ev e s.0 s.1 o)) (fun_ext (λ off. rw (mapK-bind K x (ev e s.0 s.1 v) _)
+       (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. withDb-frame K x s.1 _))))))
+exec-frame e K x (wkey i o r) h s = rw (mapK-bind K x (svm.sBPF.Prog.kref e s.0 r) _) (ap (bind (svm.sBPF.Prog.kref e s.0 r)) (fun_ext (λ y. withDb-frame K x s.1 _)))
+exec-frame e K x (wlam i v) h s =
+  rw (ev-frame e s.0 s.1 K x v h, mapK-bind K x (ev e s.0 s.1 v) _)
+    (ap (bind (ev e s.0 s.1 v)) (fun_ext (λ y. sym (mapK-bind K x (svm.sBPF.Prog.accChk e.ix i) _))))
+exec-frame e K x (loop n k b) h s =
+  rw (setL-comm s.1 K x k 0 (or-f-l h))
+    (iter-frame (λ t. exec e b t) n k K x (or-f-l h) (λ t. exec-frame e K x b (or-f-r {a = eqb k K} h) t) n (s.0, setL s.1 k 0))
+exec-frame e K x (clock a b) h s =
+  ap (λ l. ok (s.0, l)) (ap (λ l. setL l b e.ts) (setL-comm s.1 K x a e.ix.slot (or-f-l h)) ∙ setL-comm (setL s.1 a e.ix.slot) K x b e.ts (or-f-r {a = eqb a K} h))
+exec-frame e K x (log5 a b c d f) h s = refl
+exec-frame e K x (invoke pid ms ds sd) h s =
+  rw (evData-frame e s.0 s.1 K x ds h, mapK-bind K x (svm.sBPF.Prog.accChk e.ix pid) _)
+    (ap (bind (svm.sBPF.Prog.accChk e.ix pid)) (fun_ext (λ pk.
+       ap (bind (svm.sBPF.Prog.metaKeys e.ix ms)) (fun_ext (λ ks.
+         ap (bind (evData e s.0 s.1 ds)) (fun_ext (λ bs.
+           sym (mapK-bind K x (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) s.0) _)))
+         ∙ sym (mapK-bind K x (evData e s.0 s.1 ds) _)))
+       ∙ sym (mapK-bind K x (svm.sBPF.Prog.metaKeys e.ix ms) _))))
