@@ -5,8 +5,9 @@ first-order handler language as an AnTT value, not a separate language), `compil
 an AnTT function, and its correctness is an AnTT theorem. The app models live in percolator-antt.
 
 Status: M1–M4 done (the compiler is proved correct once, for every well-formed program). Pilot: the
-CPI-free InsuranceModule ops (3/4/5) of percolator-antt compiled and run on LiteSVM (below); the bridge to
-percolator-antt's model and the CPI ops are next.
+CPI-free InsuranceModule ops (3/4/5) of percolator-antt have CERTIFIED BYTES: `sBPF.InsCert.ins-certified`
+proves that the sBPF code of the pilot does exactly what percolator-antt's model does (below). The CPI
+ops (0-2) are next.
 
 ## Layout
 
@@ -28,6 +29,11 @@ percolator-antt's model and the CPI ops are next.
 | `src/sBPF/Correct.antt` | M4: expressions (`cv-ok`) |
 | `src/sBPF/CorrectP.antt` | M4: statements (`cp-ok`), incl. loops and writes |
 | `src/sBPF/Prologue.antt` | M4: the account walk (`prologue-ok`) and **the theorem** `compile-ok` |
+| `src/sBPF/MulDiv.antt` | 128-bit mulDiv as a Prog fragment, and `mulDivP-ok` (it is lean-svm's `mulDiv64`) |
+| `src/sBPF/Ins.antt` | the pilot: InsuranceModule ops 3/4/5 as Prog values; `insProg-wf` by `refl`; `insElf` |
+| `src/sBPF/InsSpec.antt` | percolator-antt's handlers, copied verbatim (`tools/sbpf/ins-spec`); each is `refl`-equal to perc.Ins.Module's |
+| `src/sBPF/InsBridge.antt` | the bridge: `cancel-bridge`, `close-bridge`, `request-bridge`, `ins-bridge` (Prog semantics = the model) |
+| `src/sBPF/InsCert.antt` | **`ins-certified`**: the compiled bytes do what the model does |
 | `tools/sbpf/harness` | LiteSVM 0.18.4 runner: loads an ELF, runs one instruction from a JSON fixture, prints status / error / CU / post accounts |
 | `tools/sbpf/emit` | `antt nf` a byte-list definition (e.g. `elf (compile p)`) into a `.so` |
 | `tools/sbpf/difftest` | runs each case of `tools/sbpf/cases/*.json` on LiteSVM, on `runP`, and on `Isa.run` of the compiled code, and compares |
@@ -183,3 +189,29 @@ them on both binaries with SIMD-0460 on:
   generality: every data write re-checks writable / owner (a 32-byte compare) / bounds, and CloseReceipt
   zeroes the receipt in a 17-round loop of such writes. Hoisting the checks out of a handler is the
   obvious optimization and would need its own correctness step.
+
+## The certified chain (pilot)
+
+```
+perc.Ins.Module.{closeReceipt, requestWithdraw, cancel}      (percolator-antt; its promises are about these)
+  = sBPF.InsSpec.*                                           refl (verbatim copy; checked against percolator-antt)
+  = runP (envOf X) insProg                                   sBPF.InsBridge.ins-bridge (per-op bridges)
+  = the machine running compile insProg                      sBPF.Prologue.compile-ok (once, for every Prog)
+```
+
+`sBPF.InsCert.ins-certified`: for every input within Agave's limits, the machine running `compile insProg`
+from the serialized input halts, and either `insModel X.ix X.db0 ≡ ok db'` with r0 = 0 and the input region
+= `Serial.image` of db' (what the runtime commits), or `insModel X.ix X.db0 ≡ err c` with r0 = c.
+`insModel` dispatches op 3/4/5 to the three percolator-antt handlers. Its hypotheses beyond the trusted base
+of `compile-ok`: lamport balances below 2^64 (already in `compile-ok`), and that accounts owned by the
+program are not executable. Prog's write permission is Agave's `can_data_be_changed` plus `not executable`;
+on Agave only loaders own executable accounts, so this always holds.
+
+The bridge found a bug that testing had missed. CloseReceipt wrote the tombstone `MAGIC_CLOSED` as
+0x44414544, where percolator-lean and percolator-antt use 0x44454144. LiteSVM can't see it: the closed
+receipt ends the transaction with 0 lamports, so its data is dropped. It is visible only to later
+instructions of the same transaction. Fixed.
+
+What is not in the chain: the ELF wrapper (`Elf.elf`: instruction encoding, headers). The theorem is over
+`List Insn`. The ELF is trusted and tested: LiteSVM loads it and every case behaves as the model says.
+`ins-certified`'s ops 0-2 return invalidInstruction here; they need CPI.
