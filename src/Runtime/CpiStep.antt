@@ -28,6 +28,7 @@ from svm.Runtime.Ixn use Out, lsum, MAX_INCREASE
 from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Exec use syncIn
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Runtime.Budget use charge, INVOKE_UNITS
 
 abbrev pub setO : (ℕ → Out) → ℕ → Out → ℕ → Out
@@ -95,3 +96,83 @@ cpiStep S call tx stack ix n0 infos bad v cid ms dat seeds =
   bind (push stack cid (eqb (lsum db1 [] ks) (lsum v.live [] ks))) (λ z.
   bind (call (cid ∷ stack) c3 cix db1) (λ r2.
   syncOut n0 (wKeys ms) r2.0 (record v { cu = r2.3; live = r2.0; retProg = r2.1; ret = r2.2 }) ks))))))))
+
+-- ---- the CPI of a program whose header values are its accounts (no pending header changes):
+-- the Prog-level semantics of `invoke` (compiled code passes one info per meta, pointers right)
+
+abbrev pub viewOf : Db → ℕ → List ℕ → View
+viewOf db cu ret0 = record { cu = cu; live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
+                           ; ilen = λ k. length (db k).bytes; retProg = 0; ret = ret0 }
+
+unfoldable pub cpiDb : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → ℕ → List ℕ → Db
+  → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res View
+cpiDb S call tx stack ix n0 cu ret0 db cid ms dat seeds = cpiStep S call tx stack ix n0 (keysOf ms) (λ k. false) (viewOf db cu ret0) cid ms dat seeds
+
+pub updSame : (db : Db) (k : ℕ) → svm.Account.upd db k (db k) ≡ db
+unfolding svm.Account.upd
+updSame db k = std.Path.fun_ext (λ j. go j (eqb j k) refl)
+  where
+    go : (j : ℕ) (t : Bool) → eqb j k ≡ t → cond t (db k) (db j) ≡ db j
+    go j true t = ap db (sym ((native.Bool.eqb-eq-true_iff j k).0 t))
+    go j false t = refl
+
+-- with the header equal to the accounts, the pre-sync changes nothing
+pub syncIn-id : (p : ℕ) (ws : List ℕ) (db : Db) (ks : List ℕ) → syncIn p ws (λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }) ks db ≡ ok db
+unfolding syncIn svm.Runtime.Ixn.setLam
+syncIn-id p ws db [] = refl
+syncIn-id p ws db (k ∷ ks) =
+  rw (svm.Account.eqb-refl (db k).lamports, svm.Account.eqb-refl (length (db k).bytes), svm.Account.eqb-refl (db k).owner,
+      updSame db k) (syncIn-id p ws db ks)
+
+pub syncOut-live : (n0 : ℕ → ℕ) (ws : List ℕ) (db : Db) (v v' : View) (ks : List ℕ) → syncOut n0 ws db v ks ≡ ok v' → v'.live ≡ v.live
+unfolding syncOut
+syncOut-live n0 ws db v v' [] e = ap (λ x. x.live) (sym (svm.Runtime.Budget.ok-inj e))
+syncOut-live n0 ws db v v' (k ∷ ks) e = go (mem k ws) refl (λ u. syncOut-live n0 ws db u v' ks)
+  where
+    go : (t : Bool) → mem k ws ≡ t → ((u : View) → syncOut n0 ws db u ks ≡ ok v' → v'.live ≡ u.live) → v'.live ≡ v.live
+    go false t ih = ih v (rw t at e)
+    go true t ih = go2 (leb (length (db k).bytes) (n0 k + MAX_INCREASE)) refl
+      where
+        go2 : (b : Bool) → leb (length (db k).bytes) (n0 k + MAX_INCREASE) ≡ b → v'.live ≡ v.live
+        go2 false b = absurd (let r = rw (t, b) at e in cc)
+        go2 true b = go3 (eqb (length (db k).bytes) (v.ilen k)) refl
+          where
+            go3 : (c : Bool) → eqb (length (db k).bytes) (v.ilen k) ≡ c → v'.live ≡ v.live
+            go3 true c = ih _ (rw (t, b, c) at e)
+            go3 false c = ih _ (rw (t, b, c) at e)
+
+-- the callee as a CPI target that leaves no return data and charges nothing (a model)
+abbrev pub liftC : (Ix → Db → Res Db) → List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)
+liftC callee st cu cix d = bind (callee cix d) (λ d'. ok (d', 0, [], cu))
+
+abbrev pub cixOf : Ix → ℕ → List Meta → List ℕ → Ix
+cixOf ix cid ms dat = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok }
+
+-- THE BRIDGE: when the exact CPI succeeds, svm.Cpi.invoke (the boundary every svm-antt / percolator
+-- theorem is stated over) gives the same accounts — for a callee whose result on this input obeys
+-- the CPI boundary (okAll) and leaves unpassed accounts alone, as every runtime-checked callee does
+pub cpiDb-invoke : (S : Sha) (callee : Ix → Db → Res Db) (tx stack : List ℕ) (ix : Ix) (n0 : ℕ → ℕ) (cu : ℕ) (ret0 : List ℕ) (db : Db)
+  (cid : ℕ) (ms : List Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (v : View)
+  → ((post : Db) → callee (cixOf ix cid ms dat) db ≡ ok post
+       → (svm.Cpi.okAll cid ix.prog (keysOf ms) (wKeys ms) db post ≡ true) × (svm.Cpi.restrict (keysOf ms) db post ≡ post))
+  → cpiDb S (liftC callee) tx stack ix n0 cu ret0 db cid ms dat seeds ≡ ok v
+  → svm.Cpi.invoke callee ix.prog (cixOf ix cid ms dat) db ≡ ok v.live
+unfolding cpiDb cpiStep
+cpiDb-invoke S callee tx stack ix n0 cu ret0 db cid ms dat seeds v hc e =
+  let V = viewOf db cu ret0 in let ks = uniq [] (keysOf ms) in
+  let s1 = svm.Account.bind-ok (charge cu INVOKE_UNITS) _ v e in
+  let s2 = svm.Account.bind-ok (charge s1.0 (length dat / 250 + 34 * length ms / 250)) _ v s1.2 in
+  let s3 = svm.Account.bind-ok (cpiChecks S tx ix cid ms seeds) _ v s2.2 in
+  let s4 = svm.Account.bind-ok (charge s2.0 (80 * length (keysOf ms) / 250 + accCost V.live V.ilen ks)) _ v s3.2 in
+  let s5 = svm.Account.bind-ok (translate V.live n0 (keysOf ms) V.ilen (λ k. false) ks) _ v s4.2 in
+  let s6 = svm.Account.bind-ok (syncIn ix.prog ix.writable (λ k. record { lam = (V.hdr k).lam; len = V.ilen k; own = (V.hdr k).own }) ks V.live) _ v s5.2 in
+  let s7 = svm.Account.bind-ok (push stack cid (eqb (lsum s6.0 [] ks) (lsum V.live [] ks))) _ v s6.2 in
+  let s8 = svm.Account.bind-ok (liftC callee (cid ∷ stack) s4.0 (cixOf ix cid ms dat) s6.0) _ v s7.2 in
+  let d1 : db ≡ s6.0 = svm.Runtime.Budget.ok-inj (sym (syncIn-id ix.prog ix.writable db (uniq [] (keysOf ms))) ∙ s6.1) in
+  let c8 = svm.Account.bind-ok (callee (cixOf ix cid ms dat) s6.0) _ s8.0 s8.1 in
+  let q : (c8.0, 0, [], s4.0) ≡ s8.0 = svm.Runtime.Budget.ok-inj c8.2 in
+  let r2 = s8.0 in
+  let lv : v.live ≡ c8.0 = syncOut-live n0 (wKeys ms) r2.0 _ v (uniq [] (keysOf ms)) s8.2 ∙ ap (λ x. x.0) (sym q) ∙ refl in
+  let cb : callee (cixOf ix cid ms dat) db ≡ ok c8.0 = ap (λ d. callee (cixOf ix cid ms dat) d) d1 ∙ c8.1 in
+  let h = hc c8.0 cb in
+  unfold svm.Cpi.invoke in rw (cb, h.0, h.1, lv) refl
