@@ -389,3 +389,23 @@ Open:
 - the fault branch. It covers the CU budget and every host refusal (PDA derivation under `S`, privilege checks, `syncOut`), so removing it needs a CU bound plus a host-accepts lemma;
 - InitPool. Its System Allocate / Assign grow the pool and change its owner, then the program writes into it. The host keeps db0's layout (`ImgOk ix db0`, `regions ix db0 live`), so this needs a two-db `Rep` (layout from `X.db0`, contents and headers from the current db) and a stateful region table in the reference machine. It does not work as a re-base on the post-CPI db, because `image ix db'` shifts every later slot;
 - the bridges from `insFull` to percolator-antt's Deposit / Withdraw / InitPool models.
+
+## No abort (strict mode): ops 3-5 halt (CorrectS)
+
+`CorrectS.runCode-S`: on antt-rt's machine, a program that takes no invoke on its path (`NoInvAt`) and has at least `costP p` compute units HALTS, with the program's result (accounts imaged, r0 = 0) or its error code. There is no fault disjunct.
+
+`insFull-runCode-S` instantiates it for the shipped module: any instruction whose op byte is past 2 (CloseReceipt, RequestWithdraw, CancelWithdraw, or a rejected op), with cu ≥ 30,100 (`insFull-cost`: InitPool's three CPIs and its event, the largest path), halts. There is no premise on any callee.
+
+Non-vacuity: `close-witness` is a concrete CloseReceipt whose Prog run succeeds by refl (receipt tombstoned, lamports to the owner). The bytes halt with r0 = 0 and exactly that state imaged.
+
+How:
+- `CorrectI` is indexed by a strict flag `sm`: the fault disjunct is `RR sm` (One, or ⊥), and the budget `K` (Pre K ≤ cu, Post K − costP p ≤ cu) is tracked;
+- syscall-free pieces are lifted from `RtLift.refCfgZ`, a reference machine whose host refuses every syscall, so `HQ` is vacuous with R = ⊥ and the runtime's run is the reference's exactly (`leafS`);
+- clock and log5 use the runtime host's own answer given 140 / 100 CU (`clkS`, `logS`, over `CorrectP.clk-pre` / `clk-post` / `log-pre`);
+- the CU model is syscall and CPI charges only: the per-instruction meter is not modelled (RUNTIME.md D15).
+
+Open for ops 1-2 (strict invoke):
+- the forward decode lemma (`decodeC` accepts the frame `cpPre` wrote);
+- `Stages` at the CPI state (privileges, PDA signer under `S`, account lengths for accCost, stack depth);
+- a lower bound on the CU the runner returns, since the event follows the CPI;
+- callee failure is a legitimate fault (`rtCpi-err`), so the strict fault side there is "faulted and Prog errs".
