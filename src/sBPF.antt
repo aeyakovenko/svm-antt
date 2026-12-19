@@ -27,5 +27,6 @@ pub mod CpiSeeds
 pub mod CpiRun
 pub mod CorrectI
 pub mod CorrectS
+pub mod CallTest
 pub mod MeterSim
 pub mod Meter

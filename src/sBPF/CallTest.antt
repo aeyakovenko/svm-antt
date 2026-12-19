@@ -1,0 +1,58 @@
+-- B2 spike: sBPF internal calls on LiteSVM against the model (tools/sbpf/call-test). Each program's
+-- model outcome (status, r0) is evaluated by `antt nf` on `outs`.
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Account use Account, Db, Ix
+from svm.Serial use image
+from svm.sBPF.Isa use Insn, alu64, ldx, stx, lddw, lddw2, call, callx, exit, amov, aadd, reg, imm, Stat, run, start
+from svm.sBPF.Load use inOk
+from svm.sBPF.Host use stdHost
+from svm.sBPF.Elf use elf
+
+abbrev ix0 : Ix
+ix0 = record { prog = 5; accs = []; signers = []; writable = []; ixd = []; slot = 0; slot_ok = omega }
+
+abbrev db0 : Db
+db0 k = svm.Account.empty
+
+-- nested calls: each callee gets its own frame (main's local survives A's store at the same r10 offset)
+abbrev nested : List Insn
+nested = [ alu64 amov 0 (imm 1), stx 8 10 0 65528, call 3, ldx 8 1 10 65528, alu64 aadd 0 (reg 1), exit
+         , alu64 amov 0 (imm 10), stx 8 10 0 65528, call 1, exit
+         , ldx 8 2 10 65528, alu64 amov 0 (imm 100), alu64 aadd 0 (reg 2), exit ]
+
+-- exit in a callee returns (r0 = 7 reaches the caller's exit)
+abbrev failc : List Insn
+failc = [ call 1, exit, alu64 amov 0 (imm 7), exit ]
+
+-- a call across 40000 instructions
+abbrev filler : ℕ → List Insn
+filler n = native.List.replicate n (alu64 amov 3 (imm 0))
+
+abbrev longc : List Insn
+longc = [ call 40000, exit ] ++ (filler 39999 ++ [ alu64 amov 0 (imm 0), exit ])
+
+-- callx to pc 4 (v = 2^32 + 8 * 4)
+abbrev callxc : List Insn
+callxc = [ lddw 1 4294967328, lddw2 1, callx 1, exit, alu64 amov 0 (imm 0), exit ]
+
+abbrev runSt : List Insn → svm.sBPF.Isa.St
+runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0; tick = λ u. std.Option.some u }) 200000 (start (image ix0 db0))
+
+abbrev outOf : List Insn → List ℕ
+outOf c = elim (runSt c).stat [ svm.sBPF.Isa.halted ↦ 0 ∷ (runSt c).regs 0 ∷ [] | svm.sBPF.Isa.faulted ↦ 1 ∷ [] | svm.sBPF.Isa.running ↦ 2 ∷ [] ]
+
+pub outs : List (List ℕ)
+outs = outOf nested ∷ outOf failc ∷ outOf callxc ∷ []
+
+pub outLong : List ℕ
+outLong = outOf longc
+
+pub nestedElf : List ℕ
+nestedElf = elf nested
+pub failcElf : List ℕ
+failcElf = elf failc
+pub longcElf : List ℕ
+longcElf = elf longc
+pub callxcElf : List ℕ
+callxcElf = elf callxc
