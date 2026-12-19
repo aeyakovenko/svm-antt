@@ -176,3 +176,22 @@ unfolding rd wr
 rd1-wr-low n d o v h =
   let b : byte (wr n (set d o (v % 256)) (suc o) (v / 256)) o ≡ byte (set d o (v % 256)) o = byte-wr_out n (set d o (v % 256)) (suc o) (v / 256) o (inl omega) in
   rw b (unfold byte in rw (get_or-set_same d o (v % 256) 0 h, mod-mod v 256) omega)
+
+-- a zero write reads 0 anywhere inside it
+pub byte-wr0-in : (n : ℕ) (d : List ℕ) (o i : ℕ) → o ≤ i → i < o + n → i < length d → byte (wr n d o 0) i ≡ 0
+unfolding wr byte
+byte-wr0-in zero d o i a b c = absurd (omega (a, b))
+byte-wr0-in (suc n) d o i a b c = bsplit (eqb i o)
+  (λ e. let ei : i ≡ o = (native.Bool.eqb-eq-true_iff _ _).0 e in
+    rw ei (byte-wr_out n (set d o 0) (suc o) 0 o (inl omega) ∙ rw (get_or-set_same d o 0 0 (rw (← ei) c)) refl))
+  (λ e. let ne : (i ≡ o → ⊥) = (native.Bool.eqb-eq-false_iff _ _).0 e in
+    byte-wr0-in n (set d o 0) (suc o) i omega omega (rw (length-set d o 0) c))
+  where
+    bsplit : {X : Type 0} (b : Bool) → (b ≡ true → X) → (b ≡ false → X) → X
+    bsplit true f g = f refl
+    bsplit false f g = g refl
+
+pub rd-wr0-in : (m n : ℕ) (d : List ℕ) (o p : ℕ) → o ≤ p → p + m ≤ o + n → o + n ≤ length d → rd m (wr n d o 0) p ≡ 0
+unfolding rd
+rd-wr0-in zero n d o p a b c = refl
+rd-wr0-in (suc m) n d o p a b c = rw (byte-wr0-in n d o p a omega omega, rd-wr0-in m n d o (suc p) omega omega c) refl
