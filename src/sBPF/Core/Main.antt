@@ -11,6 +11,7 @@ from svm.sBPF.Opt.MulDivF use mulDivF
 from svm.sBPF.Core.Common use E_IXDATA, invalidInstruction, M_insurance, M_buffer, D_totalInsurance, D_totalBuffer
 from svm.sBPF.Core.Vault use depositPool, depositCollateral
 from svm.sBPF.Core.Oracle use updateOracle
+from svm.sBPF.Core.Market use createMarket
 from svm.sBPF.Core.Life use initPortfolio, startWindDown, resolveMarket, claimResolved, closeAccount, setPortfolioMatcher
 
 abbrev pub L_OP : ℕ
@@ -20,7 +21,8 @@ unfoldable pub core : Prog
 core = seqs
   [ req (vle (lit 1) ixlen) E_IXDATA
   , set L_OP (ixd 1 (lit 0))
-  , ite (veq (loc L_OP) (lit 4)) updateOracle
+  , ite (veq (loc L_OP) (lit 2)) createMarket
+    (ite (veq (loc L_OP) (lit 4)) updateOracle
     (ite (veq (loc L_OP) (lit 5)) initPortfolio
     (ite (veq (loc L_OP) (lit 6)) depositCollateral
     (ite (veq (loc L_OP) (lit 8)) (depositPool M_insurance D_totalInsurance)
@@ -30,8 +32,8 @@ core = seqs
     (ite (veq (loc L_OP) (lit 19)) closeAccount
     (ite (veq (loc L_OP) (lit 22)) setPortfolioMatcher
     (ite (veq (loc L_OP) (lit 24)) (depositPool M_buffer D_totalBuffer)
-    (fail invalidInstruction)))))))))) ]
+    (fail invalidInstruction))))))))))) ]
 
 pub coreElf : List ℕ
-unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen elf svm.sBPF.Elf.text svm.sBPF.Elf.enc core updateOracle depositPool depositCollateral initPortfolio startWindDown resolveMarket claimResolved closeAccount setPortfolioMatcher mulDivF svm.sBPF.MulDiv.mulDivP seqs svm.sBPF.Core.Common.keyIn svm.sBPF.Core.Common.nonDups
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen elf svm.sBPF.Elf.text svm.sBPF.Elf.enc core createMarket updateOracle depositPool depositCollateral initPortfolio startWindDown resolveMarket claimResolved closeAccount setPortfolioMatcher mulDivF svm.sBPF.MulDiv.mulDivP seqs svm.sBPF.Core.Common.keyIn svm.sBPF.Core.Common.nonDups
 coreElf = elf (compile core)

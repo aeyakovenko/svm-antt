@@ -332,6 +332,69 @@ case("or-ee-sameslot-zero", T, R4, orc(0), slot=lastT)
 case("or-ee-zero-clamp", T, R4, orc(0, 3, 9), slot=lastT + 5)
 case("or-ee-clamp-notional", T, R4, orc(P0 + 900_000), over={"mkt": {"data": patch(T["mkt"]["data"], 208, u64(10**15))}}, slot=lastT + 5)
 
+
+# ---- Op 2 CreateMarket (a fresh 464-byte market account owned by the program)
+PK = "6e65774d6b74" + "00" * 26
+BM = dict(B, newMkt={"key": "ab" * 32, "owner": B["mkt"]["owner"], "lamports": 10_000_000, "data": "00" * 464})
+def cm(price=100 * 10**6, im=1000, mm=500, liq=100, fee=50, move=74, maxoi=10**12, exitw=10, stale=50, minmm=1,
+       rew=b"\x05" * 32, cfg=None, front=None, ins=None, buf=None, ln=None):
+    d = bytes([2]) + b"".join(u64(x) for x in [price, im, mm, liq, fee, move, maxoi, exitw, stale, minmm])
+    if rew is not None: d += rew
+    if cfg is not None: d += u64(cfg)
+    if front is not None: d += front.to_bytes(2, "little")
+    if ins is not None: d += ins
+    if buf is not None: d += buf
+    return d if ln is None else d[:ln]
+R2 = [("dex", 0, 1), ("newMkt", 0, 1), ("mint", 0, 0), ("oracle", 0, 0)]
+case("cm-ok-81", BM, R2, cm(fee=0, rew=None))
+case("cm-ok-113", BM, R2, cm())
+case("cm-ok-121", BM, R2, cm(cfg=(100 << 32) | 7))
+case("cm-ok-123", BM, R2, cm(cfg=0, front=5000))
+case("cm-ok-155", BM, R2, cm(cfg=0, front=10000, ins=b"\x06" * 32))
+case("cm-ok-187", BM, R2, cm(cfg=(1 << 32), front=0, ins=b"\x06" * 32, buf=b"\x07" * 32))
+case("cm-ok-122", BM, R2, cm(cfg=0, front=5000)[:122])
+case("cm-ok-5acc", BM, R2 + [("admin", 1, 0)], cm())
+case("cm-e-80", BM, R2, cm(fee=0, rew=None)[:80])
+case("cm-e-3acc", BM, R2, cm(), drop=3)
+case("cm-e-alias", BM, R2, cm(), metas=setm(3, "newMkt"))
+case("cm-e-ro-dex", BM, R2, cm(), over={"dex": {"writable": False}})
+case("cm-e-dex-magic", BM, R2, cm(), over={"dex": {"data": patch(B["dex"]["data"], 0, b"\x01")}})
+case("cm-e-ro-mkt", BM, R2, cm(), over={"newMkt": {"writable": False}})
+case("cm-e-mkt-owner", BM, R2, cm(), over={"newMkt": {"owner": "11" * 32}})
+case("cm-e-mkt-len", BM, R2, cm(), over={"newMkt": {"data": "00" * 465}})
+case("cm-e-mkt-init", BM, [("dex", 0, 1), ("mkt", 0, 1), ("mint", 0, 0), ("oracle", 0, 0)], cm())
+case("cm-e-mint", BM, [("dex", 0, 1), ("newMkt", 0, 1), ("depTok", 0, 0), ("oracle", 0, 0)], cm())
+case("cm-e-minmm", BM, R2, cm(minmm=0))
+case("cm-e-front", BM, R2, cm(cfg=0, front=10001))
+case("cm-e-fee-norew", BM, R2, cm(rew=None))
+case("cm-e-fee-zerorew", BM, R2, cm(rew=b"\x00" * 32))
+case("cm-ok-nofee-zerorew", BM, R2, cm(fee=0, rew=b"\x00" * 32))
+case("cm-e-price0", BM, R2, cm(price=0))
+case("cm-e-price-max", BM, R2, cm(price=10**12 + 1))
+case("cm-ok-price-max", BM, R2, cm(price=10**12, maxoi=10**5))
+case("cm-e-stale0", BM, R2, cm(stale=0))
+case("cm-e-stale-max", BM, R2, cm(stale=9001))
+case("cm-e-mm0", BM, R2, cm(mm=0))
+case("cm-e-mm-im", BM, R2, cm(mm=1000))
+case("cm-e-im-max", BM, R2, cm(im=10001))
+case("cm-e-liq", BM, R2, cm(liq=501))
+case("cm-e-move", BM, R2, cm(move=1501))
+case("cm-e-k5", BM, R2, cm(move=100))
+case("cm-e-gapb", BM, R2, cm(im=550, mm=500, liq=0, move=60))
+case("cm-ok-tight", BM, R2, cm(im=574, mm=500, liq=100, move=74))
+case("cm-e-fee-max", BM, R2, cm(fee=1001))
+case("cm-e-maxoi0", BM, R2, cm(maxoi=0))
+case("cm-e-maxoi-max", BM, R2, cm(maxoi=10**13 + 1))
+case("cm-e-cfg0", BM, R2, cm(cfg=5))
+case("cm-e-cfg-max", BM, R2, cm(cfg=(1001 << 32)))
+case("cm-e-notional", BM, R2, cm(price=10**12, maxoi=10**13))
+case("cm-e-nextid", BM, R2, cm(), over={"dex": {"data": patch(B["dex"]["data"], 72, u64(2**64 - 1))}})
+case("cm-ee-minmm-front", BM, R2, cm(minmm=0, cfg=0, front=20000))
+case("cm-ee-price-stale", BM, R2, cm(price=0, stale=0))
+case("cm-ee-mint-init", BM, [("dex", 0, 1), ("mkt", 0, 1), ("depTok", 0, 0), ("oracle", 0, 0)], cm())
+case("cm-ee-fee-price", BM, R2, cm(price=0, rew=b"\x00" * 32))
+case("cm-ee-notional-cfg", BM, R2, cm(price=10**12, maxoi=10**13, cfg=3))
+
 # ---- dispatch
 R0 = [("dex", 0, 1)]
 for op in [1, 3, 15, 18, 20, 26, 255]:

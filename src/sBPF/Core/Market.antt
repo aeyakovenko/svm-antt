@@ -1,0 +1,117 @@
+-- Core op 2 CreateMarket (percolator-lean `SimpleOps.lean` `handleCreateMarket`) as Prog. No percolator-antt
+-- model (tested against the Lean binary only). Accounts: 0 dex (W), 1 mkt (W, owned, uninitialized),
+-- 2 mint, 3 oracleAuth (recorded), [4 creator]. Data (81 .. 187 bytes): [2, initPrice, imBps, mmBps, liqFeeBps,
+-- tradeFeeBps, maxMoveBps, maxOi, exitWindow, maxStaleness, minMm (u64 each), rewardRecipient (32)?,
+-- fundingCfg u64?, maxFrontBps u16?, insuranceAuth (32)?, bufferAuth (32)?].
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.sBPF.Prog use Prog, Val, lit, loc, ixlen, ixd, dat, dlen, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd,
+  oadd, osub, omul, odiv, oand, oor, oshr, skip, seq, set, ite, wfld, wkey, clock
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.Ins use vnot, vand, vor, vle, veq, vne, vlt, noCarry
+from svm.sBPF.Core.Common use E_IXDATA, E_ACCDATA, E_OWNER, E_OVERFLOW, E_ALREADY_INIT, invalidParams, mintMismatch,
+  unpackP, crDex, mulDivCeil, zeroWords, MKT_SIZE, MAGIC_MARKET, STATUS_ACTIVE, POS_SCALE, BPS_DEN, MAX_PRICE,
+  MAX_MKT_NOTIONAL, PREM_ZERO, D_quoteMint, M_marketId, M_dex, M_oracleAuth, M_markPrice, M_lastOracleSlot,
+  M_maxStaleness, M_maxMoveBps, M_kLong, M_kShort, M_rewardRecipient, M_fundingCfg, M_premiumEwma,
+  M_insuranceAuth, M_bufferAuth
+
+abbrev pub MAX_OI : ℕ
+MAX_OI = 10000000000000
+abbrev pub MAX_STALENESS : ℕ
+MAX_STALENESS = 9000
+abbrev pub MAX_FUND_8H_BPS : ℕ
+MAX_FUND_8H_BPS = 1000
+abbrev pub ADL_ONE : ℕ
+ADL_ONE = 1000000000
+abbrev pub K_ZERO : ℕ
+K_ZERO = 0x4000000000000000
+abbrev pub D_nextMarketId : ℕ
+D_nextMarketId = 72
+
+-- ---- locals: 1 .. 4 mulDiv, 60 .. the parameters
+abbrev pub L_PRICE : ℕ
+L_PRICE = 60
+abbrev pub L_IM : ℕ
+L_IM = 61
+abbrev pub L_MM : ℕ
+L_MM = 62
+abbrev pub L_LIQ : ℕ
+L_LIQ = 63
+abbrev pub L_FEE : ℕ
+L_FEE = 64
+abbrev pub L_MOVE : ℕ
+L_MOVE = 65
+abbrev pub L_MAXOI : ℕ
+L_MAXOI = 66
+abbrev pub L_STALE : ℕ
+L_STALE = 67
+abbrev pub L_MINMM : ℕ
+L_MINMM = 68
+abbrev pub L_CFG : ℕ
+L_CFG = 69
+abbrev pub L_FRONT : ℕ
+L_FRONT = 70
+abbrev pub L_K5 : ℕ
+L_K5 = 71
+abbrev pub L_LP5 : ℕ
+L_LP5 = 72
+abbrev pub L_S1 : ℕ
+L_S1 = 73
+abbrev pub L_S2 : ℕ
+L_S2 = 74
+abbrev pub L_MID : ℕ
+L_MID = 75
+abbrev pub L_SLOT : ℕ
+L_SLOT = 76
+abbrev pub L_TS : ℕ
+L_TS = 77
+
+-- 32 instruction-data bytes at o are all zero (`pubkeyIsZero (ix.ptr + o)`)
+abbrev pub ixKeyZero : ℕ → Val
+ixKeyZero o = veq (bin oor (bin oor (ixd 8 (lit o)) (ixd 8 (lit (o + 8)))) (bin oor (ixd 8 (lit (o + 16))) (ixd 8 (lit (o + 24))))) (lit 0)
+
+unfoldable pub createMarket : Prog
+createMarket = seqs (unpackP 4 ++
+  [ req (vle (lit 81) ixlen) E_IXDATA, req (writable 0) E_ACCDATA ] ++ crDex ++
+  [ req (writable 1) E_ACCDATA, req (keq (kOwner 1) kProg) E_OWNER, req (veq (dlen 1) (lit MKT_SIZE)) E_ACCDATA
+  , req (veq (dat 1 4 (lit 0)) (lit 0)) E_ALREADY_INIT
+  , req (keq (kFld 0 D_quoteMint) (kKey 2)) mintMismatch
+  , set L_PRICE (ixd 8 (lit 1)), set L_IM (ixd 8 (lit 9)), set L_MM (ixd 8 (lit 17)), set L_LIQ (ixd 8 (lit 25))
+  , set L_FEE (ixd 8 (lit 33)), set L_MOVE (ixd 8 (lit 41)), set L_MAXOI (ixd 8 (lit 49)), set L_STALE (ixd 8 (lit 65))
+  , set L_MINMM (ixd 8 (lit 73))
+  , ite (vle (lit 121) ixlen) (set L_CFG (ixd 8 (lit 113))) (set L_CFG (lit 0))
+  , ite (vle (lit 123) ixlen) (set L_FRONT (ixd 2 (lit 121))) (set L_FRONT (lit 0))
+  , req (vlt (lit 0) (loc L_MINMM)) invalidParams
+  , req (vle (loc L_FRONT) (lit BPS_DEN)) invalidParams
+  , ite (vlt (lit 0) (loc L_FEE))
+      (seq (req (vle (lit 113) ixlen) invalidParams) (req (vnot (ixKeyZero 81)) invalidParams)) skip
+  , req (vand (vlt (lit 0) (loc L_PRICE)) (vle (loc L_PRICE) (lit MAX_PRICE))) invalidParams
+  , req (vand (vle (lit 1) (loc L_STALE)) (vle (loc L_STALE) (lit MAX_STALENESS))) invalidParams
+  , req (vand (vand (vlt (lit 0) (loc L_MM)) (vlt (loc L_MM) (loc L_IM))) (vle (loc L_IM) (lit BPS_DEN))) invalidParams
+  , req (vand (vle (loc L_LIQ) (loc L_MM)) (vle (loc L_MOVE) (lit 1500))) invalidParams
+  , set L_K5 (bin oadd (bin omul (lit 5) (loc L_MOVE)) (bin odiv (bin oadd (bin omul (bin omul (loc L_MOVE) (loc L_MOVE)) (lit 12)) (lit 9999)) (lit 10000)))
+  , set L_LP5 (bin oadd (loc L_LIQ) (bin odiv (bin oadd (bin omul (loc L_LIQ) (loc L_K5)) (lit 9999)) (lit 10000)))
+  , req (noCarry (loc L_K5) (loc L_LP5)) E_OVERFLOW, set L_S1 (bin oadd (loc L_K5) (loc L_LP5))
+  , req (noCarry (loc L_MM) (loc L_MOVE)) E_OVERFLOW, set L_S2 (bin oadd (loc L_MM) (loc L_MOVE))
+  , req (vand (vle (loc L_S1) (loc L_MM)) (vle (loc L_S2) (loc L_IM))) invalidParams
+  , req (vand (vand (vle (loc L_FEE) (lit 1000)) (vlt (lit 0) (loc L_MAXOI))) (vle (loc L_MAXOI) (lit MAX_OI))) invalidParams
+  , ite (vne (loc L_CFG) (lit 0))
+      (seq (set L_S1 (bin oand (bin oshr (loc L_CFG) (lit 32)) (lit 65535)))
+           (req (vand (vle (lit 1) (loc L_S1)) (vle (loc L_S1) (lit MAX_FUND_8H_BPS))) invalidParams)) skip
+  , set 1 (loc L_MAXOI), set 2 (loc L_PRICE), set 3 (lit POS_SCALE), mulDivCeil 1 2 3 4
+  , req (vle (loc 4) (lit MAX_MKT_NOTIONAL)) invalidParams
+  , set L_MID (dat 0 8 (lit D_nextMarketId)), req (noCarry (loc L_MID) (lit 1)) E_OVERFLOW
+  , wfld 0 8 (lit D_nextMarketId) (bin oadd (loc L_MID) (lit 1))
+  , zeroWords 5 1 0 58
+  , wfld 1 4 (lit 0) (lit MAGIC_MARKET), wfld 1 1 (lit 4) (lit STATUS_ACTIVE), wfld 1 2 (lit 6) (loc L_FRONT)
+  , wfld 1 8 (lit M_marketId) (loc L_MID), wkey 1 M_dex (kKey 0), wkey 1 M_oracleAuth (kKey 3)
+  , wfld 1 8 (lit M_markPrice) (loc L_PRICE)
+  , clock L_SLOT L_TS, wfld 1 8 (lit M_lastOracleSlot) (loc L_SLOT)
+  , wfld 1 8 (lit M_maxStaleness) (loc L_STALE), wfld 1 8 (lit 128) (loc L_IM), wfld 1 8 (lit 136) (loc L_MM)
+  , wfld 1 8 (lit 144) (loc L_LIQ), wfld 1 8 (lit 152) (loc L_FEE), wfld 1 8 (lit M_maxMoveBps) (loc L_MOVE)
+  , wfld 1 8 (lit 168) (loc L_MAXOI), wfld 1 8 (lit 240) (lit ADL_ONE), wfld 1 8 (lit 248) (lit ADL_ONE)
+  , wfld 1 8 (lit M_kLong) (lit K_ZERO), wfld 1 8 (lit M_kShort) (lit K_ZERO), wfld 1 8 (lit 296) (loc L_MINMM)
+  , ite (vle (lit 113) ixlen) (wkey 1 M_rewardRecipient (kIxd 81)) skip
+  , wfld 1 8 (lit M_fundingCfg) (loc L_CFG), wfld 1 8 (lit M_premiumEwma) (lit PREM_ZERO)
+  , ite (vle (lit 155) ixlen) (wkey 1 M_insuranceAuth (kIxd 123)) skip
+  , ite (vle (lit 187) ixlen) (wkey 1 M_bufferAuth (kIxd 155)) skip ])

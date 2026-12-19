@@ -3,5 +3,6 @@ pub mod Common
 pub mod Vault
 pub mod Life
 pub mod Oracle
+pub mod Market
 pub mod Main
 pub mod Measure
