@@ -335,3 +335,151 @@ hdrW-out X pid ms ds st n p h =
   rw (svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 32) _ p (inr (omega h)), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 24) _ p (inr (omega h)),
       svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 16) _ p (inr (omega h)), svm.Bytes.rd-wr_other n 8 _ (svm.sBPF.Compile.CPIB + 8) _ p (inr (omega h)),
       svm.Bytes.rd-wr_other n 8 _ svm.sBPF.Compile.CPIB _ p (inr (omega h))) refl
+
+pub hv-len : (X : svm.sBPF.Sim.Ctx) (db : Db) (i : ℕ) → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → i < nAccs X.ix
+  → svm.sBPF.CpiEnc.hv X db i 8 80 ≡ length (db (key X.ix i)).bytes
+hv-len X db i wx sm hi =
+  let f = svm.sBPF.Layout.first-of X.ix i hi in
+  svm.Serial.rd-datalen X.ix db (svm.sBPF.Correct.fi X i) f.0 f.2 (rw f.1 (omega (svm.sBPF.Correct.dlen-lt X db i wx sm hi))) ∙ ap (λ k. length (db k).bytes) f.1
+
+pub mk-acc : (ix : Ix) (i w g : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ks : List ℕ) → svm.sBPF.Prog.metaKeys ix ((i, w, g) ∷ ms) ≡ ok ks
+  → (i < nAccs ix) × ((ks' : List ℕ) × (svm.sBPF.Prog.metaKeys ix ms ≡ ok ks'))
+unfolding svm.sBPF.Prog.metaKeys
+mk-acc ix i w g ms ks e =
+  let r1 = bind-inv _ _ ks e in let r2 = bind-inv _ _ ks r1.2 in
+  (svm.sBPF.CpiEnc.acc-lt ix i r1.0 r1.1, (r2.0, r2.1))
+
+pub mfif-metasW : (X : svm.sBPF.Sim.Ctx) (db : Db) (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) (st : List ℕ) (ks : List ℕ)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → svm.sBPF.Prog.metaKeys X.ix ms ≡ ok ks → svm.sBPF.CpiEnc.wfMs ms ≡ true
+  → j + length ms ≤ 8 → svm.sBPF.Compile.INB + 448 ≤ length st
+  → MF X (svm.sBPF.CpiEnc.metasW X db j ms st) j ms × IF X db (svm.sBPF.CpiEnc.metasW X db j ms st) j ms
+unfolding svm.sBPF.CpiEnc.metasW MF IF svm.sBPF.CpiEnc.wfMs
+mfif-metasW X db j [] st ks wx sm mk wf hl hs = (svm.sBPF.Isa.u0, svm.sBPF.Isa.u0)
+mfif-metasW X db j ((i, w, g) ∷ ms) st ks wx sm mk wf hl hs =
+  let a = mk-acc X.ix i w g ms ks mk in
+  let hw : w < 2 = (native.Bool.ltb-eq-true_iff w 2).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-r wf)) in
+  let hg : g < 2 = (native.Bool.ltb-eq-true_iff g 2).0 (svm.sBPF.Correct.and-l (svm.sBPF.Correct.and-r {a = native.Bool.ltb w 2} (svm.sBPF.Correct.and-r {a = native.Bool.ltb i 64} wf))) in
+  let wr' : svm.sBPF.CpiEnc.wfMs ms ≡ true = svm.sBPF.Correct.and-r {a = native.Bool.ltb g 2} (svm.sBPF.Correct.and-r {a = native.Bool.ltb w 2} (svm.sBPF.Correct.and-r {a = native.Bool.ltb i 64} wf)) in
+  let S1 = svm.sBPF.CpiEnc.metaW X db j i w g st in
+  let F = mw-fields X db j i w g st wx a.0 (omega hl) hw hg (omega (hl, hs)) in
+  let Rm : (n p : ℕ) → OutM (suc j) n p → rd n (svm.sBPF.CpiEnc.metasW X db (suc j) ms S1) p ≡ rd n S1 p = λ n p h. metasW-out X db (suc j) ms S1 n p (omega hl) h in
+  let IH = mfif-metasW X db (suc j) ms S1 a.1.0 wx sm a.1.1 wr' (omega hl) (rw (length-metaW X db j i w g st) hs) in
+  ((Rm 8 _ (inl omega) ∙ F.0, Rm 1 _ (inl omega) ∙ F.1, Rm 1 _ (inl omega) ∙ F.2, hw, hg, a.0, IH.0),
+   (Rm 8 _ (inr (inl (omega, omega))) ∙ F.3, Rm 8 _ (inr (inl (omega, omega))) ∙ F.4, Rm 8 _ (inr (inl (omega, omega))) ∙ F.5 ∙ hv-len X db i wx sm a.0,
+    Rm 8 _ (inr (inl (omega, omega))) ∙ F.6, Rm 8 _ (inr (inl (omega, omega))) ∙ F.7, a.0, IH.1))
+
+-- MF / IF see only the metas / infos area
+abbrev pub AgM : List ℕ → List ℕ → Type 0
+AgM st st' = (n p : ℕ) → svm.sBPF.Compile.MTB ≤ p → p + n ≤ svm.sBPF.Compile.INB + 448 → rd n st' p ≡ rd n st p
+
+pub mf-agree : (X : svm.sBPF.Sim.Ctx) (st st' : List ℕ) (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) → j + length ms ≤ 8 → AgM st st' → MF X st j ms → MF X st' j ms
+unfolding MF
+mf-agree X st st' j [] hl ag mf = mf
+mf-agree X st st' j ((i, w, g) ∷ ms) hl ag mf =
+  (ag 8 _ omega (omega hl) ∙ mf.0, ag 1 _ omega (omega hl) ∙ mf.1, ag 1 _ omega (omega hl) ∙ mf.2, mf.3, mf.4, mf.5, mf-agree X st st' (suc j) ms (omega hl) ag mf.6)
+
+pub if-agree : (X : svm.sBPF.Sim.Ctx) (db : Db) (st st' : List ℕ) (j : ℕ) (ms : List (ℕ × ℕ × ℕ)) → j + length ms ≤ 8 → AgM st st' → IF X db st j ms → IF X db st' j ms
+unfolding IF
+if-agree X db st st' j [] hl ag f = f
+if-agree X db st st' j ((i, w, g) ∷ ms) hl ag f =
+  (ag 8 _ omega (omega hl) ∙ f.0, ag 8 _ omega (omega hl) ∙ f.1, ag 8 _ omega (omega hl) ∙ f.2, ag 8 _ omega (omega hl) ∙ f.3, ag 8 _ omega (omega hl) ∙ f.4,
+   f.5, if-agree X db st st' (suc j) ms (omega hl) ag f.6)
+
+-- the header fields
+pub hdr-fields : (X : svm.sBPF.Sim.Ctx) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (st : List ℕ) → svm.sBPF.Correct.WfX X → pid < nAccs X.ix
+  → length ms ≤ 8 → svm.sBPF.Compile.dataLen ds ≤ 64 → svm.sBPF.Compile.CPIB + 40 ≤ length st → HF X pid ms ds (svm.sBPF.CpiEnc.hdrW X pid ms ds st)
+hdr-fields X pid ms ds st wx hp hm hd hl =
+  let bt = svm.sBPF.CpiEnc.tbl-lt X pid wx hp in
+  let L1 = wr 8 st svm.sBPF.Compile.CPIB (svm.sBPF.Sim.tblv X pid + 8) in
+  let L2 = wr 8 L1 (svm.sBPF.Compile.CPIB + 8) (8589934592 + svm.sBPF.Compile.MTB) in
+  let L3 = wr 8 L2 (svm.sBPF.Compile.CPIB + 16) (length ms) in
+  let L4 = wr 8 L3 (svm.sBPF.Compile.CPIB + 24) (8589934592 + svm.sBPF.Compile.DTB) in
+  let n1 : length L1 ≡ length st = svm.Bytes.length-wr 8 st _ _ in let n2 : length L2 ≡ length st = svm.Bytes.length-wr 8 L1 _ _ ∙ n1 in
+  let n3 : length L3 ≡ length st = svm.Bytes.length-wr 8 L2 _ _ ∙ n2 in let n4 : length L4 ≡ length st = svm.Bytes.length-wr 8 L3 _ _ ∙ n3 in
+  (rw (svm.Bytes.rd-wr_other 8 8 L4 (svm.sBPF.Compile.CPIB + 32) _ svm.sBPF.Compile.CPIB (inl omega), svm.Bytes.rd-wr_other 8 8 L3 (svm.sBPF.Compile.CPIB + 24) _ svm.sBPF.Compile.CPIB (inl omega),
+       svm.Bytes.rd-wr_other 8 8 L2 (svm.sBPF.Compile.CPIB + 16) _ svm.sBPF.Compile.CPIB (inl omega), svm.Bytes.rd-wr_other 8 8 L1 (svm.sBPF.Compile.CPIB + 8) _ svm.sBPF.Compile.CPIB (inl omega),
+       svm.Bytes.rd-wr_same 8 st svm.sBPF.Compile.CPIB _ (omega hl) (omega bt)) refl,
+   rw (svm.Bytes.rd-wr_other 8 8 L4 (svm.sBPF.Compile.CPIB + 32) _ (svm.sBPF.Compile.CPIB + 8) (inl omega), svm.Bytes.rd-wr_other 8 8 L3 (svm.sBPF.Compile.CPIB + 24) _ (svm.sBPF.Compile.CPIB + 8) (inl omega),
+       svm.Bytes.rd-wr_other 8 8 L2 (svm.sBPF.Compile.CPIB + 16) _ (svm.sBPF.Compile.CPIB + 8) (inl omega), svm.Bytes.rd-wr_same 8 L1 (svm.sBPF.Compile.CPIB + 8) _ (rw n1 (omega hl)) omega) refl,
+   rw (svm.Bytes.rd-wr_other 8 8 L4 (svm.sBPF.Compile.CPIB + 32) _ (svm.sBPF.Compile.CPIB + 16) (inl omega), svm.Bytes.rd-wr_other 8 8 L3 (svm.sBPF.Compile.CPIB + 24) _ (svm.sBPF.Compile.CPIB + 16) (inl omega),
+       svm.Bytes.rd-wr_same 8 L2 (svm.sBPF.Compile.CPIB + 16) _ (rw n2 (omega hl)) (omega hm)) refl,
+   rw (svm.Bytes.rd-wr_other 8 8 L4 (svm.sBPF.Compile.CPIB + 32) _ (svm.sBPF.Compile.CPIB + 24) (inl omega), svm.Bytes.rd-wr_same 8 L3 (svm.sBPF.Compile.CPIB + 24) _ (rw n3 (omega hl)) omega) refl,
+   svm.Bytes.rd-wr_same 8 L4 (svm.sBPF.Compile.CPIB + 32) _ (rw n4 (omega hl)) (omega hd), hp)
+
+-- ---- THE DATA BYTES (raw: the decoder returns the frame's bytes as they are)
+pub le-suc : (w v : ℕ) → svm.Bytes.le (suc w) v ≡ (v % 256) ∷ svm.Bytes.le w (v / 256)
+unfolding svm.Bytes.le wr native.List.replicate native.List.set
+le-suc w v = svm.Bytes.wr-app-r w [ v % 256 ] (native.List.replicate w 0) 0 (v / 256)
+
+pub win-set-out : (n o i : ℕ) (x : ℕ) (l : List ℕ) → (i < o) ⊎ (o + n ≤ i) → take n (drop o (native.List.set l i x)) ≡ take n (drop o l)
+win-set-out n o i x l (inl h) = ap (take n) (native.List.drop-set_of_lt o l i x h)
+win-set-out n o i x l (inr h) =
+  ap (λ k. take n (drop o (native.List.set l k x))) (let e : i ≡ o + (i - o) = omega in e)
+    ∙ ap (take n) (native.List.drop-set-add o l (i - o) x) ∙ native.List.take-set_of_le n (drop o l) (i - o) x (omega h)
+
+pub win-wr-out : (w n o o' v : ℕ) (l : List ℕ) → (o' + w ≤ o) ⊎ (o + n ≤ o') → take n (drop o (wr w l o' v)) ≡ take n (drop o l)
+unfolding wr
+win-wr-out zero n o o' v l h = refl
+win-wr-out (suc w) n o o' v l h =
+  win-wr-out w n o (suc o') (v / 256) (native.List.set l o' (v % 256)) (go h) ∙ win-set-out n o o' (v % 256) l (go2 h)
+  where
+    go : (o' + suc w ≤ o) ⊎ (o + n ≤ o') → (suc o' + w ≤ o) ⊎ (o + n ≤ suc o')
+    go (inl a) = inl (omega a)
+    go (inr a) = inr (omega a)
+    go2 : (o' + suc w ≤ o) ⊎ (o + n ≤ o') → (o' < o) ⊎ (o + n ≤ o')
+    go2 (inl a) = inl (omega a)
+    go2 (inr a) = inr a
+
+pub win-wr-same : (w o v : ℕ) (l : List ℕ) → o + w ≤ length l → take w (drop o (wr w l o v)) ≡ svm.Bytes.le w v
+unfolding wr
+win-wr-same zero o v l h = unfold svm.Bytes.le wr native.List.replicate in refl
+win-wr-same (suc w) o v l h =
+  let l1 = native.List.set l o (v % 256) in
+  let T = wr w l1 (suc o) (v / 256) in
+  let sp : take (1 + w) (drop o T) ≡ take 1 (drop o T) ++ take w (drop (o + 1) T) =
+    native.List.take-add 1 w (drop o T) ∙ ap (λ q. take 1 (drop o T) ++ take w q) (native.List.drop-drop 1 o T) in
+  let h1 : take 1 (drop o T) ≡ take 1 (drop o l1) = win-wr-out w 1 o (suc o) (v / 256) l1 (inr omega) in
+  let h2 : take 1 (drop o l1) ≡ [ v % 256 ] =
+    ap (λ q. take 1 (drop o q)) (native.List.set-eq-take-append-cons-drop l o (v % 256) (omega h))
+      ∙ ap (take 1) (std.Path.subst (λ k. drop k (take o l ++ (v % 256) ∷ drop (suc o) l) ≡ (v % 256) ∷ drop (suc o) l)
+          (native.List.length-take_of_le o l (omega h)) (native.List.drop_left (take o l) ((v % 256) ∷ drop (suc o) l))) in
+  let h3 : take w (drop (o + 1) T) ≡ svm.Bytes.le w (v / 256) =
+    ap (λ k. take w (drop k T)) (let e : o + 1 ≡ suc o = omega in e) ∙ win-wr-same w (suc o) (v / 256) l1 (rw (native.List.length-set l o (v % 256)) (omega h)) in
+  ap (λ k. take k (drop o T)) (let e : suc w ≡ 1 + w = omega in e) ∙ sp ∙ rw (h1, h2, h3) refl ∙ sym (le-suc w v)
+
+-- data fields from off on leave windows below their start
+pub datW-win-out : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (off : ℕ) (ds : List svm.sBPF.Prog.DField) (st : List ℕ) (n o : ℕ)
+  → o + n ≤ svm.sBPF.Compile.DTB + off → take n (drop o (svm.sBPF.CpiEnc.datW X db L off ds st)) ≡ take n (drop o st)
+unfolding svm.sBPF.CpiEnc.datW
+datW-win-out X db L off [] st n o h = refl
+datW-win-out X db L off (svm.sBPF.Prog.dv w v ∷ ds) st n o h =
+  datW-win-out X db L (off + w) ds _ n o (omega h) ∙ win-wr-out w n o (svm.sBPF.Compile.DTB + off) _ st (inr h)
+datW-win-out X db L off (svm.sBPF.Prog.dk r ∷ ds) st n o h =
+  datW-win-out X db L (off + 32) ds _ n o (omega h)
+    ∙ win-wr-out 8 n o (svm.sBPF.Compile.DTB + off + 24) _ _ (inr (omega h)) ∙ win-wr-out 8 n o (svm.sBPF.Compile.DTB + off + 16) _ _ (inr (omega h))
+    ∙ win-wr-out 8 n o (svm.sBPF.Compile.DTB + off + 8) _ _ (inr (omega h)) ∙ win-wr-out 8 n o (svm.sBPF.Compile.DTB + off) _ _ (inr h)
+
+-- value fields only (32-byte references: with InitPool)
+unfoldable pub dvOnly : List svm.sBPF.Prog.DField → Bool
+dvOnly [] = true
+dvOnly (svm.sBPF.Prog.dv w v ∷ ds) = dvOnly ds
+dvOnly (svm.sBPF.Prog.dk r ∷ ds) = false
+
+pub dat-win : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (off : ℕ) (ds : List svm.sBPF.Prog.DField) (st : List ℕ) → dvOnly ds ≡ true
+  → svm.sBPF.Compile.DTB + off + svm.sBPF.Compile.dataLen ds ≤ length st
+  → take (svm.sBPF.Compile.dataLen ds) (drop (svm.sBPF.Compile.DTB + off) (svm.sBPF.CpiEnc.datW X db L off ds st)) ≡ svm.sBPF.CpiEnc.datB X db L ds
+unfolding svm.sBPF.CpiEnc.datW svm.sBPF.CpiEnc.datB svm.sBPF.Compile.dataLen dvOnly
+dat-win X db L off [] st dv hl = refl
+dat-win X db L off (svm.sBPF.Prog.dv w v ∷ ds) st dv hl =
+  let b = svm.sBPF.Compile.DTB + off in
+  let S1 = wr w st b (svm.sBPF.CpiEnc.svv L v) in
+  let T = svm.sBPF.CpiEnc.datW X db L (off + w) ds S1 in
+  let sp : take (w + svm.sBPF.Compile.dataLen ds) (drop b T) ≡ take w (drop b T) ++ take (svm.sBPF.Compile.dataLen ds) (drop (b + w) T) =
+    native.List.take-add w _ (drop b T) ∙ ap (λ q. take w (drop b T) ++ take (svm.sBPF.Compile.dataLen ds) q) (native.List.drop-drop w b T) in
+  let h1 : take w (drop b T) ≡ svm.Bytes.le w (svm.sBPF.CpiEnc.svv L v) =
+    datW-win-out X db L (off + w) ds S1 w b (omega) ∙ win-wr-same w b _ st (omega hl) in
+  let h2 : take (svm.sBPF.Compile.dataLen ds) (drop (b + w) T) ≡ svm.sBPF.CpiEnc.datB X db L ds =
+    ap (λ k. take (svm.sBPF.Compile.dataLen ds) (drop k T)) (let e : b + w ≡ svm.sBPF.Compile.DTB + (off + w) = omega in e)
+      ∙ dat-win X db L (off + w) ds S1 dv (rw (svm.Bytes.length-wr w st b _) (omega hl)) in
+  sp ∙ rw (h1, h2) refl
+dat-win X db L off (svm.sBPF.Prog.dk r ∷ ds) st dv hl = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) dv svm.sBPF.Isa.u0)
