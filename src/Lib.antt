@@ -8,3 +8,4 @@ pub mod Serial
 pub mod Trace
 pub mod sBPF
 pub mod Runtime
+pub mod Shape

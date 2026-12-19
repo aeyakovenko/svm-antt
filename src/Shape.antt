@@ -1,0 +1,71 @@
+-- THE SHAPE OF AN ACCOUNT CHANGE: handlers whose effects write data fields only (no lamport
+-- writes) change nothing but data bytes, at equal lengths (`BL`). Proved once for Contract steps,
+-- svm.Cpi.invoke and the SPL Token model; a CPI premise "the callee keeps lengths / owner /
+-- executable / lamports" then follows by composition.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff
+from native.List use length, replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, Res, ok, err, bind, put, setData, upd, mem, guard
+from svm.Contract use Eff, wfield, wlam, wzero, apply, apply1, step
+
+-- only data bytes changed, at equal lengths
+abbrev pub BL : Db → Db → Type 0
+BL d e = (k : ℕ) → (record (e k) { bytes = (d k).bytes } ≡ d k) × (length (e k).bytes ≡ length (d k).bytes)
+
+pub bl-refl : (d : Db) → BL d d
+bl-refl d k = (refl, refl)
+
+pub bl-trans : (a b c : Db) → BL a b → BL b c → BL a c
+bl-trans a b c h1 h2 k = (ap (λ x. record x { bytes = (a k).bytes }) ((h2 k).0) ∙ (h1 k).0, (h2 k).1 ∙ (h1 k).1)
+
+pub bl-setData : (d : Db) (k : ℕ) (bs : List ℕ) → length bs ≡ length (d k).bytes → BL d (setData d k bs)
+unfolding setData upd
+bl-setData d k bs h j = svm.sBPF.Tail.by-cases (eqb j k)
+  (λ e. let ej : j ≡ k = (eqb-eq-true_iff j k).0 e in rw (e, ej) (refl, h))
+  (λ e. rw e (refl, refl))
+
+-- effects without lamport writes
+unfoldable pub noLam : List Eff → Bool
+noLam [] = true
+noLam (wfield w k o v ∷ es) = noLam es
+noLam (wzero k ∷ es) = noLam es
+noLam (wlam k v ∷ es) = false
+
+pub apply-bl : (es : List Eff) (d : Db) → noLam es ≡ true → BL d (apply es d)
+unfolding noLam apply apply1 put
+apply-bl [] d h = bl-refl d
+apply-bl (wfield w k o v ∷ es) d h =
+  bl-trans d (put w d k o v) (apply es (put w d k o v)) (bl-setData d k _ (svm.Bytes.length-wr w (d k).bytes o v)) (apply-bl es (put w d k o v) h)
+apply-bl (wzero k ∷ es) d h =
+  bl-trans d (setData d k (replicate (length (d k).bytes) 0)) _ (bl-setData d k _ (native.List.length-replicate (length (d k).bytes) 0)) (apply-bl es _ h)
+apply-bl (wlam k v ∷ es) d h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+
+pub step-bl : (cs : List (Bool × ℕ)) (es : List Eff) (d e : Db) → noLam es ≡ true → step cs es d ≡ ok e → BL d e
+step-bl cs es d e h s = let q = svm.Contract.step-ok cs es d e s in std.Path.subst (λ x. BL d x) q.1 (apply-bl es d h)
+
+pub guard-same : {A : Type 0} (cs : List (Bool × ℕ)) (a x : A) → guard cs a ≡ ok x → a ≡ x
+guard-same cs a x h = (svm.Account.guard-ok cs a x h).1
+
+-- a CPI whose callee keeps the shape keeps it (the runtime's restrict copies back callee accounts only)
+pub invoke-bl : (callee : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (d e : Db) → ((p : Db) → callee cix d ≡ ok p → BL d p)
+  → svm.Cpi.invoke callee me cix d ≡ ok e → BL d e
+unfolding svm.Cpi.restrict
+invoke-bl callee me cix d e hc h =
+  let q = svm.Cpi.invoke-ok callee me cix d e h in
+  let b = hc q.0 q.1 in
+  std.Path.subst (λ x. BL d x) q.3 (λ k. svm.sBPF.Tail.by-cases (mem k cix.accs) (λ m. rw m (b k)) (λ m. rw m (refl, refl)))
+
+-- the SPL Token model keeps the shape
+pub token-bl : (ix : Ix) (d e : Db) → svm.Spl.tokenProgram ix d ≡ ok e → BL d e
+unfolding svm.Spl.tokenProgram svm.Spl.transferChecked svm.Spl.tcEffects noLam
+token-bl ix d e h = svm.sBPF.Tail.by-cases (eqb (rd1 ix) 12)
+  (λ q. svm.sBPF.Tail.by-cases (eqb (svm.Account.key ix 0) (svm.Account.key ix 2))
+     (λ s. step-bl _ _ d e (rw s refl) (svm.sBPF.CorrectI.cond-t _ _ _ _ q h))
+     (λ s. step-bl _ _ d e (rw s refl) (svm.sBPF.CorrectI.cond-t _ _ _ _ q h)))
+  (λ q. absurd (svm.sBPF.CpiDec.err-ok _ e (svm.sBPF.CorrectI.cond-f _ _ _ _ q h)))
+  where
+    rd1 : Ix → ℕ
+    rd1 ix = svm.Bytes.rd 1 ix.ixd 0
