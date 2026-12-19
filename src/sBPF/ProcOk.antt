@@ -268,3 +268,29 @@ cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.wkey i ofs r) mk ho o wf h db L = s
 cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.wlam i v) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.wlam i v) ho o wf h db L refl
 cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.clock a b) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.clock a b) ho o wf h db L refl
 cpT-okB X C wx co N A T BB si (svm.sBPF.Prog.log5 a b c d f) mk ho o wf h db L = svm.sBPF.CorrectP.cp-leafB X C wx co (svm.sBPF.Prog.log5 a b c d f) ho o wf h db L refl
+
+-- MarkOk, checked: every mark below N holds the table's body
+unfoldable pub markOk : ℕ → (ℕ → svm.sBPF.Prog.Prog) → svm.sBPF.Prog.Prog → Bool
+markOk N T (svm.sBPF.Prog.seq p q) = markOk N T p && markOk N T q
+markOk N T (svm.sBPF.Prog.ite v p q) = markOk N T p && markOk N T q
+  && elim (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q)) [ some j ↦ cond (ltb j N) (svm.sBPF.ProgEq.eqP p (T j)) true | none ↦ true ]
+markOk N T (svm.sBPF.Prog.loop n k b) = markOk N T b
+markOk N T p = true
+
+pub markOk-ok : (N : ℕ) (T : ℕ → svm.sBPF.Prog.Prog) (p : svm.sBPF.Prog.Prog) → markOk N T p ≡ true → MarkOk N T p
+unfolding markOk MarkOk
+markOk-ok N T (svm.sBPF.Prog.seq p q) h = (markOk-ok N T p (svm.sBPF.Correct.and-l h), markOk-ok N T q (svm.sBPF.CorrectS.and-r2 h))
+markOk-ok N T (svm.sBPF.Prog.ite v p q) h =
+  let h2 = svm.sBPF.Correct.and-l h in
+  (markOk-ok N T p (svm.sBPF.Correct.and-l h2), markOk-ok N T q (svm.sBPF.CorrectS.and-r2 h2),
+   λ j e lt. svm.sBPF.ProgEq.eqP-ok p (T j) (rw ((native.Bool.ltb-eq-true_iff j N).1 lt) at (rw e at (svm.sBPF.CorrectS.and-r2 {a = markOk N T p && markOk N T q} {b = elim (svm.sBPF.ProcC.markOf (svm.sBPF.Prog.ite v p q)) [ some j ↦ cond (ltb j N) (svm.sBPF.ProgEq.eqP p (T j)) true | none ↦ true ]} h))))
+markOk-ok N T (svm.sBPF.Prog.loop n k b) h = markOk-ok N T b h
+markOk-ok N T svm.sBPF.Prog.skip h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.set n v) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.fail c) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.wfld i w o v) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.wkey i o r) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.wlam i v) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.clock a b) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.log5 a b c d f) h = svm.sBPF.Isa.u0
+markOk-ok N T (svm.sBPF.Prog.invoke pid ms ds sd) h = svm.sBPF.Isa.u0
