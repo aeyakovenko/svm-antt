@@ -59,29 +59,38 @@ wrL d o bs = cond (leb (length bs) 64) (svm.Bytes.wr (length bs) d o (svm.Bytes.
 abbrev pub fits : List ℕ → ℕ → ℕ → Bool
 fits l o n = leb (o + n) (length l)
 
--- read n bytes at a VM address
-unfoldable pub rdV : List ℕ → (ℕ → ℕ → Bool → Bool) → Mem → ℕ → ℕ → Res (List ℕ)
-rdV ro inOk m a n = go (a / 4294967296) (a % 4294967296)
+-- the error of a refused input access: the host's fault code (Agave's access-violation handler,
+-- `CpiGlue.rtFaultCode`: AccountDataTooSmall, ReadonlyDataModified, ...), ProgramFailedToComplete when 0
+abbrev pub flt : ℕ → ℕ
+flt c = cond (eqb c 0) PFC c
+
+-- read n bytes at a VM address (`fc`: the fault code of a refused input access at address, width, store?)
+unfoldable pub rdV : List ℕ → (ℕ → ℕ → Bool → Bool) → (ℕ → ℕ → Bool → ℕ) → Mem → ℕ → ℕ → Res (List ℕ)
+rdV ro inOk fc m a n = go (a / 4294967296) (a % 4294967296)
   where
     go : ℕ → ℕ → Res (List ℕ)
     go zero o = cond (fits ro o n) (ok (take n (drop o ro))) (err PFC)
     go (suc (suc zero)) o = cond (fits m.stack o n) (ok (take n (drop o m.stack))) (err PFC)
     go (suc (suc (suc zero))) o = cond (fits m.heap o n) (ok (take n (drop o m.heap))) (err PFC)
-    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o n && inOk o n false) (ok (take n (drop o m.input))) (err PFC)
+    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o n && inOk o n false) (ok (take n (drop o m.input))) (err (flt (fc a n false)))
     go k o = err PFC
 
 -- write bytes at a VM address
-unfoldable pub wrV : (ℕ → ℕ → Bool → Bool) → Mem → ℕ → List ℕ → Res Mem
-wrV inOk m a bs = go (a / 4294967296) (a % 4294967296)
+unfoldable pub wrV : (ℕ → ℕ → Bool → Bool) → (ℕ → ℕ → Bool → ℕ) → Mem → ℕ → List ℕ → Res Mem
+wrV inOk fc m a bs = go (a / 4294967296) (a % 4294967296)
   where
     go : ℕ → ℕ → Res Mem
     go (suc (suc zero)) o = cond (fits m.stack o (length bs)) (ok (record m { stack = wrL m.stack o bs })) (err PFC)
     go (suc (suc (suc zero))) o = cond (fits m.heap o (length bs)) (ok (record m { heap = wrL m.heap o bs })) (err PFC)
-    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o (length bs) && inOk o (length bs) true) (ok (record m { input = wrL m.input o bs })) (err PFC)
+    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o (length bs) && inOk o (length bs) true) (ok (record m { input = wrL m.input o bs })) (err (flt (fc a (length bs) true)))
     go k o = err PFC
 
+-- the machine's memory with a fault-code function (syscalls: the host's; CPI decoding: none)
+abbrev pub isaMemF : List ℕ → (ℕ → ℕ → Bool → Bool) → (ℕ → ℕ → Bool → ℕ) → MemI Mem
+isaMemF ro inOk fc = record { rdM = rdV ro inOk fc; wrM = wrV inOk fc }
+
 abbrev pub isaMem : List ℕ → (ℕ → ℕ → Bool → Bool) → MemI Mem
-isaMem ro inOk = record { rdM = rdV ro inOk; wrM = wrV inOk }
+isaMem ro inOk = isaMemF ro inOk (λ a n s. 0)
 
 -- the result of a CPI: r0, memory, host state and the NEW region table (realloc remaps)
 pub data CpiR : Type 0 where
@@ -104,7 +113,7 @@ toRes h (serr e) = sysErr e
 
 -- THE HOST, `CfgH.host` for a program with rodata `ro`
 unfoldable pub rtHost : Sha → List ℕ → ℕ → (ℕ → ℕ) → Mem → RtH → SysRes RtH
-rtHost S ro h rs m st = let I : MemI Mem = isaMem ro st.inOk in let hs = st.hs in toRes st
+rtHost S ro h rs m st = let I : MemI Mem = isaMemF ro st.inOk (st.fault st.acc) in let hs = st.hs in toRes st
   (cond (eqb h H_CLOCK) (clockSys I hs m (rs 1))
   (cond (eqb h H_LOG64) (log64 hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
   (cond (eqb h H_MEMCPY) (memcpy I true hs m (rs 1) (rs 2) (rs 3))
