@@ -1,0 +1,5 @@
+-- percolator-lean's Core program (`Percolator/Core/*.lean`, percolator.so) as Prog (docs/sBPF-core.md)
+pub mod Common
+pub mod Vault
+pub mod Life
+pub mod Main

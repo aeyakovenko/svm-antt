@@ -1,0 +1,58 @@
+-- Core's vault credit ops (percolator-lean `Percolator/Core/VaultOps.lean`) as Prog:
+--   Op 6 DepositCollateral, Op 8 DepositInsurance, Op 24 DepositBuffer.
+-- Accounts: 0 dex (W), 1 portfolio / market (W), 2 depositor (S), 3 srcTok, 4 mint, 5 vaultPda, 6 tokProg.
+-- Data [op, amount u64]. The depositor-signed SPL TransferChecked into the Dex vault runs FIRST, then the
+-- three checked adds. Fragment names follow percolator-antt's `perc.CoreOps` (crHead, crDex, crVault,
+-- ciChecks, dcChecks, crTransfer), one `req` per check of the model's lists, in the binary's order.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.sBPF.Prog use Prog, Val, lit, loc, ixlen, ixd, dat, signer, writable, keq, kKey, kFld, skip, set, dv, invoke
+from svm.sBPF.Examples use seqs, req
+from svm.sBPF.Ins use vor, vle, veq, vlt
+from svm.sBPF.Core.Common use E_IXDATA, E_SIG, E_ACCDATA, dexMismatch, invalidStatus, invalidParams, unpackP, ownedMagic,
+  crDex, crVault, addF, MKT_SIZE, MAGIC_MARKET, PFL_SIZE, MAGIC_PORTFOLIO, M_dex, M_status, F_dex, F_cap,
+  D_decimals, D_vaultBalance, D_totalCapital, STATUS_ACTIVE, STATUS_WINDDOWN
+
+-- ---- locals
+abbrev pub L_AMT : ℕ
+L_AMT = 1
+abbrev pub L_T : ℕ
+L_T = 2
+abbrev pub L_ST : ℕ
+L_ST = 3
+
+-- the 7-slot unpack, the instruction length, the depositor's signature, the two state accounts writable
+abbrev pub crHead : List Prog
+crHead = unpackP 7 ++
+  [ req (vle (lit 9) ixlen) E_IXDATA, req (signer 2) E_SIG
+  , req (writable 0) E_ACCDATA, req (writable 1) E_ACCDATA ]
+
+-- amount = data[1..9] > 0
+abbrev pub amountP : List Prog
+amountP = [ set L_AMT (ixd 8 (lit 1)), req (vlt (lit 0) (loc L_AMT)) invalidParams ]
+
+-- the depositor-signed TransferChecked [12, amount u64, decimals u8]: srcTok (W), mint, vault (W), depositor (S)
+abbrev pub crTransfer : Prog
+crTransfer = invoke 6 [ (3, 1, 0), (4, 0, 0), (5, 1, 0), (2, 0, 1) ]
+  [ dv 1 (lit 12), dv 8 (loc L_AMT), dv 1 (dat 0 1 (lit D_decimals)) ] []
+
+-- ---- Op 8 / 24: the market's bucket at `cO` and the Dex total at `tO`
+abbrev pub ciChecks : List Prog
+ciChecks = crHead ++ [ req (writable 3) E_ACCDATA, req (writable 5) E_ACCDATA ] ++ crDex
+  ++ ownedMagic 1 MKT_SIZE MAGIC_MARKET ++ [ req (keq (kKey 0) (kFld 1 M_dex)) dexMismatch ] ++ crVault 3
+  ++ [ set L_ST (dat 1 1 (lit M_status))
+     , req (vor (veq (loc L_ST) (lit STATUS_ACTIVE)) (veq (loc L_ST) (lit STATUS_WINDDOWN))) invalidStatus ]
+  ++ amountP
+
+unfoldable pub depositPool : ℕ → ℕ → Prog
+depositPool cO tO = seqs (ciChecks ++ (crTransfer ∷ addF L_T 1 cO (loc L_AMT) ++ addF L_T 0 tO (loc L_AMT)
+  ++ addF L_T 0 D_vaultBalance (loc L_AMT)))
+
+-- ---- Op 6 (anyone may deposit into any portfolio); the binary adds vaultBalance, totalCapital, capital
+abbrev pub dcChecks : List Prog
+dcChecks = crHead ++ crDex ++ ownedMagic 1 PFL_SIZE MAGIC_PORTFOLIO ++ [ req (keq (kKey 0) (kFld 1 F_dex)) dexMismatch ]
+  ++ crVault 3 ++ amountP
+
+unfoldable pub depositCollateral : Prog
+depositCollateral = seqs (dcChecks ++ (crTransfer ∷ addF L_T 0 D_vaultBalance (loc L_AMT) ++ addF L_T 0 D_totalCapital (loc L_AMT)
+  ++ addF L_T 1 F_cap (loc L_AMT)))

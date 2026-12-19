@@ -1,0 +1,265 @@
+-- Shared pieces of Core in Prog: error codes, the account layouts (names as percolator-antt's
+-- `perc.Core`: D_* Dex, M_* Market, F_* Portfolio header), value helpers and the account-check
+-- fragments every handler starts with (lean-svm `svm_accounts` unpack, `checkOwnedMagic`,
+-- Kernels.lean `checkDexVaultAndMint`). Each fragment is a list of `req`s in the Lean order.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌/◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.sBPF.Prog use Prog, Val, lit, loc, nacc, ixlen, ixd, dat, dlen, signer, writable, keq, bin, kw, kKey, kOwner, kProg, kFld, oadd, oor, ceq, skip, set, wfld, loop
+from svm.sBPF.Examples use req
+from svm.sBPF.Ins use vnot, vand, vor, vle, veq, vne, vlt, noCarry
+
+-- ---- error codes. ProgramError builtins are n << 32; Percolator's own codes are PErr (>= 100).
+abbrev pub E_IXDATA : ℕ
+E_IXDATA = 12884901888
+abbrev pub E_ACCDATA : ℕ
+E_ACCDATA = 17179869184
+abbrev pub E_SIG : ℕ
+E_SIG = 34359738368
+abbrev pub E_KEYS : ℕ
+E_KEYS = 47244640256
+abbrev pub E_OWNER : ℕ
+E_OWNER = 77309411328
+abbrev pub E_OVERFLOW : ℕ
+E_OVERFLOW = 103079215104
+abbrev pub invalidMagic : ℕ
+invalidMagic = 100
+abbrev pub invalidStatus : ℕ
+invalidStatus = 101
+abbrev pub unauthorized : ℕ
+unauthorized = 102
+abbrev pub invalidParams : ℕ
+invalidParams = 103
+abbrev pub insufficientFunds : ℕ
+insufficientFunds = 108
+abbrev pub aliasedAccounts : ℕ
+aliasedAccounts = 109
+abbrev pub mintMismatch : ℕ
+mintMismatch = 112
+abbrev pub vaultMismatch : ℕ
+vaultMismatch = 113
+abbrev pub invalidTokenProg : ℕ
+invalidTokenProg = 120
+abbrev pub invalidInstruction : ℕ
+invalidInstruction = 123
+abbrev pub dexMismatch : ℕ
+dexMismatch = 127
+abbrev pub oracleNotStale : ℕ
+oracleNotStale = 105
+abbrev pub ownerMismatch : ℕ
+ownerMismatch = 111
+abbrev pub marketMismatch : ℕ
+marketMismatch = 110
+abbrev pub nonzeroOi : ℕ
+nonzeroOi = 118
+abbrev pub nonzeroState : ℕ
+nonzeroState = 119
+abbrev pub legNotFound : ℕ
+legNotFound = 125
+abbrev pub E_ALREADY_INIT : ℕ
+E_ALREADY_INIT = 38654705664
+
+-- ---- magics, statuses
+abbrev pub MAGIC_DEX : ℕ
+MAGIC_DEX = 0x58454450
+abbrev pub MAGIC_MARKET : ℕ
+MAGIC_MARKET = 0x50544B4D
+abbrev pub MAGIC_PORTFOLIO : ℕ
+MAGIC_PORTFOLIO = 0x4F4C4650
+abbrev pub STATUS_ACTIVE : ℕ
+STATUS_ACTIVE = 0
+abbrev pub STATUS_WINDDOWN : ℕ
+STATUS_WINDDOWN = 1
+abbrev pub STATUS_RESOLVED : ℕ
+STATUS_RESOLVED = 2
+abbrev pub MAGIC_CLOSED : ℕ
+MAGIC_CLOSED = 0x44454144
+abbrev pub SIDE_FLAT : ℕ
+SIDE_FLAT = 0
+abbrev pub SIDE_LONG : ℕ
+SIDE_LONG = 1
+abbrev pub MAX_LEGS : ℕ
+MAX_LEGS = 8
+
+-- ---- layouts (Percolator/Layout.lean)
+abbrev pub DEX_SIZE : ℕ
+DEX_SIZE = 136
+abbrev pub D_vaultBump : ℕ
+D_vaultBump = 5
+abbrev pub D_decimals : ℕ
+D_decimals = 6
+abbrev pub D_quoteMint : ℕ
+D_quoteMint = 8
+abbrev pub D_vaultPda : ℕ
+D_vaultPda = 40
+abbrev pub D_vaultBalance : ℕ
+D_vaultBalance = 88
+abbrev pub D_totalCapital : ℕ
+D_totalCapital = 96
+abbrev pub D_totalInsurance : ℕ
+D_totalInsurance = 104
+abbrev pub D_totalResidual : ℕ
+D_totalResidual = 112
+abbrev pub D_totalRewards : ℕ
+D_totalRewards = 120
+abbrev pub D_totalBuffer : ℕ
+D_totalBuffer = 128
+
+abbrev pub MKT_SIZE : ℕ
+MKT_SIZE = 464
+abbrev pub M_status : ℕ
+M_status = 4
+abbrev pub M_marketId : ℕ
+M_marketId = 8
+abbrev pub M_dex : ℕ
+M_dex = 16
+abbrev pub M_lastOracleSlot : ℕ
+M_lastOracleSlot = 88
+abbrev pub M_maxStaleness : ℕ
+M_maxStaleness = 112
+abbrev pub M_realizedPool : ℕ
+M_realizedPool = 176
+abbrev pub M_insurance : ℕ
+M_insurance = 184
+abbrev pub M_totalPosPnl : ℕ
+M_totalPosPnl = 192
+abbrev pub M_oiLong : ℕ
+M_oiLong = 208
+abbrev pub M_oiShort : ℕ
+M_oiShort = 216
+abbrev pub M_rawBasisLong : ℕ
+M_rawBasisLong = 224
+abbrev pub M_rawBasisShort : ℕ
+M_rawBasisShort = 232
+abbrev pub M_resolvedNum : ℕ
+M_resolvedNum = 272
+abbrev pub M_resolvedDen : ℕ
+M_resolvedDen = 280
+abbrev pub M_activeLegs : ℕ
+M_activeLegs = 288
+abbrev pub M_insFronted : ℕ
+M_insFronted = 360
+abbrev pub M_rewardAccrued : ℕ
+M_rewardAccrued = 304
+abbrev pub M_rewardRecipient : ℕ
+M_rewardRecipient = 312
+abbrev pub M_insuranceAuth : ℕ
+M_insuranceAuth = 368
+abbrev pub M_buffer : ℕ
+M_buffer = 400
+abbrev pub M_bufferAuth : ℕ
+M_bufferAuth = 408
+
+abbrev pub PFL_SIZE : ℕ
+PFL_SIZE = 976
+abbrev pub F_dex : ℕ
+F_dex = 24
+abbrev pub F_owner : ℕ
+F_owner = 56
+abbrev pub F_lockedMm : ℕ
+F_lockedMm = 16
+abbrev pub F_cap : ℕ
+F_cap = 88
+abbrev pub F_mm : ℕ
+F_mm = 96
+abbrev pub F_im : ℕ
+F_im = 104
+abbrev pub F_matcherCtx : ℕ
+F_matcherCtx = 112
+-- leg slots: 8 x 104 bytes after the 144-byte header
+abbrev pub LEG0 : ℕ
+LEG0 = 144
+abbrev pub LEG_SIZE : ℕ
+LEG_SIZE = 104
+abbrev pub G_active : ℕ
+G_active = 0
+abbrev pub G_side : ℕ
+G_side = 1
+abbrev pub G_marketId : ℕ
+G_marketId = 8
+abbrev pub G_market : ℕ
+G_market = 16
+abbrev pub G_rawBasis : ℕ
+G_rawBasis = 48
+abbrev pub G_posPnl : ℕ
+G_posPnl = 64
+abbrev pub G_lockedMm : ℕ
+G_lockedMm = 96
+
+-- the SPL Token and Token-2022 program ids (as 256-bit little-endian numbers)
+abbrev pub TOKEN : ℕ
+TOKEN = 0xa900ff7e85f58c3a91375b5fed85b41cac79ebce46e1cbd993a165d7e1f6dd06
+abbrev pub TOKEN22 : ℕ
+TOKEN22 = 0xfc8ba1d828f9bdfe270db9834dfc1ab6dacd6ce4bc5d4218de8f75eee1f6dd06
+
+-- ---- value helpers
+-- account i's key is the constant n (lean-svm compares the four 64-bit words)
+abbrev pub keyIs : ℕ → ℕ → Val
+keyIs i n = vand (vand (veq (kw i 0) (lit (n % 18446744073709551616))) (veq (kw i 1) (lit (n / 18446744073709551616 % 18446744073709551616))))
+  (vand (veq (kw i 2) (lit (n / 340282366920938463463374607431768211456 % 18446744073709551616)))
+        (veq (kw i 3) (lit (n / 6277101735386680763835789423207666416102355444464034512896 % 18446744073709551616))))
+
+-- the 32 data bytes of account i at offset o are all zero (Kernels.lean `pubkeyIsZero`)
+abbrev pub keyZero : ℕ → ℕ → Val
+keyZero i o = veq (bin oor (bin oor (dat i 8 (lit o)) (dat i 8 (lit (o + 8)))) (bin oor (dat i 8 (lit (o + 16))) (dat i 8 (lit (o + 24))))) (lit 0)
+
+-- byte offset of field f of the leg slot held in local k
+abbrev pub legF : ℕ → ℕ → Val
+legF k f = bin oadd (bin svm.sBPF.Prog.omul (loc k) (lit LEG_SIZE)) (lit (LEG0 + f))
+
+-- the 32 bytes of account i at the computed offset o equal account j's key (word by word, as
+-- lean-svm's `pubkeyEq`)
+abbrev pub keyAt : ℕ → Val → ℕ → Val
+keyAt i o j = vand (vand (veq (dat i 8 o) (kw j 0)) (veq (dat i 8 (bin oadd o (lit 8))) (kw j 1)))
+  (vand (veq (dat i 8 (bin oadd o (lit 16))) (kw j 2)) (veq (dat i 8 (bin oadd o (lit 24))) (kw j 3)))
+
+-- zero n 8-byte words of account i from offset o (lean-svm `zeroWordsRun`); counter local k
+abbrev pub zeroWords : ℕ → ℕ → ℕ → ℕ → Prog
+zeroWords k i o n = loop n k (wfld i 8 (bin oadd (lit o) (bin svm.sBPF.Prog.omul (loc k) (lit 8))) (lit 0))
+
+-- ---- account checks
+-- account i's key equals that of some account j < n
+unfoldable pub keyIn : ℕ → ℕ → Val
+keyIn i zero = lit 0
+keyIn i (suc j) = vor (keyIn i j) (keq (kKey i) (kKey j))
+
+-- slot i is a duplicate (Agave serializes slot i as a duplicate exactly when its key is that of an
+-- earlier slot), else fail aliasedAccounts: lean-svm `svm_accounts` (dupErr := PErr.aliasedAccounts)
+abbrev pub nonDupP : ℕ → Prog
+nonDupP i = req (vnot (keyIn i i)) aliasedAccounts
+
+-- slots 1 .. n-1 are not duplicates (slot 0 never is)
+unfoldable pub nonDups : ℕ → ℕ → List Prog
+nonDups i zero = []
+nonDups i (suc n) = nonDupP i ∷ nonDups (suc i) n
+
+-- `svm_accounts` with n slots, none a duplicate: the account count, then each slot in order
+abbrev pub unpackP : ℕ → List Prog
+unpackP n = req (vle (lit n) nacc) E_KEYS ∷ nonDups 1 (n - 1)
+
+-- lean-svm `checkOwnedMagic`: owned by the program, data length exactly `size`, magic at 0
+abbrev pub ownedMagic : ℕ → ℕ → ℕ → List Prog
+ownedMagic i size magic =
+  [ req (keq (kOwner i) kProg) E_OWNER, req (veq (dlen i) (lit size)) E_ACCDATA
+  , req (veq (dat i 4 (lit 0)) (lit magic)) invalidMagic ]
+
+abbrev pub crDex : List Prog
+crDex = ownedMagic 0 DEX_SIZE MAGIC_DEX
+
+-- Kernels.lean `checkDexVaultAndMint` (accounts 4 mint, 5 vaultPda, 6 tokProg; Dex at 0; the three
+-- `requireNonDup`s are implied by the unpack) and the `requireKeyNe tok vaultPda` that follows it
+abbrev pub crVault : ℕ → List Prog
+crVault tok =
+  [ req (vor (keyIs 6 TOKEN) (keyIs 6 TOKEN22)) invalidTokenProg
+  , req (keq (kKey 4) (kFld 0 D_quoteMint)) mintMismatch
+  , req (keq (kKey 5) (kFld 0 D_vaultPda)) vaultMismatch
+  , req (keq (kOwner 4) (kKey 6)) invalidTokenProg
+  , req (keq (kOwner 5) (kKey 6)) invalidTokenProg
+  , req (vnot (keq (kKey tok) (kKey 5))) aliasedAccounts ]
+
+-- a checked in-place add / sub of an 8-byte field (lean-svm `add_f` / `sub_f`: arithmeticOverflow);
+-- `t` is a scratch local
+abbrev pub addF : ℕ → ℕ → ℕ → Val → List Prog
+addF t i o v = [ set t (dat i 8 (lit o)), req (noCarry (loc t) v) E_OVERFLOW, wfld i 8 (lit o) (bin oadd (loc t) v) ]
+
+abbrev pub subF : ℕ → ℕ → ℕ → Val → List Prog
+subF t i o v = [ set t (dat i 8 (lit o)), req (vle v (loc t)) E_OVERFLOW, wfld i 8 (lit o) (bin svm.sBPF.Prog.osub (loc t) v) ]

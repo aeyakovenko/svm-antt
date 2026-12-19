@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""core-cases SNAP.json OUT.json: Core cases over a snapshot made by the LEAN Core (tools/sbpf/core/snap_core.rs).
+The program under test runs at the harness's key sha256("program"), as in the snapshot; signers are the
+harness's name-seeded keys (depositor, trader1, trader2, insAuth, bufAuth, rewRec, oracle, admin).
+Each op gets its success cases, one case per check (single faults) and double faults (two checks fail at
+once: the first in Lean's order must win), so check order is pinned against the Lean binary."""
+import json, sys
+snap = json.load(open(sys.argv[1]))
+u64 = lambda v: v.to_bytes(8, "little")
+SIGNERS = {"depositor", "trader1", "trader2", "insAuth", "bufAuth", "rewRec", "oracle", "admin"}
+C = []
+
+def patch(hexdata, off, b):
+    d = bytearray(bytes.fromhex(hexdata)); d[off:off + len(b)] = b; return d.hex()
+
+def rd64(hexdata, off):
+    return int.from_bytes(bytes.fromhex(hexdata)[off:off + 8], "little")
+
+def acc(st, n, s, w, over):
+    if n in SIGNERS:
+        d = {"name": n, "owner": "system", "lamports": 1_000_000_000, "data": ""}
+    else:
+        a = st[n]
+        d = {"name": n, "key": "hex:" + a["key"], "owner": "hex:" + a["owner"], "lamports": a["lamports"],
+             "data": a["data"], "executable": a.get("executable", False)}
+    d.update(signer=bool(s), writable=bool(w))
+    d.update(over.get(n, {}))
+    return d
+
+def case(name, st, roles, data, over=None, metas=None, drop=None, slot=None, extra=None):
+    """roles: [(account name, signer, writable)], in instruction order; 'tokProg' is passed by key only."""
+    over = over or {}
+    accs, m = [], []
+    for (n, s, w) in roles:
+        if n == "tokProg":
+            m.append("hex:" + st["tokProg"]["key"]); continue
+        accs.append(acc(st, n, s, w, over)); m.append(n)
+    for n in (extra or []):
+        accs.append(acc(st, n, False, False, over))
+    if metas is not None: m = metas(m)
+    if drop is not None: m = m[:drop]
+    for a in accs:
+        if a["name"] not in m: a["signer"] = False
+    C.append({"name": name, "data": data.hex(), "accounts": accs, "metas": m,
+              "clock": {"slot": slot or snap["traded_slot"] + 1, "unix_timestamp": 1700000000}})
+
+B, T = snap["base"], snap["traded"]
+amt = lambda op, a: bytes([op]) + u64(a)
+
+def swap(i, j):
+    return lambda m: [m[j] if k == i else m[k] for k in range(len(m))]
+
+def setm(i, v):
+    return lambda m: [v if k == i else m[k] for k in range(len(m))]
+
+# ---- Op 8 DepositInsurance / Op 24 DepositBuffer
+for op, tag, cO in [(8, "ins", 184), (24, "buf", 400)]:
+    R = [("dex", 0, 1), ("mkt", 0, 1), ("depositor", 1, 0), ("depTok", 0, 1), ("mint", 0, 0), ("vault", 0, 1), ("tokProg", 0, 0)]
+    p = f"dep{tag}"
+    case(f"{p}-ok", B, R, amt(op, 5_000_000))
+    case(f"{p}-ok-traded", T, R, amt(op, 1))
+    case(f"{p}-ok-long-data", B, R, amt(op, 7) + b"\x01\x02")
+    case(f"{p}-ok-winddown", B, R, amt(op, 7), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x01")}})
+    case(f"{p}-e-noixdata", B, R, b"")
+    case(f"{p}-e-short", B, R, amt(op, 5)[:8])
+    case(f"{p}-e-6acc", B, R, amt(op, 5), drop=6)
+    case(f"{p}-e-0acc", B, R, amt(op, 5), drop=0)
+    case(f"{p}-e-alias-1", B, R, amt(op, 5), metas=setm(1, "dex"))
+    case(f"{p}-e-alias-5", B, R, amt(op, 5), metas=setm(5, "depTok"))
+    case(f"{p}-e-alias-6", B, R, amt(op, 5), metas=setm(6, "mint"))
+    case(f"{p}-e-nosig", B, R, amt(op, 5), over={"depositor": {"signer": False}})
+    for i, n in [(0, "dex"), (1, "mkt"), (3, "depTok"), (5, "vault")]:
+        case(f"{p}-e-ro-{n}", B, R, amt(op, 5), over={n: {"writable": False}})
+    case(f"{p}-e-dex-owner", B, R, amt(op, 5), over={"dex": {"owner": "11" * 32}})
+    case(f"{p}-e-dex-len", B, R, amt(op, 5), over={"dex": {"data": B["dex"]["data"] + "00"}})
+    case(f"{p}-e-dex-magic", B, R, amt(op, 5), over={"dex": {"data": patch(B["dex"]["data"], 0, b"\x00")}})
+    case(f"{p}-e-mkt-owner", B, R, amt(op, 5), over={"mkt": {"owner": "11" * 32}})
+    case(f"{p}-e-mkt-len", B, R, amt(op, 5), over={"mkt": {"data": B["mkt"]["data"][:-2]}})
+    case(f"{p}-e-mkt-magic", B, R, amt(op, 5), over={"mkt": {"data": patch(B["mkt"]["data"], 1, b"\x00")}})
+    case(f"{p}-e-mkt-pfl", B, R, amt(op, 5), metas=setm(1, "pfl1"), extra=["pfl1"])
+    case(f"{p}-e-dexmm", B, R, amt(op, 5), over={"mkt": {"data": patch(B["mkt"]["data"], 16, b"\x07")}})
+    case(f"{p}-e-tokprog", B, R, amt(op, 5), metas=setm(6, "hex:" + "11" * 32))
+    case(f"{p}-e-mintmm", B, R, amt(op, 5), over={"dex": {"data": patch(B["dex"]["data"], 8, b"\x07")}})
+    case(f"{p}-e-vaultmm", B, R, amt(op, 5), over={"dex": {"data": patch(B["dex"]["data"], 40, b"\x07")}})
+    case(f"{p}-e-mint-owner", B, R, amt(op, 5), over={"mint": {"owner": "11" * 32}})
+    case(f"{p}-e-vault-owner", B, R, amt(op, 5), over={"vault": {"owner": "11" * 32}})
+    case(f"{p}-e-src-is-vault", B, R, amt(op, 5), metas=setm(3, "vault"))
+    case(f"{p}-e-resolved", B, R, amt(op, 5), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x02")}})
+    case(f"{p}-e-zero", B, R, amt(op, 0))
+    case(f"{p}-e-toomuch", B, R, amt(op, 2**63))
+    case(f"{p}-e-ovf-bucket", B, R, amt(op, 5), over={"mkt": {"data": patch(B["mkt"]["data"], cO, u64(2**64 - 3))}})
+    case(f"{p}-e-ovf-total", B, R, amt(op, 5), over={"dex": {"data": patch(B["dex"]["data"], 104 if op == 8 else 128, u64(2**64 - 3))}})
+    case(f"{p}-e-ovf-vault", B, R, amt(op, 5), over={"dex": {"data": patch(B["dex"]["data"], 88, u64(2**64 - 3))}})
+    # double faults
+    case(f"{p}-ee-short-nosig", B, R, amt(op, 5)[:8], over={"depositor": {"signer": False}})
+    case(f"{p}-ee-6acc-short", B, R, amt(op, 5)[:3], drop=6)
+    case(f"{p}-ee-alias-short", B, R, amt(op, 5)[:3], metas=setm(2, "dex"))
+    case(f"{p}-ee-nosig-ro", B, R, amt(op, 5), over={"depositor": {"signer": False}, "dex": {"writable": False}})
+    case(f"{p}-ee-ro-owner", B, R, amt(op, 5), over={"vault": {"writable": False}, "dex": {"owner": "11" * 32}})
+    case(f"{p}-ee-mkt-dex", B, R, amt(op, 5), over={"mkt": {"owner": "11" * 32}, "dex": {"data": patch(B["dex"]["data"], 0, b"\x00")}})
+    case(f"{p}-ee-dexmm-tok", B, R, amt(op, 5), over={"mkt": {"data": patch(B["mkt"]["data"], 16, b"\x07")}}, metas=setm(6, "hex:" + "11" * 32))
+    case(f"{p}-ee-status-zero", B, R, amt(op, 0), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x03")}})
+    case(f"{p}-ee-alias-status", B, R, amt(op, 5), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x03")}}, metas=setm(3, "vault"))
+
+# ---- Op 6 DepositCollateral
+R6 = [("dex", 0, 1), ("pfl1", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1), ("mint", 0, 0), ("vault", 0, 1), ("tokProg", 0, 0)]
+case("dc-ok", B, R6, amt(6, 5_000_000))
+case("dc-ok-traded", T, R6, amt(6, 1))
+case("dc-ok-other-pfl", B, [("dex", 0, 1), ("pfl2", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1), ("mint", 0, 0), ("vault", 0, 1), ("tokProg", 0, 0)], amt(6, 3))
+case("dc-ok-ro-tok", B, R6, amt(6, 5), over={"t1Tok": {"writable": False}})
+case("dc-e-uninit-pfl", B, [("dex", 0, 1), ("pfl3", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1), ("mint", 0, 0), ("vault", 0, 1), ("tokProg", 0, 0)], amt(6, 3))
+case("dc-e-short", B, R6, amt(6, 5)[:5])
+case("dc-e-nosig", B, R6, amt(6, 5), over={"trader1": {"signer": False}})
+case("dc-e-ro-pfl", B, R6, amt(6, 5), over={"pfl1": {"writable": False}})
+case("dc-e-pfl-owner", B, R6, amt(6, 5), over={"pfl1": {"owner": "11" * 32}})
+case("dc-e-pfl-len", B, R6, amt(6, 5), over={"pfl1": {"data": B["pfl1"]["data"] + "00" * 8}})
+case("dc-e-dexmm", B, R6, amt(6, 5), over={"pfl1": {"data": patch(B["pfl1"]["data"], 24, b"\x07")}})
+case("dc-e-pfl-is-mkt", B, R6, amt(6, 5), metas=setm(1, "mkt"), extra=["mkt"])
+case("dc-e-zero", B, R6, amt(6, 0))
+case("dc-e-ovf-cap", B, R6, amt(6, 5), over={"pfl1": {"data": patch(B["pfl1"]["data"], 88, u64(2**64 - 1))}})
+case("dc-e-ovf-vault", B, R6, amt(6, 5), over={"dex": {"data": patch(B["dex"]["data"], 88, u64(2**64 - 1))}})
+case("dc-e-ovf-total", B, R6, amt(6, 5), over={"dex": {"data": patch(B["dex"]["data"], 96, u64(2**64 - 1))}})
+case("dc-ee-ovf-cap-vault", B, R6, amt(6, 5), over={"pfl1": {"data": patch(B["pfl1"]["data"], 88, u64(2**64 - 1))}, "dex": {"data": patch(B["dex"]["data"], 88, u64(2**64 - 1))}})
+case("dc-ee-dexmm-tok", B, R6, amt(6, 5), over={"pfl1": {"data": patch(B["pfl1"]["data"], 24, b"\x07")}}, metas=setm(6, "hex:" + "11" * 32))
+
+
+# ---- Op 5 InitPortfolio
+R5 = [("dex", 0, 0), ("pfl3", 0, 1), ("trader1", 1, 0)]
+case("ip-ok", B, R5, bytes([5]))
+case("ip-ok-dex-w", B, [("dex", 0, 1), ("pfl3", 0, 1), ("trader1", 1, 0)], bytes([5]))
+case("ip-e-2acc", B, R5, bytes([5]), drop=2)
+case("ip-e-alias", B, R5, bytes([5]), metas=setm(2, "dex"))
+case("ip-e-nosig", B, R5, bytes([5]), over={"trader1": {"signer": False}})
+case("ip-e-dex-owner", B, R5, bytes([5]), over={"dex": {"owner": "11" * 32}})
+case("ip-e-dex-magic", B, R5, bytes([5]), over={"dex": {"data": patch(B["dex"]["data"], 3, b"\x00")}})
+case("ip-e-ro", B, R5, bytes([5]), over={"pfl3": {"writable": False}})
+case("ip-e-owner", B, R5, bytes([5]), over={"pfl3": {"owner": "11" * 32}})
+case("ip-e-len", B, R5, bytes([5]), over={"pfl3": {"data": "00" * 975}})
+case("ip-e-init", B, [("dex", 0, 0), ("pfl1", 0, 1), ("trader1", 1, 0)], bytes([5]))
+case("ip-ok-dirty-tail", B, R5, bytes([5]), over={"pfl3": {"data": patch(B["pfl3"]["data"], 500, b"\x07" * 9)}})
+case("ip-ee-nosig-dexowner", B, R5, bytes([5]), over={"trader1": {"signer": False}, "dex": {"owner": "11" * 32}})
+case("ip-ee-ro-init", B, [("dex", 0, 0), ("pfl1", 0, 0), ("trader1", 1, 0)], bytes([5]))
+
+# ---- Op 14 StartWindDown (the market's oracle was updated at the snapshot's market creation; staleness 50)
+lastS = rd64(B["mkt"]["data"], 88)
+R14 = [("mkt", 0, 1)]
+case("wd-ok", B, R14, bytes([14]), slot=lastS + 51)
+case("wd-ok-extra-acc", B, [("mkt", 0, 1), ("dex", 0, 0)], bytes([14]), slot=lastS + 1000)
+case("wd-e-notstale", B, R14, bytes([14]), slot=lastS + 50)
+case("wd-e-past", B, R14, bytes([14]), over={"mkt": {"data": patch(B["mkt"]["data"], 88, u64(10**9))}})
+case("wd-e-0acc", B, R14, bytes([14]), drop=0)
+case("wd-e-ro", B, R14, bytes([14]), over={"mkt": {"writable": False}}, slot=lastS + 51)
+case("wd-e-owner", B, R14, bytes([14]), over={"mkt": {"owner": "11" * 32}}, slot=lastS + 51)
+case("wd-e-len", B, R14, bytes([14]), over={"mkt": {"data": B["mkt"]["data"] + "00"}}, slot=lastS + 51)
+case("wd-e-magic", B, R14, bytes([14]), over={"mkt": {"data": patch(B["mkt"]["data"], 0, b"\x00")}}, slot=lastS + 51)
+case("wd-e-status", B, R14, bytes([14]), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x01")}}, slot=lastS + 51)
+case("wd-ee-ro-owner", B, R14, bytes([14]), over={"mkt": {"writable": False, "owner": "11" * 32}}, slot=lastS + 51)
+case("wd-ee-status-notstale", B, R14, bytes([14]), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x02")}}, slot=lastS)
+
+# ---- Op 16 ResolveMarket (a wind-down market with no open interest)
+mWD = patch(B["mkt"]["data"], 4, b"\x01")
+R16 = [("dex", 0, 1), ("mkt", 0, 1)]
+case("rs-ok", B, R16, bytes([16]), over={"mkt": {"data": mWD}})
+mWD2 = patch(patch(mWD, 176, u64(77)), 192, u64(100))
+case("rs-ok-pnl", B, R16, bytes([16]), over={"mkt": {"data": mWD2}})
+mWD3 = patch(patch(mWD, 176, u64(77)), 192, u64(0))
+dexR = patch(B["dex"]["data"], 112, u64(500))
+case("rs-ok-sweep-ins", B, R16, bytes([16]), over={"mkt": {"data": mWD3}, "dex": {"data": dexR}})
+mNoIns = patch(mWD3, 368, b"\x00" * 32)
+case("rs-ok-sweep-rew", B, R16, bytes([16]), over={"mkt": {"data": mNoIns}, "dex": {"data": dexR}})
+mNoBuf = patch(mWD3, 408, b"\x00" * 32)
+case("rs-ok-sweep-buf-ins", B, R16, bytes([16]), over={"mkt": {"data": patch(mNoBuf, 312, b"\x00" * 32)}, "dex": {"data": dexR}})
+case("rs-ok-sweep-buf-rew", B, R16, bytes([16]), over={"mkt": {"data": mNoBuf}, "dex": {"data": dexR}})
+case("rs-ok-sweep-none", B, R16, bytes([16]), over={"mkt": {"data": patch(patch(patch(mWD3, 408, b"\x00" * 32), 312, b"\x00" * 32), 368, b"\x00" * 32)}, "dex": {"data": dexR}})
+case("rs-e-sweep-residual", B, R16, bytes([16]), over={"mkt": {"data": mWD3}})
+case("rs-e-sweep-ovf", B, R16, bytes([16]), over={"mkt": {"data": patch(mWD3, 184, u64(2**64 - 5))}, "dex": {"data": dexR}})
+case("rs-e-active", B, R16, bytes([16]))
+case("rs-e-oi", B, R16, bytes([16]), over={"mkt": {"data": patch(mWD, 216, u64(1))}})
+case("rs-e-legs", B, R16, bytes([16]), over={"mkt": {"data": patch(mWD, 288, u64(1))}})
+case("rs-e-raw", B, R16, bytes([16]), over={"mkt": {"data": patch(mWD, 224, u64(1))}})
+case("rs-e-1acc", B, R16, bytes([16]), drop=1)
+case("rs-e-alias", B, R16, bytes([16]), metas=setm(1, "dex"))
+case("rs-e-ro-dex", B, R16, bytes([16]), over={"dex": {"writable": False}, "mkt": {"data": mWD}})
+case("rs-e-ro-mkt", B, R16, bytes([16]), over={"mkt": {"writable": False, "data": mWD}})
+case("rs-e-dexmm", B, R16, bytes([16]), over={"mkt": {"data": patch(mWD, 20, b"\x01")}})
+case("rs-e-mkt-magic", B, R16, bytes([16]), over={"mkt": {"data": patch(mWD, 0, b"\x01")}})
+case("rs-ee-dexmm-status", B, R16, bytes([16]), over={"mkt": {"data": patch(B["mkt"]["data"], 20, b"\x01")}})
+case("rs-ee-status-oi", B, R16, bytes([16]), over={"mkt": {"data": patch(B["mkt"]["data"], 216, u64(1))}})
+
+# ---- Op 17 ClaimResolved: pfl1's leg after the trade, made flat with a posPnl, on a resolved market
+def leg_of(pdata):
+    for i in range(8):
+        o = 144 + i * 104
+        if bytes.fromhex(pdata)[o] != 0: return o
+    return None
+lo = leg_of(T["pfl1"]["data"])
+pFlat = patch(patch(patch(T["pfl1"]["data"], lo + 1, b"\x00"), lo + 48, u64(0)), lo + 64, u64(40))
+mRes = patch(patch(patch(patch(T["mkt"]["data"], 4, b"\x02"), 272, u64(30)), 280, u64(60)), 176, u64(30))
+mRes = patch(mRes, 192, u64(60))
+dexT = patch(T["dex"]["data"], 112, u64(1000))
+R17 = [("dex", 0, 1), ("mkt", 0, 1), ("pfl1", 0, 1)]
+o17 = {"mkt": {"data": mRes}, "pfl1": {"data": pFlat}, "dex": {"data": dexT}}
+case("cr-ok", T, R17, bytes([17]), over=o17)
+case("cr-ok-zero-den", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(mRes, 280, u64(0))}))
+case("cr-ok-full", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(patch(mRes, 192, u64(40)), 272, u64(40))}))
+pFree = patch(pFlat, lo + 96, u64(0))
+case("cr-ok-free-leg", T, R17, bytes([17]), over=dict(o17, pfl1={"data": pFree}))
+case("cr-ok-sweep", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(patch(patch(mRes, 192, u64(40)), 272, u64(40)), 280, u64(40))}, pfl1={"data": pFree}))
+case("cr-e-big", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(pFlat, lo + 64, u64(2**63))}, mkt={"data": patch(patch(mRes, 272, u64(2**62)), 280, u64(3))}))
+case("cr-e-pool", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(mRes, 176, u64(1))}))
+case("cr-e-residual", T, R17, bytes([17]), over=dict(o17, dex={"data": patch(T["dex"]["data"], 112, u64(5))}))
+case("cr-e-totpnl", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(mRes, 192, u64(39))}))
+case("cr-e-notflat", T, R17, bytes([17]), over=dict(o17, pfl1={"data": T["pfl1"]["data"]}))
+case("cr-e-raw", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(pFlat, lo + 48, u64(1))}))
+case("cr-e-notresolved", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(mRes, 4, b"\x01")}))
+case("cr-e-noleg", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(mRes, 8, u64(99))}))
+case("cr-e-mktmm", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(pFlat, lo + 20, b"\x09")}))
+case("cr-e-inactive", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(pFlat, lo, b"\x00")}))
+case("cr-e-pfl-dexmm", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(pFlat, 30, b"\x09")}))
+case("cr-e-ro-pfl", T, R17, bytes([17]), over=dict(o17, pfl1={"data": pFlat, "writable": False}))
+case("cr-e-pfl-magic", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(pFlat, 0, b"\x09")}))
+case("cr-e-2acc", T, R17, bytes([17]), over=o17, drop=2)
+case("cr-e-alias", T, R17, bytes([17]), over=o17, metas=setm(2, "mkt"))
+case("cr-ee-notresolved-noleg", T, R17, bytes([17]), over=dict(o17, mkt={"data": patch(patch(mRes, 4, b"\x01"), 8, u64(99))}))
+case("cr-ee-mktmm-raw", T, R17, bytes([17]), over=dict(o17, pfl1={"data": patch(patch(pFlat, lo + 20, b"\x09"), lo + 48, u64(1))}))
+
+# ---- Op 19 CloseAccount
+pEmpty = patch(B["pfl1"]["data"], 88, u64(0))
+R19 = [("pfl1", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1)]
+case("ca-ok-pfl", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}})
+case("ca-ok-pfl-dest-auth", B, [("pfl1", 0, 1), ("trader1", 1, 1)], bytes([19]), over={"pfl1": {"data": pEmpty}}, metas=lambda m: m + ["trader1"])
+case("ca-e-pfl-cap", B, R19, bytes([19]))
+case("ca-e-pfl-leg", T, R19, bytes([19]), over={"pfl1": {"data": patch(patch(patch(patch(T["pfl1"]["data"], 88, u64(0)), 16, u64(0)), 96, u64(0)), 104, u64(0))}})
+case("ca-e-pfl-owner", B, [("pfl1", 0, 1), ("trader2", 1, 0), ("t1Tok", 0, 1)], bytes([19]), over={"pfl1": {"data": pEmpty}})
+case("ca-e-pfl-len", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty + "00" * 8}})
+case("ca-e-uninit", B, [("pfl3", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1)], bytes([19]))
+case("ca-e-tiny", B, R19, bytes([19]), over={"pfl1": {"data": "5046"}})
+case("ca-e-empty", B, R19, bytes([19]), over={"pfl1": {"data": ""}})
+case("ca-e-foreign", B, R19, bytes([19]), over={"pfl1": {"owner": "11" * 32, "data": pEmpty}})
+case("ca-e-same", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}}, metas=setm(2, "pfl1"))
+case("ca-e-dest-acc0", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}}, metas=setm(1, "t1Tok"))
+case("ca-e-nosig", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}, "trader1": {"signer": False}})
+case("ca-e-ro", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty, "writable": False}})
+case("ca-e-ro-dest", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}, "t1Tok": {"writable": False}})
+case("ca-e-2acc", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}}, drop=2)
+mDrained = patch(patch(patch(B["mkt"]["data"], 4, b"\x02"), 184, u64(0)), 400, u64(0))
+R19m = [("mkt", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1)]
+case("ca-ok-mkt", B, R19m, bytes([19]), over={"mkt": {"data": mDrained}})
+case("ca-e-mkt-ins", B, R19m, bytes([19]), over={"mkt": {"data": patch(B["mkt"]["data"], 4, b"\x02")}})
+case("ca-e-mkt-active", B, R19m, bytes([19]), over={"mkt": {"data": patch(mDrained, 4, b"\x01")}})
+case("ca-e-mkt-len", B, R19m, bytes([19]), over={"mkt": {"data": mDrained + "0000"}})
+case("ca-e-dex", B, [("dex", 0, 1), ("trader1", 1, 0), ("t1Tok", 0, 1)], bytes([19]))
+case("ca-e-dest-ovf", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}, "t1Tok": {"lamports": 2**64 - 5000000}})
+case("ca-ee-same-nosig", B, R19, bytes([19]), over={"pfl1": {"data": pEmpty}, "trader1": {"signer": False}}, metas=setm(2, "pfl1"))
+case("ca-ee-pfl-owner-cap", B, [("pfl1", 0, 1), ("trader2", 1, 0), ("t1Tok", 0, 1)], bytes([19]))
+
+# ---- Op 22 SetPortfolioMatcher
+R22 = [("pfl1", 0, 1), ("trader1", 1, 0)]
+case("sm-ok-set", B, R22 + [("mkt", 0, 0)], bytes([22]))
+case("sm-ok-clear", T, R22, bytes([22]), over={"pfl1": {"data": patch(T["pfl1"]["data"], 112, b"\x05" * 32)}})
+case("sm-e-dup", B, R22, bytes([22]), metas=lambda m: m + ["pfl1"])
+case("sm-e-dup1", B, R22, bytes([22]), metas=lambda m: m + ["trader1"])
+case("sm-e-owner", B, [("pfl1", 0, 1), ("trader2", 1, 0)], bytes([22]))
+case("sm-e-nosig", B, R22, bytes([22]), over={"trader1": {"signer": False}})
+case("sm-e-ro", B, R22, bytes([22]), over={"pfl1": {"writable": False}})
+case("sm-e-magic", B, R22, bytes([22]), over={"pfl1": {"data": patch(B["pfl1"]["data"], 0, b"\x00")}})
+case("sm-e-1acc", B, R22, bytes([22]), drop=1)
+case("sm-ee-ro-owner", B, [("pfl1", 0, 0), ("trader2", 1, 0)], bytes([22]))
+
+# ---- dispatch
+R0 = [("dex", 0, 1)]
+for op in [1, 3, 15, 18, 20, 26, 255]:
+    case(f"disp-e-op{op}", B, R0, bytes([op]))
+case("disp-e-empty", B, R0, b"")
+
+json.dump({"features": "simd0460", "cases": C}, open(sys.argv[2], "w"), indent=1)
+print(len(C), "cases")
