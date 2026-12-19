@@ -3,7 +3,10 @@
 -- depth and r2..r5 stay free), which is the liveness contract that lets these local rewrites drop
 -- spills:
 --   * `bin op a b` with b a literal or a local: r2 := b directly (no spill of a, no reload);
---   * otherwise `cv`'s shape over the optimized operands.
+--   * otherwise `cv`'s shape over the optimized operands;
+--   * a header field (data length, lamports, signer, writable) of an account known present, and
+--     account data at a literal offset known in bounds: r2 := table[i]; one load (no account-count
+--     guard, no bounds test).
 -- The operands of a binary operation (`opnds`, ending with r1 = a, r2 = b) are a block of their
 -- own, so `Opt.Fast` can also branch on a comparison directly (compare-and-branch).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
@@ -24,7 +27,7 @@ from svm.sBPF.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-sa
 from svm.sBPF.Prog use Op, Val, Loc, ev, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin
 from svm.sBPF.Compile use cv, opc, ldi, NACCB, IXLENB, TMPB
 from svm.sBPF.Correct use WfX, CfgOk, wfV, isW, Pre, PostV, FailV, RS, XY, cv-ok, and-l, and-r, lt-of, ev-lt, ev-bin, ev-bin-erra, ev-bin-errb, opc-ok, spec-stf, spec-ldf, spec-alu, rs-reg
-from svm.sBPF.Opt.Facts use Fact, FOk
+from svm.sBPF.Opt.Facts use Fact, FOk, fN, fL, holds, known, known-ok
 
 unfoldable pub simple : Val → Bool
 simple (lit n) = true
@@ -41,8 +44,25 @@ ldB v = []
 abbrev pub opG : List Insn → List Insn → ℕ → List Insn
 opG A B d = A ++ (stx 8 10 1 (61440 + (TMPB + 8 * d)) ∷ (B ++ (alu64 amov 2 (reg 1) ∷ (ldx 8 1 10 (61440 + (TMPB + 8 * d)) ∷ []))))
 
+-- r2 := the slot of account i (no count guard); r1 := w bytes at p in it
+abbrev pub hdrF : ℕ → ℕ → ℕ → List Insn
+hdrF i w p = ldx 8 2 10 (61440 + (svm.sBPF.Compile.TBLB + 8 * i)) ∷ (ldx w 1 2 p ∷ [])
+
+unfoldable pub fastR : List Fact → ℕ → ℕ → Val → Bool
+fastR F i w (lit n) = known F (fN (suc i)) && (known F (fL i (n + w)) && ltb (88 + n) 32768)
+fastR F i w o = false
+
+unfoldable pub litOf : Val → ℕ
+litOf (lit n) = n
+litOf v = 0
+
 unfoldable pub cvO : List Fact → Val → ℕ → List Insn
 cvO F (bin op a b) d = cond (simple b) (cvO F a d ++ ldB b) (opG (cvO F a d) (cvO F b (suc d)) d) ++ opc op
+cvO F (dat i w o) d = cond (fastR F i w o) (hdrF i w (88 + litOf o)) (cv (dat i w o) d)
+cvO F (dlen i) d = cond (known F (fN (suc i))) (hdrF i 8 80) (cv (dlen i) d)
+cvO F (lam i) d = cond (known F (fN (suc i))) (hdrF i 8 72) (cv (lam i) d)
+cvO F (signer i) d = cond (known F (fN (suc i))) (hdrF i 1 1) (cv (signer i) d)
+cvO F (writable i) d = cond (known F (fN (suc i))) (hdrF i 1 2) (cv (writable i) d)
 cvO F v d = cv v d
 
 -- the operands of `a op b`: r1 := a, r2 := b
@@ -144,8 +164,7 @@ opS-ok X C db L T op a b d o A wx co wf sb h iha =
          (ldB-ok X C db L T d b x (o + length A) (FailV X db L (bin op a b)) sb wb.2 (in-r C o A (ldB b) h))
          s e ((z.0, z.1), refl))
 
--- ==== THE EXPRESSION GENERATOR IS CORRECT (the statement of `cv-ok`, for `cvO F v d`), and its
--- operand blocks
+-- ---- the operand blocks
 pub opnds-ok : (X : Ctx) (C : Cfg) (F : List Fact) (op : Op) (a b : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ) → WfX X → CfgOk X C
   → wfV (bin op a b) d ≡ true → In C o (opnds F a b d)
   → ((o2 : ℕ) → In C o2 (cvO F a d) → (T2 : ℕ → ℕ) → Spec C o2 (cvO F a d) (Pre X db L T2 d) (PostV X db L T2 d a) (FailV X db L a))
@@ -163,9 +182,89 @@ opnds-ok X C F op a b d o db L T wx co wf h iha ihb = go (simple b) refl h
       opG-ok X C db L T op a b d o A (cvO F b (suc d)) wx co wf h2 (iha o (in-l C o A rest h2) T)
         (λ T'. ihb (o + length A + 1) (in-l C (o + length A + 1) (cvO F b (suc d)) tail (in-r C (o + length A) [ stx 8 10 1 (61440 + (TMPB + 8 * d)) ] _ (in-r C o A rest h2))) T')
 
+-- ---- reads of an account known present
+-- r2 := account i's table entry (i known passed)
+pub tbl-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d i o : ℕ) (R : St → Type 0) → i < 64 → i < nAccs X.ix
+  → In C o [ ldx 8 2 10 (61440 + (svm.sBPF.Compile.TBLB + 8 * i)) ]
+  → Spec C o [ ldx 8 2 10 (61440 + (svm.sBPF.Compile.TBLB + 8 * i)) ] (Pre X db L T d)
+      (λ t. Pre X db L T d t × (t.regs 2 ≡ svm.sBPF.Sim.tblv X i)) R
+tbl-ok X C db L T d i o R il hi h =
+  spec-ldf X C db L o 2 (svm.sBPF.Compile.TBLB + 8 * i) _ _ _ (omega il) h (λ s p.
+    (p.0, ((rep-reg X db L s (suc s.pc) 2 _ (λ z. absurd omega) p.0, p.1), setR-same s.regs 2 _ ∙ p.0.4.2 i il hi)))
+
+-- a header field
+pub hdrF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o i w p : ℕ) (v : Val) (R : St → Type 0) → WfX X → CfgOk X C
+  → i < 64 → i < nAccs X.ix → p + w ≤ 88 → In C o (hdrF i w p)
+  → (svm.sBPF.Sim.Same X.db0 db → ev (envOf X) db L v ≡ ok (rd w (image X.ix db) (slotAddr X.ix db (svm.sBPF.Correct.fi X i) + p)))
+  → Spec C o (hdrF i w p) (Pre X db L T d) (PostV X db L T d v) R
+hdrF-ok X C db L T d o i w p v R wx co il hi pb h evo =
+  let c0 : List Insn = [ ldx 8 2 10 (61440 + (svm.sBPF.Compile.TBLB + 8 * i)) ] in
+  let c1 : List Insn = [ ldx w 1 2 p ] in
+  spec-seq C o c0 c1 _ _ _ _ (tbl-ok X C db L T d i o R il hi (in-l C o c0 c1 h))
+    (svm.sBPF.Correct.spec-hdrld X C db L (o + 1) w 1 p i _ _ _ wx co pb (in-r C o c0 c1 h) (λ s q.
+       (q.0.0, hi, q.1, (rep-reg X db L s (suc s.pc) 1 _ (λ z. absurd omega) q.0.0, q.0.1, evo q.0.0.5 ∙ ap ok (sym (setR-same s.regs 1 _))))))
+
+-- account data at a literal offset known in bounds
+pub datF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o i w n : ℕ) (R : St → Type 0) → WfX X → CfgOk X C
+  → i < 64 → i < nAccs X.ix → isW w ≡ true → 88 + n < 32768 → n + w ≤ length (X.db0 (key X.ix i)).bytes → In C o (hdrF i w (88 + n))
+  → Spec C o (hdrF i w (88 + n)) (Pre X db L T d) (PostV X db L T d (dat i w (lit n))) R
+datF-ok X C db L T d o i w n R wx co il hi ww nl lw h =
+  let ix = X.ix in
+  let j = svm.sBPF.Correct.fi X i in
+  let sa = slotAddr ix X.db0 j in
+  let c0 : List Insn = [ ldx 8 2 10 (61440 + (svm.sBPF.Compile.TBLB + 8 * i)) ] in
+  let c1 : List Insn = [ ldx w 1 2 (88 + n) ] in
+  spec-seq C o c0 c1 _ _ _ _ (tbl-ok X C db L T d i o R il hi (in-l C o c0 c1 h))
+    (svm.sBPF.Correct.spec-ldin C (o + 1) w 1 2 (88 + n) _ _ _ (in-r C o c0 c1 h) (λ s q.
+       let f = svm.sBPF.Layout.first-of ix i hi in
+       let si = svm.sBPF.Layout.slot-in ix X.db0 j f.0 f.2 in
+       let li = svm.sBPF.Layout.length-image ix X.db0 in
+       let sm = q.0.0.5 in
+       let k = key ix i in
+       let ln0 : length (X.db0 k).bytes ≡ length (X.db0 (key ix j)).bytes = ap (λ kk. length (X.db0 kk).bytes) (sym f.1) in
+       let lwd : n + w ≤ length (db k).bytes = rw ((sm k).0) lw in
+       (q.0.0.0, sa, q.1, nl, omega (si, li, wx.1, lw, ln0),
+        rw (q.0.0.3, svm.sBPF.Correct.len-image-eq X db sm) (omega (si, li, lw, ln0)),
+        co _ w false ∙ rw (let e : sa + (88 + n) ≡ sa + 88 + n = omega in e)
+          (svm.sBPF.Layout.inOk-data ix X.db0 ix.prog j n w false f.0 f.2 (omega (lw, ln0)) (λ z. absurd cc)),
+        (rep-reg X db L s (suc s.pc) 1 (rd w s.mem.input (sa + (88 + n))) (λ z. absurd omega) q.0.0, q.0.1,
+         svm.sBPF.Correct.ev-dat X db L i w (lit n) n (unfold ev in refl) hi
+           ∙ svm.sBPF.Correct.cond-t (leb (n + w) (length (db k).bytes)) (ok (svm.Account.fld w db k n)) (err svm.sBPF.Prog.E_SMALL) ((leb-eq-true_iff (n + w) _).1 lwd)
+           ∙ ap ok (sym (setR-same s.regs 1 _ ∙ rw (q.0.0.3, ← svm.sBPF.Correct.sa-eq X db j sm,
+                 let e : slotAddr ix db j + (88 + n) ≡ svm.Serial.dataAddr ix db j + n = unfold svm.Serial.dataAddr in omega in e)
+               (svm.Serial.rd-data ix db j w n f.0 f.2 (rw f.1 lwd) ∙ ap (λ kk. svm.Account.fld w db kk n) f.1)))))))
+
+pub hdrO-ok : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (i w p : ℕ) (v : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ)
+  → wfV v d ≡ true → i < 64 → p + w ≤ 88 → (c : Bool) → known F (fN (suc i)) ≡ c → In C o (cond c (hdrF i w p) (cv v d))
+  → (i < nAccs X.ix → svm.sBPF.Sim.Same X.db0 db → ev (envOf X) db L v ≡ ok (rd w (image X.ix db) (slotAddr X.ix db (svm.sBPF.Correct.fi X i) + p)))
+  → Spec C o (cond c (hdrF i w p) (cv v d)) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
+hdrO-ok X C F wx co f i w p v d o db L T wf il pb true e h evo =
+  let hi : i < nAccs X.ix = omega (known-ok X F (fN (suc i)) e f) in
+  hdrF-ok X C db L T d o i w p v _ wx co il hi pb h (evo hi)
+hdrO-ok X C F wx co f i w p v d o db L T wf il pb false e h evo = cv-ok X C v d o wx co wf h db L T
+
+pub datF-case : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (i w : ℕ) (ov : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ)
+  → wfV (dat i w ov) d ≡ true → fastR F i w ov ≡ true → In C o (hdrF i w (88 + litOf ov))
+  → Spec C o (hdrF i w (88 + litOf ov)) (Pre X db L T d) (PostV X db L T d (dat i w ov)) (FailV X db L (dat i w ov))
+unfolding fastR litOf wfV
+datF-case X C F wx co f i w (lit n) d o db L T wf fr h =
+  let f1 = and-r {a = known F (fN (suc i))} fr in
+  let hi : i < nAccs X.ix = omega (known-ok X F (fN (suc i)) (and-l fr) f) in
+  let lw : n + w ≤ length (X.db0 (key X.ix i)).bytes = known-ok X F (fL i (n + w)) (and-l f1) f in
+  let nl : 88 + n < 32768 = lt-of (and-r {a = known F (fL i (n + w))} f1) in
+  datF-ok X C db L T d o i w n _ wx co (lt-of (and-l wf)) hi (and-l (and-r {a = ltb i 64} wf)) nl lw h
+datF-case X C F wx co f i w ov d o db L T wf fr h = absurd cc
+
+pub datO-ok : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (i w : ℕ) (ov : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ)
+  → wfV (dat i w ov) d ≡ true → (c : Bool) → fastR F i w ov ≡ c → In C o (cond c (hdrF i w (88 + litOf ov)) (cv (dat i w ov) d))
+  → Spec C o (cond c (hdrF i w (88 + litOf ov)) (cv (dat i w ov) d)) (Pre X db L T d) (PostV X db L T d (dat i w ov)) (FailV X db L (dat i w ov))
+datO-ok X C F wx co f i w ov d o db L T wf true e h = datF-case X C F wx co f i w ov d o db L T wf e h
+datO-ok X C F wx co f i w ov d o db L T wf false e h = cv-ok X C (dat i w ov) d o wx co wf h db L T
+
+-- ==== THE EXPRESSION GENERATOR IS CORRECT (the statement of `cv-ok`, for `cvO F v d`)
 pub cvO-ok : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (v : Val) (d o : ℕ) → wfV v d ≡ true
   → In C o (cvO F v d) → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cvO F v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
-unfolding cvO
+unfolding cvO wfV
 cvO-ok X C F wx co f (bin op a b) d o wf h db L T =
   let wb = svm.sBPF.Correct.wf-bin op a b d wf in
   let Oc : List Insn = opnds F a b d in
@@ -179,4 +278,26 @@ cvO-ok X C F wx co f (bin op a b) d o wf h db L T =
          (λ t p. p.0)
          (spec-hyp C (o + length Oc) (opc op) _ _ _ ((ev (envOf X) db L a ≡ ok x) × (ev (envOf X) db L b ≡ ok y) × (x < U64) × (y < U64)) (λ fy.
             opc-ok X C db L T d (o + length Oc) op x y (FailV X db L (bin op a b)) fy.2 fy.3 (in-r C o Oc (opc op) h))))))
+cvO-ok X C F wx co f (dat i w ov) d o wf h db L T = datO-ok X C F wx co f i w ov d o db L T wf (fastR F i w ov) refl h
+cvO-ok X C F wx co f (dlen i) d o wf h db L T =
+  hdrO-ok X C F wx co f i 8 80 (dlen i) d o db L T wf (lt-of wf) omega (known F (fN (suc i))) refl h (λ hi sm.
+    let fo = svm.sBPF.Layout.first-of X.ix i hi in
+    unfold ev in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
+      ∙ ap ok (sym (svm.Serial.rd-datalen X.ix db (svm.sBPF.Correct.fi X i) fo.0 fo.2 (rw fo.1 (omega (svm.sBPF.Correct.dlen-lt X db i wx sm hi))) ∙ ap (λ k. length (db k).bytes) fo.1)))
+cvO-ok X C F wx co f (lam i) d o wf h db L T =
+  hdrO-ok X C F wx co f i 8 72 (lam i) d o db L T wf (lt-of wf) omega (known F (fN (suc i))) refl h (λ hi sm.
+    let fo = svm.sBPF.Layout.first-of X.ix i hi in
+    unfold ev in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
+      ∙ ap ok (sym (svm.Serial.rd-lamports X.ix db (svm.sBPF.Correct.fi X i) fo.0 fo.2 (sm _).3 ∙ ap (λ k. (db k).lamports) fo.1)))
+cvO-ok X C F wx co f (signer i) d o wf h db L T =
+  hdrO-ok X C F wx co f i 1 1 (signer i) d o db L T wf (lt-of wf) omega (known F (fN (suc i))) refl h (λ hi sm.
+    let fo = svm.sBPF.Layout.first-of X.ix i hi in
+    unfold ev in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
+      ∙ ap ok (sym (svm.Serial.rd-signer X.ix db (svm.sBPF.Correct.fi X i) fo.0 fo.2 ∙ rw (svm.sBPF.Correct.isSigner-first X.ix i hi) (unfold svm.sBPF.Prog.b2n in refl))))
+cvO-ok X C F wx co f (writable i) d o wf h db L T =
+  hdrO-ok X C F wx co f i 1 2 (writable i) d o db L T wf (lt-of wf) omega (known F (fN (suc i))) refl h (λ hi sm.
+    let fo = svm.sBPF.Layout.first-of X.ix i hi in
+    unfold ev in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
+      ∙ ap ok (sym (svm.sBPF.Layout.rd-writable X.ix db (svm.sBPF.Correct.fi X i) fo.0 fo.2 ∙ rw (svm.sBPF.Correct.isWritable-first X.ix i hi) (unfold svm.sBPF.Prog.b2n in refl))))
 cvO-ok X C F wx co f v d o wf h db L T = cv-ok X C v d o wx co wf h db L T
+
