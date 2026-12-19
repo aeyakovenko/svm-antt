@@ -800,3 +800,61 @@ cpy-ok X C db L i o A q R wx co sm hi ol cc lb wa h =
         rw (z.3, svm.Bytes.length-wr 8 M2 (sa + (104 + o)) w2, svm.Bytes.length-wr 8 M1 (sa + (96 + o)) w1, svm.Bytes.length-wr 8 M0 d w0, lM0) (omega (si, li, lb, ln)),
         rw (let e : 112 + o ≡ 88 + o + 8 * 3 = omega in e) (stok 3 omega),
         (z.0.0, z.0.1, z.0.2, rw (z.3, z.2) fin, z.0.3, same-put X db 32 k o x z.0.4, z.0.5))))))))))
+
+abbrev pub wkT : ℕ → ℕ → List Insn
+wkT i o = svm.Sbf.Compile.accAddr i ++ (svm.Sbf.Compile.chg ++ (ldx 8 3 2 80 ∷ (gblk svm.Sbf.Isa.jge 3 (imm (o + 32)) svm.Sbf.Prog.E_SMALL ++ cpyT o)))
+
+pub wkey-tail : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (i o A q : ℕ) → WfX X → CfgOk X C → svm.Sbf.Sim.Same X.db0 db → i < 64 → o + 120 < 32768
+  → WordsOk X A → In C q (wkT i o)
+  → Spec C q (wkT i o) (λ s. Rep X db L s × (s.regs 5 ≡ MMI + A))
+      (λ t. (r : PS) × (WD X db L i 32 o (rd 32 (image X.ix db) A) ≡ ok r) × Rep X r.0 r.1 t)
+      (λ t. (t.stat ≡ halted) × (WD X db L i 32 o (rd 32 (image X.ix db) A) ≡ err (t.regs 0)))
+unfolding setR
+wkey-tail X C db L i o A q wx co sm il ol wa h =
+  let ix = X.ix in
+  let S = svm.Sbf.Prog.E_SMALL in
+  let x = rd 32 (image X.ix db) A in
+  let AA : List Insn = svm.Sbf.Compile.accAddr i in
+  let G : List Insn = svm.Sbf.Compile.chg in
+  let c0 : List Insn = [ ldx 8 3 2 80 ] in
+  let g1 : List Insn = gblk svm.Sbf.Isa.jge 3 (imm (o + 32)) S in
+  let CP : List Insn = cpyT o in
+  let r1 : List Insn = g1 ++ CP in let r0 : List Insn = c0 ++ r1 in let rG : List Insn = G ++ r0 in
+  let qG = q + length AA in let q0 = qG + length G in
+  let len : ℕ = length (db (key ix i)).bytes in
+  let E : St → Type 0 = λ t. t.regs 5 ≡ MMI + A in
+  let E' : St → Type 0 = λ t. E t × (i < nAccs ix) in
+  let B : St → Type 0 = λ t. Rep X db L t × E' t × (t.regs 2 ≡ svm.Sbf.Sim.tblv X i) × (canCh X db i ≡ true) in
+  let hG = in-r C q AA rG h in let h0 = in-r C qG G r0 hG in let h1 = in-r C q0 c0 r1 h0 in
+  spec-seq C q AA rG _ (λ t. Rep X db L t × E t × (svm.Sbf.Prog.accChk ix i ≡ ok (key ix i)) × (t.regs 2 ≡ svm.Sbf.Sim.tblv X i)) _ _
+    (spec-mono C q AA _ _ _ _ _ _ (λ s z. z) (λ t z. z) (λ t z. (z.0, wd-acc-err X db L i 32 o x (t.regs 0) z.1))
+      (svm.Sbf.Correct.acc-ok X C db L E i q il ((λ s p2 v2 e. e), (λ s p2 e. e), (λ s p2 v2 e. e)) (in-l C q AA rG h)))
+  (spec-seq C qG G r0 _ B _ _
+    (spec-mono C qG G (λ s. (Rep X db L s × E' s × (s.regs 2 ≡ svm.Sbf.Sim.tblv X i)) × (i < nAccs ix)) _ _ _ _ _
+       (λ s z. let hi = (svm.Sbf.Correct.accChk-inv ix i (key ix i) z.2).0 in ((z.0, (z.1, hi), z.3), hi))
+       (λ t z. z.0)
+       (λ t z. (z.0.0, wd-imm X db L i 32 o x z.1 z.0.2 ∙ ap err (sym z.0.1)))
+       (spec-hyp C qG G _ _ _ (i < nAccs ix) (λ hi.
+          chg-ok X C db L E' i qG wx co ((λ s p r v c e. ((setR-15 s.regs r v c).1 ∙ e.0, e.1)), (λ s p e. e), (λ s p v e. e)) hi (in-l C qG G r0 hG))))
+  (spec-seq C q0 c0 r1 _ (λ t. B t × (t.regs 3 ≡ len)) _ _
+    (svm.Sbf.Correct.spec-hdrld X C db L q0 8 3 80 i _ _ _ wx co omega (in-l C q0 c0 r1 h0) (λ s z.
+       let hi = z.1.1 in let f = svm.Sbf.Layout.first-of ix i hi in
+       (z.0, hi, z.2, ((rep-reg X db L s (suc s.pc) 3 (rd 8 (image ix db) (slotAddr ix db (svm.Sbf.Correct.fi X i) + 80)) (λ c. absurd omega) z.0, z.1, z.2, z.3),
+         setR-same s.regs 3 _ ∙ svm.Serial.rd-datalen ix db (svm.Sbf.Correct.fi X i) f.0 f.2 (rw f.1 (omega (svm.Sbf.Correct.dlen-lt X db i wx z.0.5 hi)))
+           ∙ ap (λ k. length (db k).bytes) f.1))))
+  (spec-seq C (q0 + 1) g1 CP _ (λ t. B t × (o + 32 ≤ len)) _ _
+    (spec-guard C (q0 + 1) svm.Sbf.Isa.jge 3 (imm (o + 32)) S _ _ _ (in-l C (q0 + 1) g1 CP h1) (λ s e z.
+       let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jge (s.regs 3) (svm.Sbf.Isa.operand s.regs (imm (o + 32))) ≡ leb (o + 32) len =
+         unfold svm.Sbf.Isa.operand in rw (svm.Sbf.Correct.sext32-small (o + 32) omega, z.1) (svm.Sbf.Correct.cnd-jge _ _) in
+       (z.0.0.0, z.0.0.1, (λ c. (z.0, svm.Sbf.Correct.leb-t (sym ci ∙ c))),
+        (λ c. (refl, wd-cond X db L i 32 o x z.0.1.1 z.0.3 ∙ svm.Sbf.Correct.cond-f _ _ _ (sym ci ∙ c) ∙ ap err (sym (setR-same s.regs 0 _)))))))
+    (let F : Type 0 = (i < nAccs ix) × (canCh X db i ≡ true) × (o + 32 ≤ len) in
+     let R' : St → Type 0 = λ t. (t.stat ≡ halted) × (WD X db L i 32 o x ≡ err (t.regs 0)) in
+     spec-mono C (q0 + 1 + 4) CP (λ s. (Rep X db L s × E s × (s.regs 2 ≡ svm.Sbf.Sim.tblv X i)) × F) _
+       (λ t. Rep X (svm.Account.put 32 db (key ix i) o x) L t × F) _ (λ t. R' t × F) _
+       (λ s z. ((z.0.0, z.0.1.0, z.0.2), (z.0.1.1, z.0.3, z.1)))
+       (λ t z. ((svm.Account.put 32 db (key ix i) o x, L),
+          wd-cond X db L i 32 o x z.1.0 z.1.1 ∙ svm.Sbf.Correct.cond-t _ _ _ ((native.Bool.leb-eq-true_iff (o + 32) len).1 z.1.2), z.0))
+       (λ t z. z.0)
+       (spec-hyp C (q0 + 1 + 4) CP _ _ R' F (λ f.
+          cpy-ok X C db L i o A (q0 + 1 + 4) R' wx co sm f.0 ol f.1 f.2 wa (in-eq C _ (q0 + 1 + 4) CP (in-r C (q0 + 1) g1 CP h1) omega)))))))
