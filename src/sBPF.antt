@@ -18,3 +18,5 @@ pub mod Oracle
 pub mod MulDiv
 pub mod Ins
 pub mod Opt
+pub mod InsSpec
+pub mod InsBridge

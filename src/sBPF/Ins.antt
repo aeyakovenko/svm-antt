@@ -127,8 +127,8 @@ closeP = seqs
   , wlam 0 (lit 0) ]
 
 -- ---- Op 5 CancelWithdraw. Accounts: 0 receipt (W), 1 owner (S). Data [5].
-unfoldable pub cancelP : Prog
-cancelP = seqs
+abbrev pub cancelL : List Prog
+cancelL =
   [ req (vle (lit 2) nacc) E_KEYS
   , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
   , req (writable 0) E_ACCDATA
@@ -143,6 +143,9 @@ cancelP = seqs
   , wfld 0 8 (lit 96) (lit 0)
   , wfld 0 8 (lit 120) (lit 0)
   , wfld 0 8 (lit 104) (loc L_SLOT) ]
+
+unfoldable pub cancelP : Prog
+cancelP = seqs cancelL
 
 -- ---- Op 4 RequestWithdraw. Accounts: 0 pool, 1 receipt (W), 2 owner (S), 3 mkt. Data [4, shares u64].
 -- The pool kind (byte 5 of account 0, if present) is peeked first, as `peekPoolKind`.
