@@ -163,8 +163,17 @@ antt-rt's Runtime and the Opt modules).
 * M3 compiler, ELF, emit tool, LiteSVM harness, differential tests: done.
 * M4 correctness: done (`compile-ok`), full one-time proof.
 * Host interface: stateful (`CfgH H`, `StH H`, `SysRes H`); proofs at `H = One`. antt-rt supplies the runtime host.
-* Pilot (InsuranceModule ops 3/4/5): compiled, ABI-identical, LiteSVM-tested (below). Next: the bridge to
-  percolator-antt's model, then CPI and ops 0-2.
+* Pilot (InsuranceModule ops 3/4/5): certified bytes (`ins-certified`), events included, 102/104 LiteSVM
+  cases identical to the r16 Lean binary (the 2 differences are Lean-side). Link 1 of the chain for
+  percolator-antt to host: `tools/sbpf/perc/InsBin.antt`.
+* SIMD-0460 fault rule: tested against LiteSVM (`tools/sbpf/simd0460-test`, `sBPF.FaultTest`).
+* Next: CPI (ops 1/2 Deposit / Withdraw via Core 8/9/24/25 + SPL), then op 0 (InitPool; no percolator-antt
+  model yet, so tested but not certified). Plan:
+  (a) the harness loads callees (`programs`; done);
+  (b) Deposit/Withdraw fixtures from a setup run through the Lean binaries (svm-runner's boring_tests);
+  (c) `cpi` in Prog with semantics `svm.Cpi.invoke e.callee …`, compiled to sol_invoke_signed_c;
+  (d) its proof. The callee is assumed to keep lengths, owners and executable flags, a CpiOk host clause is
+      stated via Runtime.CpiDecode, and a callee failure becomes a faulted outcome of compile-ok.
 * The oracle adapter (InitAdapter only, `src/sBPF/Oracle.antt`) is parked: 33/33 cases agree with
   frozen-85709e4 `oracle_adapter.so`; 24,960 B vs 25,152 B.
 
