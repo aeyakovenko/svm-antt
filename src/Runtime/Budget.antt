@@ -1,0 +1,106 @@
+-- The compute budget (Agave 4.3.2: solana-program-runtime execution_budget.rs, invoke_context.rs
+-- `ComputeMeter`; solana-compute-budget-instruction compute_budget_instruction_details.rs):
+--   * ONE meter per transaction, shared by every top-level instruction and every CPI, starting at
+--     the transaction's limit: SetComputeUnitLimit's value, else 200000 per non-builtin (or
+--     migrated builtin) instruction + 3000 per other builtin instruction, capped at 1400000;
+--   * a syscall charge larger than what remains fails with ComputationalBudgetExceeded;
+--   * every executed sBPF instruction costs 1; running out there is ExceededMaxInstructions,
+--     which surfaces as ProgramFailedToComplete (and, with `deplete_cu_meter_on_vm_failure`,
+--     SIMD-0182, live, drains the meter);
+--   * syscall costs below (`SVMTransactionExecutionCost::default`).
+-- Proved: a sequence of charges succeeds exactly when their sum fits the meter, and then leaves
+-- the meter minus the sum (`charges-ok`, `charges-fit`): the interface a liveness proof uses to
+-- carry a CU bound.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Res, ok, err, bind
+from svm.Runtime.Err use COMPUTATIONAL_BUDGET_EXCEEDED
+
+abbrev pub MAX_COMPUTE_UNIT_LIMIT : ℕ
+MAX_COMPUTE_UNIT_LIMIT = 1400000
+abbrev pub DEFAULT_INSTRUCTION_LIMIT : ℕ
+DEFAULT_INSTRUCTION_LIMIT = 200000
+abbrev pub BUILTIN_INSTRUCTION_LIMIT : ℕ
+BUILTIN_INSTRUCTION_LIMIT = 3000
+
+-- syscall costs
+abbrev pub INVOKE_UNITS : ℕ
+INVOKE_UNITS = 946
+abbrev pub CREATE_PROGRAM_ADDRESS_UNITS : ℕ
+CREATE_PROGRAM_ADDRESS_UNITS = 1500
+abbrev pub LOG_64_UNITS : ℕ
+LOG_64_UNITS = 100
+abbrev pub SYSCALL_BASE_COST : ℕ
+SYSCALL_BASE_COST = 100
+abbrev pub SYSVAR_BASE_COST : ℕ
+SYSVAR_BASE_COST = 100
+abbrev pub CPI_BYTES_PER_UNIT : ℕ
+CPI_BYTES_PER_UNIT = 250
+abbrev pub MEM_OP_BASE_COST : ℕ
+MEM_OP_BASE_COST = 10
+abbrev pub SHA256_BASE_COST : ℕ
+SHA256_BASE_COST = 85
+
+abbrev pub max2 : ℕ → ℕ → ℕ
+max2 a b = cond (leb a b) b a
+
+-- mem ops (memcpy / memmove / memset / memcmp of n bytes): max(10, n / 250)
+abbrev pub memOpCost : ℕ → ℕ
+memOpCost n = max2 MEM_OP_BASE_COST (n / CPI_BYTES_PER_UNIT)
+
+-- a sysvar getter of a `size`-byte sysvar (Clock: 40)
+abbrev pub sysvarCost : ℕ → ℕ
+sysvarCost size = SYSVAR_BASE_COST + size
+
+-- sol_set_return_data of n bytes (charged before the 1024-byte check)
+abbrev pub setReturnCost : ℕ → ℕ
+setReturnCost n = n / CPI_BYTES_PER_UNIT + SYSCALL_BASE_COST
+
+-- sol_log_ of n bytes
+abbrev pub logCost : ℕ → ℕ
+logCost n = max2 SYSCALL_BASE_COST n
+
+-- the transaction's limit: requested (`some`), else the default by instruction kinds
+unfoldable pub txLimit : Bool → ℕ → ℕ → ℕ → ℕ
+txLimit requested req nonBuiltin builtin = let l = cond requested req (nonBuiltin * DEFAULT_INSTRUCTION_LIMIT + builtin * BUILTIN_INSTRUCTION_LIMIT) in
+  cond (leb l MAX_COMPUTE_UNIT_LIMIT) l MAX_COMPUTE_UNIT_LIMIT
+
+-- one charge
+unfoldable pub charge : ℕ → ℕ → Res ℕ
+charge m c = cond (ltb m c) (err COMPUTATIONAL_BUDGET_EXCEEDED) (ok (m - c))
+
+pub ok-inj : {A : Type 0} {a b : A} → ok a ≡ ok b → a ≡ b
+ok-inj h = cc
+
+-- a sequence of charges
+unfoldable pub charges : ℕ → List ℕ → Res ℕ
+charges m [] = ok m
+charges m (c ∷ cs) = bind (charge m c) (λ m'. charges m' cs)
+
+unfoldable pub total : List ℕ → ℕ
+total [] = 0
+total (c ∷ cs) = c + total cs
+
+-- the meter after successful charges is the start minus their total, and the total fit
+pub charges-ok : (m : ℕ) (cs : List ℕ) (m' : ℕ) → charges m cs ≡ ok m' → (total cs ≤ m) × (m' + total cs ≡ m)
+unfolding charges total charge
+charges-ok m [] m' h = let e : m ≡ m' = ok-inj h in (omega, rw e omega)
+charges-ok m (c ∷ cs) m' h = go (ltb m c) refl (charges-ok (m - c) cs m')
+  where
+    go : (t : Bool) → ltb m c ≡ t → (charges (m - c) cs ≡ ok m' → (total cs ≤ m - c) × (m' + total cs ≡ m - c)) → (c + total cs ≤ m) × (m' + (c + total cs) ≡ m)
+    go true t ih = absurd (let h2 = rw t at h in cc)
+    go false t ih = let r = ih (rw t at h) in
+      let lc : c ≤ m = (ltb-eq-false_iff m c).0 t in (omega (r.0, r.1, lc), omega (r.0, r.1, lc))
+
+-- CHARGES THAT FIT SUCCEED: a run whose charges total at most the meter never fails on CU
+pub charges-fit : (m : ℕ) (cs : List ℕ) → total cs ≤ m → charges m cs ≡ ok (m - total cs)
+unfolding charges total charge
+charges-fit m [] h = ap ok omega
+charges-fit m (c ∷ cs) h = go (ltb m c) refl (charges-fit (m - c) cs omega)
+  where
+    go : (t : Bool) → ltb m c ≡ t → charges (m - c) cs ≡ ok (m - c - total cs) → bind (charge m c) (λ m'. charges m' cs) ≡ ok (m - (c + total cs))
+    go true t ih = absurd (let l : m < c = (ltb-eq-true_iff m c).0 t in omega)
+    go false t ih = rw (t, ih) (ap ok omega)
