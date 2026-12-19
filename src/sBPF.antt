@@ -27,3 +27,4 @@ pub mod Lift
 pub mod RtLift
 pub mod InsFull
 pub mod InsRt
+pub mod CpiEnc

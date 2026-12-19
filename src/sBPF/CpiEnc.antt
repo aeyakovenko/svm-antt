@@ -1,0 +1,222 @@
+-- THE CPI STRUCTURES IN THE FRAME: the code that cpInvoke runs before sol_invoke_signed_c writes
+-- lean-svm's SolInstruction / SolAccountMeta / SolAccountInfo / data / seed slices into the frame
+-- area from CPIB (disjoint from locals, temporaries and the account table: Rep is kept). Specs on the
+-- reference machine (lifted to the runtime host by svm.sBPF.Lift), stating the frame bytes written.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr
+from svm.Account use Db, Ix, key, nAccs, Res, ok, err
+from svm.Serial use image, slotAddr
+from svm.sBPF.Isa use Cfg, St, CfgH, StH, setR, U64, Insn, ldx, stx, st, alu64, amov, aadd, reg, imm
+from svm.sBPF.Hoare use Spec, In, spec-one, spec-seq, spec-mono, in-l, in-r
+from svm.sBPF.Correct use spec-alu
+from svm.sBPF.Sim use Ctx, Rep, TOP, MMI, rep-reg, setR-same, setR-other, tblv
+
+-- ---- frame stores of any width
+mod _ {H : Type 0} where
+  pub stw-frame : (X : Ctx) (C : CfgH H) (db : Db) (L : svm.sBPF.Prog.Loc) (s : StH H) (w r b : ℕ) → b + w ≤ 4096 → b < 4096 → Rep X db L s
+    → svm.sBPF.Isa.exec C s (stx w 10 r (61440 + b)) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr w s.mem.stack b (s.regs r) } }
+  stw-frame X C db L s w r b lt lb h =
+    svm.sBPF.Hoare.exec-stx C s w 10 r (61440 + b) _
+      (rw (h.2, svm.sBPF.Hoare.frame-addr b lb) (svm.sBPF.Hoare.store-stack C s.mem w b (s.regs r) (rw h.4.0 omega) omega))
+
+  pub sti-frame : (X : Ctx) (C : CfgH H) (db : Db) (L : svm.sBPF.Prog.Loc) (s : StH H) (w b v : ℕ) → b + w ≤ 4096 → b < 4096 → v < 2147483648 → Rep X db L s
+    → svm.sBPF.Isa.exec C s (st w 10 (61440 + b) v) ≡ record s { pc = suc s.pc; mem = record s.mem { stack = wr w s.mem.stack b v } }
+  sti-frame X C db L s w b v lt lb lv h =
+    svm.sBPF.Hoare.exec-st C s w 10 (61440 + b) v _
+      (rw (h.2, svm.sBPF.Hoare.frame-addr b lb, let e : svm.sBPF.Isa.sext32 v ≡ v = unfold svm.sBPF.Isa.sext32 in rw ((native.Bool.ltb-eq-true_iff v 2147483648).1 lv) refl in e)
+        (svm.sBPF.Hoare.store-stack C s.mem w b v (rw h.4.0 omega) omega))
+
+pub spec-stw : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (o w r b : ℕ) (P Q R : St → Type 0) → b + w ≤ 4096 → b < 4096
+  → In C o [ stx w 10 r (61440 + b) ]
+  → ((s : St) → P s → Rep X db L s × Q (record s { pc = suc s.pc; mem = record s.mem { stack = wr w s.mem.stack b (s.regs r) } }))
+  → Spec C o [ stx w 10 r (61440 + b) ] P Q R
+unfolding svm.sBPF.Isa.fetch
+spec-stw X C db L o w r b P Q R lt lb h k =
+  spec-one C o [ stx w 10 r (61440 + b) ] (stx w 10 r (61440 + b)) _ _ _ h omega refl (λ s e p.
+    let q = k s p in let ex = stw-frame X C db L s w r b lt lb q.0 in (q.0.0, rw ex (ap suc e ∙ omega), rw ex q.1))
+
+pub spec-sti : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (o w b v : ℕ) (P Q R : St → Type 0) → b + w ≤ 4096 → b < 4096 → v < 2147483648
+  → In C o [ st w 10 (61440 + b) v ]
+  → ((s : St) → P s → Rep X db L s × Q (record s { pc = suc s.pc; mem = record s.mem { stack = wr w s.mem.stack b v } }))
+  → Spec C o [ st w 10 (61440 + b) v ] P Q R
+unfolding svm.sBPF.Isa.fetch
+spec-sti X C db L o w b v P Q R lt lb lv h k =
+  spec-one C o [ st w 10 (61440 + b) v ] (st w 10 (61440 + b) v) _ _ _ h omega refl (λ s e p.
+    let q = k s p in let ex = sti-frame X C db L s w b v lt lb lv q.0 in (q.0.0, rw ex (ap suc e ∙ omega), rw ex q.1))
+
+-- account i's table entry is MMI + its slot address, below MMI + 2^32
+pub tbl-lt : (X : Ctx) (i : ℕ) → svm.sBPF.Correct.WfX X → i < nAccs X.ix → tblv X i < MMI + 4294967296
+tbl-lt X i wx hi =
+  let f = svm.sBPF.Layout.first-of X.ix i hi in
+  let si = svm.sBPF.Layout.slot-in X.ix X.db0 (svm.sBPF.Correct.fi X i) f.0 f.2 in
+  let li = svm.sBPF.Layout.length-image X.ix X.db0 in
+  unfold tblv in omega (si, li, wx.1)
+
+-- a frame store above the account table keeps Rep
+mod _ {H : Type 0} where
+  pub rep-stk : (X : Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (s : StH H) (p w b v : ℕ) → 2336 ≤ b → Rep X db L s
+    → Rep X db L (record s { pc = p; mem = record s.mem { stack = wr w s.mem.stack b v } })
+  rep-stk X db L s p w b v lb z = (z.0, z.1, z.2, z.3, svm.sBPF.Sim.frm-wr X L s.mem.stack w b v (inr lb) z.4, z.5, z.6)
+
+unfoldable pub resOk : Res ℕ → Bool
+resOk (ok a) = true
+resOk (err c) = false
+
+pub acc-lt : (ix : Ix) (i k : ℕ) → svm.sBPF.Prog.accChk ix i ≡ ok k → i < nAccs ix
+unfolding svm.sBPF.Prog.accChk resOk
+acc-lt ix i k e = svm.sBPF.Tail.by-cases (native.Bool.ltb i (nAccs ix))
+  (λ q. (native.Bool.ltb-eq-true_iff i (nAccs ix)).0 q)
+  (λ q. let ee : svm.sBPF.Prog.accChk ix i ≡ err svm.sBPF.Prog.E_KEYS = rw q refl in
+    let z : false ≡ true = ap resOk (sym ee ∙ e) in
+    absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) z svm.sBPF.Isa.u0))
+
+pub spec-cons : (C : Cfg) (q : ℕ) (x : Insn) (rest : List Insn) (P M Q R : St → Type 0) → In C q (x ∷ rest)
+  → (In C q [ x ] → Spec C q [ x ] P M R) → (In C (q + 1) rest → Spec C (q + 1) rest M Q R) → Spec C q (x ∷ rest) P Q R
+spec-cons C q x rest P M Q R h f g = spec-seq C q [ x ] rest P M Q R (f (in-l C q [ x ] rest h)) (g (in-r C q [ x ] rest h))
+
+-- account i's header byte(s) at p in the current image
+abbrev pub hv : Ctx → Db → ℕ → ℕ → ℕ → ℕ
+hv X db i w p = rd w (image X.ix db) (slotAddr X.ix db (svm.sBPF.Correct.fi X i) + p)
+
+-- the frame after meta j and info j of account i (flags w, g)
+abbrev pub metaW : Ctx → Db → ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ
+metaW X db j i w g st0 = let a = tblv X i in (wr 1 (wr 1 (wr 1 (wr 8 (wr 8 (wr 8 (wr 8 (wr 8 (wr 8 (wr 1 (wr 1 (wr 8 st0 (svm.sBPF.Compile.MTB + 16 * j) (a + 8)) ((svm.sBPF.Compile.MTB + 16 * j) + 8) w) ((svm.sBPF.Compile.MTB + 16 * j) + 9) g) (svm.sBPF.Compile.INB + 56 * j) (a + 8)) ((svm.sBPF.Compile.INB + 56 * j) + 8) (a + 72)) ((svm.sBPF.Compile.INB + 56 * j) + 16) (hv X db i 8 80)) ((svm.sBPF.Compile.INB + 56 * j) + 24) (a + 88)) ((svm.sBPF.Compile.INB + 56 * j) + 32) (a + 40)) ((svm.sBPF.Compile.INB + 56 * j) + 40) 0) ((svm.sBPF.Compile.INB + 56 * j) + 48) (hv X db i 1 1)) ((svm.sBPF.Compile.INB + 56 * j) + 49) (hv X db i 1 2)) ((svm.sBPF.Compile.INB + 56 * j) + 50) (hv X db i 1 3))
+
+-- ---- META j / INFO j OF ACCOUNT i (cpMeta): the account check, then the 16-byte SolAccountMeta
+-- (key address, writable, signer) and the 56-byte SolAccountInfo (key, lamports, data_len, data,
+-- owner addresses, rent epoch 0, signer / writable / executable bytes of the slot)
+pub cpMeta-ok : (X : Ctx) (C : Cfg) (db : Db) (L : svm.sBPF.Prog.Loc) (j i w g o : ℕ) (st0 : List ℕ) → svm.sBPF.Correct.WfX X → svm.sBPF.Correct.CfgOk X C
+  → i < 64 → j < 8 → w < 2147483648 → g < 2147483648 → In C o (svm.sBPF.Compile.cpMeta j i w g)
+  → Spec C o (svm.sBPF.Compile.cpMeta j i w g) (λ s. Rep X db L s × (s.mem.stack ≡ st0))
+      (λ t. Rep X db L t × (svm.sBPF.Prog.accChk X.ix i ≡ ok (key X.ix i)) × (t.mem.stack ≡ metaW X db j i w g st0))
+      (λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.accChk X.ix i ≡ err (t.regs 0)))
+cpMeta-ok X C db L j i w g o st0 wx co hi hj hw hg h =
+  let a = tblv X i in
+  let A : List Insn = svm.sBPF.Compile.accAddr i in
+  let R : St → Type 0 = λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.accChk X.ix i ≡ err (t.regs 0)) in
+  let st1 : List ℕ = wr 8 st0 (svm.sBPF.Compile.MTB + 16 * j) (a + 8) in
+  let st2 : List ℕ = wr 1 st1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) w in
+  let st3 : List ℕ = wr 1 st2 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g in
+  let st4 : List ℕ = wr 8 st3 (svm.sBPF.Compile.INB + 56 * j) (a + 8) in
+  let st5 : List ℕ = wr 8 st4 ((svm.sBPF.Compile.INB + 56 * j) + 8) (a + 72) in
+  let st6 : List ℕ = wr 8 st5 ((svm.sBPF.Compile.INB + 56 * j) + 16) (hv X db i 8 80) in
+  let st7 : List ℕ = wr 8 st6 ((svm.sBPF.Compile.INB + 56 * j) + 24) (a + 88) in
+  let st8 : List ℕ = wr 8 st7 ((svm.sBPF.Compile.INB + 56 * j) + 32) (a + 40) in
+  let st9 : List ℕ = wr 8 st8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 in
+  let st10 : List ℕ = wr 1 st9 ((svm.sBPF.Compile.INB + 56 * j) + 48) (hv X db i 1 1) in
+  let st11 : List ℕ = wr 1 st10 ((svm.sBPF.Compile.INB + 56 * j) + 49) (hv X db i 1 2) in
+  let st12 : List ℕ = wr 1 st11 ((svm.sBPF.Compile.INB + 56 * j) + 50) (hv X db i 1 3) in
+  let B24 : List Insn = [] in
+  let B23 : List Insn = stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 50)) ∷ B24 in
+  let B22 : List Insn = ldx 1 4 2 3 ∷ B23 in
+  let B21 : List Insn = stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 49)) ∷ B22 in
+  let B20 : List Insn = ldx 1 4 2 2 ∷ B21 in
+  let B19 : List Insn = stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 48)) ∷ B20 in
+  let B18 : List Insn = ldx 1 4 2 1 ∷ B19 in
+  let B17 : List Insn = st 8 10 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 40)) 0 ∷ B18 in
+  let B16 : List Insn = stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 32)) ∷ B17 in
+  let B15 : List Insn = alu64 aadd 4 (imm 40) ∷ B16 in
+  let B14 : List Insn = alu64 amov 4 (reg 2) ∷ B15 in
+  let B13 : List Insn = stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 24)) ∷ B14 in
+  let B12 : List Insn = alu64 aadd 4 (imm 88) ∷ B13 in
+  let B11 : List Insn = alu64 amov 4 (reg 2) ∷ B12 in
+  let B10 : List Insn = stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 16)) ∷ B11 in
+  let B9 : List Insn = ldx 8 4 2 80 ∷ B10 in
+  let B8 : List Insn = stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 8)) ∷ B9 in
+  let B7 : List Insn = alu64 aadd 4 (imm 72) ∷ B8 in
+  let B6 : List Insn = alu64 amov 4 (reg 2) ∷ B7 in
+  let B5 : List Insn = stx 8 10 3 (61440 + (svm.sBPF.Compile.INB + 56 * j)) ∷ B6 in
+  let B4 : List Insn = st 1 10 (61440 + ((svm.sBPF.Compile.MTB + 16 * j) + 9)) g ∷ B5 in
+  let B3 : List Insn = st 1 10 (61440 + ((svm.sBPF.Compile.MTB + 16 * j) + 8)) w ∷ B4 in
+  let B2 : List Insn = stx 8 10 3 (61440 + (svm.sBPF.Compile.MTB + 16 * j)) ∷ B3 in
+  let B1 : List Insn = alu64 aadd 3 (imm 8) ∷ B2 in
+  let B0 : List Insn = alu64 amov 3 (reg 2) ∷ B1 in
+  let P0 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st0) × (t.regs 3 ≡ t.regs 3) × (t.regs 4 ≡ t.regs 4) in
+  let P1 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st0) × (t.regs 3 ≡ a) × (t.regs 4 ≡ t.regs 4) in
+  let P2 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st0) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ t.regs 4) in
+  let P3 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st1) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ t.regs 4) in
+  let P4 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st2) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ t.regs 4) in
+  let P5 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st3) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ t.regs 4) in
+  let P6 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st4) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ t.regs 4) in
+  let P7 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st4) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ a) in
+  let P8 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st4) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 72)) in
+  let P9 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st5) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 72)) in
+  let P10 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st5) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 8 80)) in
+  let P11 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st6) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 8 80)) in
+  let P12 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st6) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ a) in
+  let P13 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st6) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 88)) in
+  let P14 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st7) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 88)) in
+  let P15 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st7) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ a) in
+  let P16 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st7) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 40)) in
+  let P17 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st8) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 40)) in
+  let P18 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st9) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (a + 40)) in
+  let P19 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st9) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 1 1)) in
+  let P20 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st10) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 1 1)) in
+  let P21 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st10) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 1 2)) in
+  let P22 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st11) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 1 2)) in
+  let P23 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st11) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 1 3)) in
+  let P24 : St → Type 0 = λ t. Rep X db L t × (t.regs 2 ≡ a) × (i < nAccs X.ix) × (t.mem.stack ≡ st12) × (t.regs 3 ≡ (a + 8)) × (t.regs 4 ≡ (hv X db i 1 3)) in
+  let Post : St → Type 0 = λ t. Rep X db L t × (svm.sBPF.Prog.accChk X.ix i ≡ ok (key X.ix i)) × (t.mem.stack ≡ metaW X db j i w g st0) in
+  let q = o + length A in
+  let hb0 = in-r C o A B0 h in
+  spec-seq C o A B0 _ P0 Post R
+    (spec-mono C o A (λ s. Rep X db L s × (s.mem.stack ≡ st0)) (λ s. Rep X db L s × (s.mem.stack ≡ st0))
+       (λ t. Rep X db L t × (t.mem.stack ≡ st0) × (svm.sBPF.Prog.accChk X.ix i ≡ ok (key X.ix i)) × (t.regs 2 ≡ tblv X i)) P0
+       (λ t. (t.stat ≡ svm.sBPF.Isa.halted) × (svm.sBPF.Prog.accChk X.ix i ≡ err (t.regs 0)) × (t.mem.stack ≡ st0)) R
+       (λ s p. p) (λ t z. (z.0, z.3, acc-lt X.ix i (key X.ix i) z.2, z.1, refl, refl)) (λ t z. (z.0, z.1))
+       (svm.sBPF.Correct.acc-ok X C db L (λ s. s.mem.stack ≡ st0) i o hi ((λ s p v e. e), (λ s p e. e), (λ s p v e. e)) (in-l C o A B0 h)))
+    (spec-mono C q B0 P0 P0 P24 Post R R (λ s p. p) (λ t z. (z.0, svm.sBPF.Correct.accChk-ok X.ix i z.2, z.3)) (λ t z. z)
+      (spec-cons C q (alu64 amov 3 (reg 2)) B1 P0 P1 P24 R hb0
+    (λ h1. spec-alu C q amov 3 (reg 2) P0 P1 R h1 (λ s z. (z.0.0, a, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.1 (ap std.Option.some (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 3 a (λ e. absurd omega) z.0, setR-other s.regs 3 a 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-same s.regs 3 a, refl))))
+    (λ hb1. spec-cons C (q + 1) (alu64 aadd 3 (imm 8)) B2 P1 P2 P24 R hb1
+    (λ h1. spec-alu C (q + 1) aadd 3 (imm 8) P1 P2 R h1 (λ s z. (z.0.0, (a + 8), unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw z.4 (svm.sBPF.Correct.alu-add-lt a 8 (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 3 (a + 8) (λ e. absurd omega) z.0, setR-other s.regs 3 (a + 8) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-same s.regs 3 (a + 8), refl))))
+    (λ hb2. spec-cons C ((q + 1) + 1) (stx 8 10 3 (61440 + (svm.sBPF.Compile.MTB + 16 * j))) B3 P2 P3 P24 R hb2
+    (λ h1. spec-stw X C db L ((q + 1) + 1) 8 3 (svm.sBPF.Compile.MTB + 16 * j) P2 P3 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 (svm.sBPF.Compile.MTB + 16 * j) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.4) refl, z.4, refl))))
+    (λ hb3. spec-cons C (((q + 1) + 1) + 1) (st 1 10 (61440 + ((svm.sBPF.Compile.MTB + 16 * j) + 8)) w) B4 P3 P4 P24 R hb3
+    (λ h1. spec-sti X C db L (((q + 1) + 1) + 1) 1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) w P3 P4 R (omega hj) (omega hj) hw h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 1 ((svm.sBPF.Compile.MTB + 16 * j) + 8) _ (omega hj) z.0, z.1, z.2, rw z.3 refl, z.4, refl))))
+    (λ hb4. spec-cons C ((((q + 1) + 1) + 1) + 1) (st 1 10 (61440 + ((svm.sBPF.Compile.MTB + 16 * j) + 9)) g) B5 P4 P5 P24 R hb4
+    (λ h1. spec-sti X C db L ((((q + 1) + 1) + 1) + 1) 1 ((svm.sBPF.Compile.MTB + 16 * j) + 9) g P4 P5 R (omega hj) (omega hj) hg h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 1 ((svm.sBPF.Compile.MTB + 16 * j) + 9) _ (omega hj) z.0, z.1, z.2, rw z.3 refl, z.4, refl))))
+    (λ hb5. spec-cons C (((((q + 1) + 1) + 1) + 1) + 1) (stx 8 10 3 (61440 + (svm.sBPF.Compile.INB + 56 * j))) B6 P5 P6 P24 R hb5
+    (λ h1. spec-stw X C db L (((((q + 1) + 1) + 1) + 1) + 1) 8 3 (svm.sBPF.Compile.INB + 56 * j) P5 P6 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 (svm.sBPF.Compile.INB + 56 * j) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.4) refl, z.4, refl))))
+    (λ hb6. spec-cons C ((((((q + 1) + 1) + 1) + 1) + 1) + 1) (alu64 amov 4 (reg 2)) B7 P6 P7 P24 R hb6
+    (λ h1. spec-alu C ((((((q + 1) + 1) + 1) + 1) + 1) + 1) amov 4 (reg 2) P6 P7 R h1 (λ s z. (z.0.0, a, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.1 (ap std.Option.some (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 4 a (λ e. absurd omega) z.0, setR-other s.regs 4 a 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 a 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 a))))
+    (λ hb7. spec-cons C (((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) (alu64 aadd 4 (imm 72)) B8 P7 P8 P24 R hb7
+    (λ h1. spec-alu C (((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) aadd 4 (imm 72) P7 P8 R h1 (λ s z. (z.0.0, (a + 72), unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw z.5 (svm.sBPF.Correct.alu-add-lt a 72 (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 4 (a + 72) (λ e. absurd omega) z.0, setR-other s.regs 4 (a + 72) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (a + 72) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (a + 72)))))
+    (λ hb8. spec-cons C ((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 8))) B9 P8 P9 P24 R hb8
+    (λ h1. spec-stw X C db L ((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 8 4 ((svm.sBPF.Compile.INB + 56 * j) + 8) P8 P9 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 ((svm.sBPF.Compile.INB + 56 * j) + 8) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb9. spec-cons C (((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (ldx 8 4 2 80) B10 P9 P10 P24 R hb9
+    (λ h1. svm.sBPF.Correct.spec-hdrld X C db L (((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 8 4 80 i P9 P10 R wx co omega h1 (λ s z. (z.0, z.2, z.1, (rep-reg X db L s (suc s.pc) 4 (hv X db i 8 80) (λ e. absurd omega) z.0, setR-other s.regs 4 (hv X db i 8 80) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (hv X db i 8 80) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (hv X db i 8 80)))))
+    (λ hb10. spec-cons C ((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 16))) B11 P10 P11 P24 R hb10
+    (λ h1. spec-stw X C db L ((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 8 4 ((svm.sBPF.Compile.INB + 56 * j) + 16) P10 P11 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 ((svm.sBPF.Compile.INB + 56 * j) + 16) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb11. spec-cons C (((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (alu64 amov 4 (reg 2)) B12 P11 P12 P24 R hb11
+    (λ h1. spec-alu C (((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) amov 4 (reg 2) P11 P12 R h1 (λ s z. (z.0.0, a, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.1 (ap std.Option.some (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 4 a (λ e. absurd omega) z.0, setR-other s.regs 4 a 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 a 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 a))))
+    (λ hb12. spec-cons C ((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (alu64 aadd 4 (imm 88)) B13 P12 P13 P24 R hb12
+    (λ h1. spec-alu C ((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) aadd 4 (imm 88) P12 P13 R h1 (λ s z. (z.0.0, (a + 88), unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw z.5 (svm.sBPF.Correct.alu-add-lt a 88 (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 4 (a + 88) (λ e. absurd omega) z.0, setR-other s.regs 4 (a + 88) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (a + 88) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (a + 88)))))
+    (λ hb13. spec-cons C (((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 24))) B14 P13 P14 P24 R hb13
+    (λ h1. spec-stw X C db L (((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 8 4 ((svm.sBPF.Compile.INB + 56 * j) + 24) P13 P14 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 ((svm.sBPF.Compile.INB + 56 * j) + 24) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb14. spec-cons C ((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (alu64 amov 4 (reg 2)) B15 P14 P15 P24 R hb14
+    (λ h1. spec-alu C ((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) amov 4 (reg 2) P14 P15 R h1 (λ s z. (z.0.0, a, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw z.1 (ap std.Option.some (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 4 a (λ e. absurd omega) z.0, setR-other s.regs 4 a 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 a 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 a))))
+    (λ hb15. spec-cons C (((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (alu64 aadd 4 (imm 40)) B16 P15 P16 P24 R hb15
+    (λ h1. spec-alu C (((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) aadd 4 (imm 40) P15 P16 R h1 (λ s z. (z.0.0, (a + 40), unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw z.5 (svm.sBPF.Correct.alu-add-lt a 40 (omega (tbl-lt X i wx z.2))), (rep-reg X db L s (suc s.pc) 4 (a + 40) (λ e. absurd omega) z.0, setR-other s.regs 4 (a + 40) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (a + 40) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (a + 40)))))
+    (λ hb16. spec-cons C ((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 8 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 32))) B17 P16 P17 P24 R hb16
+    (λ h1. spec-stw X C db L ((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 8 4 ((svm.sBPF.Compile.INB + 56 * j) + 32) P16 P17 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 ((svm.sBPF.Compile.INB + 56 * j) + 32) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb17. spec-cons C (((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (st 8 10 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 40)) 0) B18 P17 P18 P24 R hb17
+    (λ h1. spec-sti X C db L (((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 8 ((svm.sBPF.Compile.INB + 56 * j) + 40) 0 P17 P18 R (omega hj) (omega hj) omega h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 8 ((svm.sBPF.Compile.INB + 56 * j) + 40) _ (omega hj) z.0, z.1, z.2, rw z.3 refl, z.4, z.5))))
+    (λ hb18. spec-cons C ((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (ldx 1 4 2 1) B19 P18 P19 P24 R hb18
+    (λ h1. svm.sBPF.Correct.spec-hdrld X C db L ((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 1 i P18 P19 R wx co omega h1 (λ s z. (z.0, z.2, z.1, (rep-reg X db L s (suc s.pc) 4 (hv X db i 1 1) (λ e. absurd omega) z.0, setR-other s.regs 4 (hv X db i 1 1) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (hv X db i 1 1) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (hv X db i 1 1)))))
+    (λ hb19. spec-cons C (((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 48))) B20 P19 P20 P24 R hb19
+    (λ h1. spec-stw X C db L (((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 ((svm.sBPF.Compile.INB + 56 * j) + 48) P19 P20 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 1 ((svm.sBPF.Compile.INB + 56 * j) + 48) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb20. spec-cons C ((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (ldx 1 4 2 2) B21 P20 P21 P24 R hb20
+    (λ h1. svm.sBPF.Correct.spec-hdrld X C db L ((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 2 i P20 P21 R wx co omega h1 (λ s z. (z.0, z.2, z.1, (rep-reg X db L s (suc s.pc) 4 (hv X db i 1 2) (λ e. absurd omega) z.0, setR-other s.regs 4 (hv X db i 1 2) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (hv X db i 1 2) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (hv X db i 1 2)))))
+    (λ hb21. spec-cons C (((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 49))) B22 P21 P22 P24 R hb21
+    (λ h1. spec-stw X C db L (((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 ((svm.sBPF.Compile.INB + 56 * j) + 49) P21 P22 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 1 ((svm.sBPF.Compile.INB + 56 * j) + 49) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb22. spec-cons C ((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (ldx 1 4 2 3) B23 P22 P23 P24 R hb22
+    (λ h1. svm.sBPF.Correct.spec-hdrld X C db L ((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 3 i P22 P23 R wx co omega h1 (λ s z. (z.0, z.2, z.1, (rep-reg X db L s (suc s.pc) 4 (hv X db i 1 3) (λ e. absurd omega) z.0, setR-other s.regs 4 (hv X db i 1 3) 2 (λ e. absurd omega) ∙ z.1, z.2, z.3, setR-other s.regs 4 (hv X db i 1 3) 3 (λ e. absurd omega) ∙ z.4, setR-same s.regs 4 (hv X db i 1 3)))))
+    (λ hb23. spec-cons C (((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) (stx 1 10 4 (61440 + ((svm.sBPF.Compile.INB + 56 * j) + 50))) B24 P23 P24 P24 R hb23
+    (λ h1. spec-stw X C db L (((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) 1 4 ((svm.sBPF.Compile.INB + 56 * j) + 50) P23 P24 R (omega hj) (omega hj) h1 (λ s z. (z.0, (rep-stk X db L s (suc s.pc) 1 ((svm.sBPF.Compile.INB + 56 * j) + 50) _ (omega hj) z.0, z.1, z.2, rw (z.3, z.5) refl, z.4, z.5))))
+    (λ hb24. svm.sBPF.Hoare.spec-nil C ((((((((((((((((((((((((q + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) + 1) P24 R))))))))))))))))))))))))))
