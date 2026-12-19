@@ -3,10 +3,11 @@
 -- body, renamed, runs as the depth-0 body (`exec-ren`), so its existing Spec carries over.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from native.Bool use eqb
-from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from native.List use length
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
-from svm.sBPF.Isa use Insn, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit, CfgH, StH, Frame, SysRes, sysOk, sysErr, setR, exec, operand
+from svm.sBPF.Isa use Insn, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit, CfgH, StH, Frame, SysRes, sysOk, sysErr, setR, exec, operand, fetch
 
 pub funext : {A B : Type 0} (f g : A → B) → ((x : A) → f x ≡ g x) → f ≡ g
 funext f g h = λ i x. h x i
@@ -295,3 +296,66 @@ mod _ {H : Type 0} where
   exec-same C c' R F s (call n) h hi = svm.sBPF.CorrectI.ff h
   exec-same C c' R F s (callx d) h hi = svm.sBPF.CorrectI.ff h
   exec-same C c' R F s exit h hi = svm.sBPF.CorrectI.ff h
+
+-- ==== THE REGION CHECKER (Half 2a1). Bodies sit after main in index order: the lower bodies of body j
+-- are [P, s), body j is [s, s + |c|) (its base-10 code c; the bytes hold `map rn c`). Checked once:
+--   * the lower area: callee code (no10), the site `mov r9, r9`, a call into the area preceded by that
+--     site, or exit; jumps, calls and fall-through stay in the area and no jump lands on a call;
+--   * body j: ok9, its site `mov r9, r10`, a call into the lower area preceded by the site, or exit;
+--     jumps and fall-through stay in [s, s + |c|] (the end: the body's exit point), never onto a call
+unfoldable pub isMovI : svm.sBPF.Isa.Alu → Bool
+isMovI svm.sBPF.Isa.amov = true
+isMovI op = false
+
+unfoldable pub isSite : ℕ → Insn → Bool
+isSite b (alu64 op d (reg r)) = isMovI op && eqb d 9 && eqb r b
+isSite b i = false
+
+unfoldable pub isCall : Insn → Bool
+isCall (call k) = true
+isCall i = false
+
+unfoldable pub isCallO : std.Option.Option Insn → Bool
+isCallO (std.Option.some i) = isCall i
+isCallO std.Option.none = false
+
+unfoldable pub isSiteO : ℕ → std.Option.Option Insn → Bool
+isSiteO b (std.Option.some i) = isSite b i
+isSiteO b std.Option.none = false
+
+abbrev pub inR : ℕ → ℕ → ℕ → Bool
+inR a b p = native.Bool.leb a p && native.Bool.ltb p b
+
+-- a jump target in [a, b) (or exactly the exit point x), not onto a call of cs
+abbrev pub tgtOk : List Insn → ℕ → ℕ → ℕ → std.Option.Option ℕ → Bool
+tgtOk cs a b x t = elim t [ std.Option.some q ↦ (inR a b q || eqb q x) && not (isCallO (fetch cs q)) | std.Option.none ↦ false ]
+
+-- one instruction at pc p: its class (base register b: 9 in the lower area, 10 in the body) and its
+-- successors in [a, b'), x the exit point, calls into [P, Q) preceded by the site at p - 1 (code ds)
+unfoldable pub stepOk : (Insn → Bool) → ℕ → List Insn → List Insn → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Insn → Bool
+stepOk cls b cs ds a e x P Q p (ja off) = tgtOk cs a e x (svm.sBPF.Isa.jtgt p off)
+stepOk cls b cs ds a e x P Q p (jmp k d src off) = cls (jmp k d src off) && tgtOk cs a e x (svm.sBPF.Isa.jtgt p off) && tgtOk cs a e x (std.Option.some (suc p))
+stepOk cls b cs ds a e x P Q p (call k) = isSiteO b (fetch ds (p - 1)) && native.Bool.leb 1 p
+  && elim (svm.sBPF.Isa.ctgt (length cs) p k) [ std.Option.some t ↦ inR P Q t | std.Option.none ↦ false ] && (inR a e (suc p) || eqb (suc p) x)
+stepOk cls b cs ds a e x P Q p exit = true
+stepOk cls b cs ds a e x P Q p i = (cls i || isSite b i) && (inR a e (suc p) || eqb (suc p) x) && not (isCallO (fetch cs (suc p)) && not (isSite b i))
+
+-- every pc of [a, a + n)
+unfoldable pub allP : (ℕ → Bool) → ℕ → ℕ → Bool
+allP f a zero = true
+allP f a (suc n) = f a && allP f (suc a) n
+
+-- the lower area [P, Q) of the bytes cs: closed
+abbrev pub chkLow : List Insn → ℕ → ℕ → Bool
+chkLow cs P Q = allP (λ p. elim (fetch cs p) [ std.Option.some i ↦ stepOk no10 9 cs cs P Q Q P Q p i | std.Option.none ↦ false ]) P (Q - P)
+
+-- body j's base-10 code c at s in the bytes cs (which hold map rn c there), calls into [P, s)
+abbrev pub chkBody : List Insn → List Insn → ℕ → ℕ → Bool
+chkBody cs c P s = allP (λ p. elim (fetch c (p - s)) [ std.Option.some i ↦ stepOk ok9 10 cs (std.List.◌++◌ (native.List.replicate s exit) c) s (s + length c) (s + length c) P s p i | std.Option.none ↦ false ]) s (length c)
+
+pub allP-at : (f : ℕ → Bool) (a n p : ℕ) → allP f a n ≡ true → a ≤ p → p < a + n → f p ≡ true
+unfolding allP
+allP-at f a zero p h l u = absurd (omega (l, u))
+allP-at f a (suc n) p h l u = svm.sBPF.StepB.bcase (eqb p a)
+  (λ e. rw ((native.Bool.eqb-eq-true_iff p a).0 e) (svm.sBPF.Correct.and-l h))
+  (λ e. allP-at f (suc a) n p (svm.sBPF.CorrectS.and-r2 {a = f a} h) (omega (l, (native.Bool.eqb-eq-false_iff p a).0 e)) omega)
