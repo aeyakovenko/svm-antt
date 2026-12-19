@@ -53,10 +53,10 @@ mod _ {H : Type 0} where
   IQ C1 C2 I = (h : H) → I h → (o w : ℕ) (st : Bool) → C2.inOk h o w st ≡ C1.inOk u0 o w st
 
   -- every syscall the reference host answers, the H-host answers alike, keeping I, or refuses (e.g.
-  -- out of compute units: the transaction aborts)
-  abbrev pub HQ : Cfg → CfgH H → (H → Type 0) → Type 0
-  HQ C1 C2 I = (h : H) → I h → (n : ℕ) (rs : ℕ → ℕ) (m : Mem) (r : ℕ) (m' : Mem)
-    → C1.host n rs m u0 ≡ sysOk r m' u0 → ((h' : H) × (C2.host n rs m h ≡ sysOk r m' h') × I h') ⊎ ((e : ℕ) × (C2.host n rs m h ≡ sysErr e))
+  -- out of compute units: the transaction aborts), a refusal coming with R (One: any refusal; ⊥: none)
+  abbrev pub HQ : Cfg → CfgH H → (H → Type 0) → Type 0 → Type 0
+  HQ C1 C2 I R = (h : H) → I h → (n : ℕ) (rs : ℕ → ℕ) (m : Mem) (r : ℕ) (m' : Mem)
+    → C1.host n rs m u0 ≡ sysOk r m' u0 → ((h' : H) × (C2.host n rs m h ≡ sysOk r m' h') × I h') ⊎ ((e : ℕ) × (C2.host n rs m h ≡ sysErr e) × R)
 
   pub load-u : (C1 : Cfg) (C2 : CfgH H) (h : H) → C2.ro ≡ C1.ro → ((o w : ℕ) (st : Bool) → C2.inOk h o w st ≡ C1.inOk u0 o w st)
     → (m : Mem) (w a : ℕ) → svm.sBPF.Isa.load C2 h m w a ≡ svm.sBPF.Isa.load C1 u0 m w a
@@ -132,88 +132,88 @@ mod _ {H : Type 0} where
       go false = refl
 
   -- ---- one instruction
-  abbrev pub Ok1 : (C1 : Cfg) → CfgH H → (H → Type 0) → St → H → Insn → Type 0
-  Ok1 C1 C2 I s h i = ((exec C1 s i).stat ≡ faulted) ⊎ (((h' : H) × (exec C2 (up s h) i ≡ up (exec C1 s i) h') × I h') ⊎ ((exec C2 (up s h) i).stat ≡ faulted))
+  abbrev pub Ok1 : (C1 : Cfg) → CfgH H → (H → Type 0) → Type 0 → St → H → Insn → Type 0
+  Ok1 C1 C2 I R s h i = ((exec C1 s i).stat ≡ faulted) ⊎ (((h' : H) × (exec C2 (up s h) i ≡ up (exec C1 s i) h') × I h') ⊎ (((exec C2 (up s h) i).stat ≡ faulted) × R))
 
-  pub keep : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (s : St) (h : H) (i : Insn) → I h
-    → ((exec C1 s i).stat ≡ faulted) ⊎ (exec C2 (up s h) i ≡ up (exec C1 s i) h) → Ok1 C1 C2 I s h i
-  keep C1 C2 I s h i ih (inl f) = inl f
-  keep C1 C2 I s h i ih (inr e) = inr (inl (h, e, ih))
+  pub keep : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) (s : St) (h : H) (i : Insn) → I h
+    → ((exec C1 s i).stat ≡ faulted) ⊎ (exec C2 (up s h) i ≡ up (exec C1 s i) h) → Ok1 C1 C2 I R s h i
+  keep C1 C2 I R s h i ih (inl f) = inl f
+  keep C1 C2 I R s h i ih (inr e) = inr (inl (h, e, ih))
 
-  pub same : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (s : St) (h : H) (i : Insn) → I h
-    → exec C2 (up s h) i ≡ up (exec C1 s i) h → Ok1 C1 C2 I s h i
-  same C1 C2 I s h i ih e = inr (inl (h, e, ih))
+  pub same : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) (s : St) (h : H) (i : Insn) → I h
+    → exec C2 (up s h) i ≡ up (exec C1 s i) h → Ok1 C1 C2 I R s h i
+  same C1 C2 I R s h i ih e = inr (inl (h, e, ih))
 
-  pub sys-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (s : St) (h : H) (n r : ℕ) (m : Mem) → C1.host n s.regs s.mem u0 ≡ sysOk r m u0
-    → ((h' : H) × (C2.host n s.regs s.mem h ≡ sysOk r m h') × I h') ⊎ ((e : ℕ) × (C2.host n s.regs s.mem h ≡ sysErr e))
-    → Ok1 C1 C2 I s h (svm.sBPF.Isa.syscall n)
+  pub sys-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) (s : St) (h : H) (n r : ℕ) (m : Mem) → C1.host n s.regs s.mem u0 ≡ sysOk r m u0
+    → ((h' : H) × (C2.host n s.regs s.mem h ≡ sysOk r m h') × I h') ⊎ ((e : ℕ) × (C2.host n s.regs s.mem h ≡ sysErr e) × R)
+    → Ok1 C1 C2 I R s h (svm.sBPF.Isa.syscall n)
   unfolding exec svm.sBPF.Isa.sysRet
-  sys-u C1 C2 I s h n r m e (inl z) = inr (inl (z.0, rw (e, z.1) refl, z.2))
-  sys-u C1 C2 I s h n r m e (inr z) = inr (inr (rw z.1 refl))
+  sys-u C1 C2 I R s h n r m e (inl z) = inr (inl (z.0, rw (e, z.1) refl, z.2))
+  sys-u C1 C2 I R s h n r m e (inr z) = inr (inr (rw z.1 refl, z.2))
 
-  pub exec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
-    → (s : St) (h : H) → I h → (i : Insn) → Ok1 C1 C2 I s h i
+  pub exec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I R
+    → (s : St) (h : H) → I h → (i : Insn) → Ok1 C1 C2 I R s h i
   unfolding exec svm.sBPF.Isa.fault svm.sBPF.Isa.sysRet
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.alu64 op d src) = same C1 C2 I s h (svm.sBPF.Isa.alu64 op d src) ih (setOpt-u s h d (svm.sBPF.Isa.alu op (s.regs d) (svm.sBPF.Isa.operand s.regs src)))
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.alu32 op d src) = same C1 C2 I s h (svm.sBPF.Isa.alu32 op d src) ih (setOpt-u s h d _)
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.lddw d v) = same C1 C2 I s h (svm.sBPF.Isa.lddw d v) ih refl
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.lddw2 v) = same C1 C2 I s h (svm.sBPF.Isa.lddw2 v) ih refl
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.ldx w d b off) =
-    keep C1 C2 I s h (svm.sBPF.Isa.ldx w d b off) ih (rw (load-u C1 C2 h er (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)))
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.alu64 op d src) = same C1 C2 I R s h (svm.sBPF.Isa.alu64 op d src) ih (setOpt-u s h d (svm.sBPF.Isa.alu op (s.regs d) (svm.sBPF.Isa.operand s.regs src)))
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.alu32 op d src) = same C1 C2 I R s h (svm.sBPF.Isa.alu32 op d src) ih (setOpt-u s h d _)
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.lddw d v) = same C1 C2 I R s h (svm.sBPF.Isa.lddw d v) ih refl
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.lddw2 v) = same C1 C2 I R s h (svm.sBPF.Isa.lddw2 v) ih refl
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.ldx w d b off) =
+    keep C1 C2 I R s h (svm.sBPF.Isa.ldx w d b off) ih (rw (load-u C1 C2 h er (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)))
       (setOptE-u s h d _ _ (svm.sBPF.Isa.load C1 u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)))))
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.stx w b r off) =
-    keep C1 C2 I s h (svm.sBPF.Isa.stx w b r off) ih (rw (store-u C1 C2 h (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r))
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.stx w b r off) =
+    keep C1 C2 I R s h (svm.sBPF.Isa.stx w b r off) ih (rw (store-u C1 C2 h (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r))
       (memOptE-u s h _ _ (svm.sBPF.Isa.store C1 u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r))))
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.st w b off i) =
-    keep C1 C2 I s h (svm.sBPF.Isa.st w b off i) ih (rw (store-u C1 C2 h (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i))
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.st w b off i) =
+    keep C1 C2 I R s h (svm.sBPF.Isa.st w b off i) ih (rw (store-u C1 C2 h (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i))
       (memOptE-u s h _ _ (svm.sBPF.Isa.store C1 u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i))))
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.ja off) = same C1 C2 I s h (svm.sBPF.Isa.ja off) ih (goto-u s h _)
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.jmp k d src off) = same C1 C2 I s h (svm.sBPF.Isa.jmp k d src off) ih (branch-u s h _ off)
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.jmp32 k d src off) = same C1 C2 I s h (svm.sBPF.Isa.jmp32 k d src off) ih (branch-u s h _ off)
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.call i) = same C1 C2 I s h (svm.sBPF.Isa.call i) ih (rw ec (callTo-u s h _))
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.callx d) = same C1 C2 I s h (svm.sBPF.Isa.callx d) ih (rw ec (callTo-u s h _))
-  exec-u C1 C2 I ec er iq hq s h ih svm.sBPF.Isa.exit = same C1 C2 I s h svm.sBPF.Isa.exit ih (ret-u s h s.frames)
-  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.syscall n) = go (C1.host n s.regs s.mem u0) refl
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.ja off) = same C1 C2 I R s h (svm.sBPF.Isa.ja off) ih (goto-u s h _)
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.jmp k d src off) = same C1 C2 I R s h (svm.sBPF.Isa.jmp k d src off) ih (branch-u s h _ off)
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.jmp32 k d src off) = same C1 C2 I R s h (svm.sBPF.Isa.jmp32 k d src off) ih (branch-u s h _ off)
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.call i) = same C1 C2 I R s h (svm.sBPF.Isa.call i) ih (rw ec (callTo-u s h _))
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.callx d) = same C1 C2 I R s h (svm.sBPF.Isa.callx d) ih (rw ec (callTo-u s h _))
+  exec-u C1 C2 I R ec er iq hq s h ih svm.sBPF.Isa.exit = same C1 C2 I R s h svm.sBPF.Isa.exit ih (ret-u s h s.frames)
+  exec-u C1 C2 I R ec er iq hq s h ih (svm.sBPF.Isa.syscall n) = go (C1.host n s.regs s.mem u0) refl
     where
-      go : (x : SysRes One) → C1.host n s.regs s.mem u0 ≡ x → Ok1 C1 C2 I s h (svm.sBPF.Isa.syscall n)
-      go (sysOk r m u) e = sys-u C1 C2 I s h n r m e (hq h ih n s.regs s.mem r m e)
+      go : (x : SysRes One) → C1.host n s.regs s.mem u0 ≡ x → Ok1 C1 C2 I R s h (svm.sBPF.Isa.syscall n)
+      go (sysOk r m u) e = sys-u C1 C2 I R s h n r m e (hq h ih n s.regs s.mem r m e)
       go (sysErr c) e = inl (rw e refl)
 
   -- ---- one step, a run
-  abbrev pub Ok1s : (C1 : Cfg) → CfgH H → (H → Type 0) → St → H → Type 0
-  Ok1s C1 C2 I s h = ((step C1 s).stat ≡ faulted) ⊎ (((h' : H) × (step C2 (up s h) ≡ up (step C1 s) h') × I h') ⊎ ((step C2 (up s h)).stat ≡ faulted))
+  abbrev pub Ok1s : (C1 : Cfg) → CfgH H → (H → Type 0) → Type 0 → St → H → Type 0
+  Ok1s C1 C2 I R s h = ((step C1 s).stat ≡ faulted) ⊎ (((h' : H) × (step C2 (up s h) ≡ up (step C1 s) h') × I h') ⊎ (((step C2 (up s h)).stat ≡ faulted) × R))
 
-  pub step-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
-    → (s : St) (h : H) → I h → Ok1s C1 C2 I s h
+  pub step-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I R
+    → (s : St) (h : H) → I h → Ok1s C1 C2 I R s h
   unfolding step
-  step-u C1 C2 I ec er iq hq s h ih = go s.stat refl (fetch C1.code s.pc) refl (ap (λ c. fetch c s.pc) ec)
+  step-u C1 C2 I R ec er iq hq s h ih = go s.stat refl (fetch C1.code s.pc) refl (ap (λ c. fetch c s.pc) ec)
     where
-      go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → fetch C1.code s.pc ≡ o → fetch C2.code s.pc ≡ fetch C1.code s.pc → Ok1s C1 C2 I s h
-      go running es (some i) eo e2 = rw (e2, es, eo) (exec-u C1 C2 I ec er iq hq (record s { stat = running }) h ih i)
+      go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → fetch C1.code s.pc ≡ o → fetch C2.code s.pc ≡ fetch C1.code s.pc → Ok1s C1 C2 I R s h
+      go running es (some i) eo e2 = rw (e2, es, eo) (exec-u C1 C2 I R ec er iq hq (record s { stat = running }) h ih i)
       go running es none eo e2 = rw (e2, es, eo) (inl refl)
       go halted es o eo e2 = rw es (inr (inl (h, refl, ih)))
       go faulted es o eo e2 = rw es (inl refl)
 
-  abbrev pub OkN : (C1 : Cfg) → CfgH H → (H → Type 0) → ℕ → St → H → Type 0
-  OkN C1 C2 I n s h = ((h' : H) × (run C2 n (up s h) ≡ up (run C1 n s) h') × I h') ⊎ ((run C2 n (up s h)).stat ≡ faulted)
+  abbrev pub OkN : (C1 : Cfg) → CfgH H → (H → Type 0) → Type 0 → ℕ → St → H → Type 0
+  OkN C1 C2 I R n s h = ((h' : H) × (run C2 n (up s h) ≡ up (run C1 n s) h') × I h') ⊎ (((run C2 n (up s h)).stat ≡ faulted) × R)
 
-  pub run-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
-    → (n : ℕ) (s : St) (h : H) → I h → ((run C1 n s).stat ≡ faulted → ⊥) → OkN C1 C2 I n s h
+  pub run-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I R
+    → (n : ℕ) (s : St) (h : H) → I h → ((run C1 n s).stat ≡ faulted → ⊥) → OkN C1 C2 I R n s h
   unfolding run
-  run-u C1 C2 I ec er iq hq zero s h ih nf = inl (h, refl, ih)
-  run-u C1 C2 I ec er iq hq (suc n) s h ih nf =
-    go (step-u C1 C2 I ec er iq hq s h ih) (λ h1 i1. run-u C1 C2 I ec er iq hq n (step C1 s) h1 i1 nf)
+  run-u C1 C2 I R ec er iq hq zero s h ih nf = inl (h, refl, ih)
+  run-u C1 C2 I R ec er iq hq (suc n) s h ih nf =
+    go (step-u C1 C2 I R ec er iq hq s h ih) (λ h1 i1. run-u C1 C2 I R ec er iq hq n (step C1 s) h1 i1 nf)
     where
-      go : Ok1s C1 C2 I s h → ((h1 : H) → I h1 → OkN C1 C2 I n (step C1 s) h1)
-        → ((h' : H) × (run C2 n (step C2 (up s h)) ≡ up (run C1 n (step C1 s)) h') × I h') ⊎ ((run C2 n (step C2 (up s h))).stat ≡ faulted)
+      go : Ok1s C1 C2 I R s h → ((h1 : H) → I h1 → OkN C1 C2 I R n (step C1 s) h1)
+        → ((h' : H) × (run C2 n (step C2 (up s h)) ≡ up (run C1 n (step C1 s)) h') × I h') ⊎ (((run C2 n (step C2 (up s h))).stat ≡ faulted) × R)
       go (inl f) rec = absurd (nf (run-fst C1 n (step C1 s) f))
-      go (inr (inr f)) rec = inr (run-fst C2 n (step C2 (up s h)) f)
+      go (inr (inr f)) rec = inr (run-fst C2 n (step C2 (up s h)) f.0, f.1)
       go (inr (inl z)) rec = go2 z (rec z.0 z.2)
         where
-          go2 : (z : (h' : H) × (step C2 (up s h) ≡ up (step C1 s) h') × I h') → OkN C1 C2 I n (step C1 s) z.0
-            → ((h' : H) × (run C2 n (step C2 (up s h)) ≡ up (run C1 n (step C1 s)) h') × I h') ⊎ ((run C2 n (step C2 (up s h))).stat ≡ faulted)
+          go2 : (z : (h' : H) × (step C2 (up s h) ≡ up (step C1 s) h') × I h') → OkN C1 C2 I R n (step C1 s) z.0
+            → ((h' : H) × (run C2 n (step C2 (up s h)) ≡ up (run C1 n (step C1 s)) h') × I h') ⊎ (((run C2 n (step C2 (up s h))).stat ≡ faulted) × R)
           go2 z (inl r) = inl (r.0, ap (λ t. run C2 n t) z.1 ∙ r.1, r.2)
-          go2 z (inr f) = inr (rw z.1 f)
+          go2 z (inr f) = inr (rw z.1 f.0, f.1)
 
   -- ---- THE TRANSFER: a block spec of the reference machine, on the H-machine (I carried along)
   abbrev pub Out : (C : Cfg) → ℕ → List Insn → (St → Type 0) → (St → Type 0) → St → Type 0
@@ -226,25 +226,25 @@ mod _ {H : Type 0} where
 
   -- the H-machine's run ends as the reference's, or the H-host refused a syscall (faulted: the
   -- transaction aborts)
-  pub out-fin : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (o : ℕ) (c : List Insn) (Q R : St → Type 0) (n : ℕ) (s : St) (h : H) (t : St)
-    → run C1 n s ≡ t → Out C1 o c Q R t → OkN C1 C2 I n s h
-    → (u : StH H) × (run C2 n (up s h) ≡ u) × ((((u.pc ≡ o + native.List.length c) × (Q (dn u) × I u.hs)) ⊎ ((R (dn u) × I u.hs) ⊎ (u.stat ≡ faulted))))
-  out-fin C1 C2 I o c Q R n s h t et q (inr f) = (run C2 n (up s h), refl, inr (inr f))
-  out-fin C1 C2 I o c Q R n s h t et q (inl r) = (up t r.0, r.1 ∙ ap (λ x. up x r.0) et, go q r.2)
+  pub out-fin : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (RR : Type 0) (o : ℕ) (c : List Insn) (Q R : St → Type 0) (n : ℕ) (s : St) (h : H) (t : St)
+    → run C1 n s ≡ t → Out C1 o c Q R t → OkN C1 C2 I RR n s h
+    → (u : StH H) × (run C2 n (up s h) ≡ u) × ((((u.pc ≡ o + native.List.length c) × (Q (dn u) × I u.hs)) ⊎ ((R (dn u) × I u.hs) ⊎ ((u.stat ≡ faulted) × RR))))
+  out-fin C1 C2 I RR o c Q R n s h t et q (inr f) = (run C2 n (up s h), refl, inr (inr f))
+  out-fin C1 C2 I RR o c Q R n s h t et q (inl r) = (up t r.0, r.1 ∙ ap (λ x. up x r.0) et, go q r.2)
     where
-      go : Out C1 o c Q R t → I r.0 → ((((up t r.0).pc ≡ o + native.List.length c) × (Q (dn (up t r.0)) × I (up t r.0).hs)) ⊎ ((R (dn (up t r.0)) × I (up t r.0).hs) ⊎ ((up t r.0).stat ≡ faulted)))
+      go : Out C1 o c Q R t → I r.0 → ((((up t r.0).pc ≡ o + native.List.length c) × (Q (dn (up t r.0)) × I (up t r.0).hs)) ⊎ ((R (dn (up t r.0)) × I (up t r.0).hs) ⊎ (((up t r.0).stat ≡ faulted) × RR)))
       go (inl q) i = inl (q.0, (q.1, i))
       go (inr q) i = inr (inl (q, i))
 
-  pub spec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
+  pub spec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (RR : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I RR
     → (o : ℕ) (c : List Insn) (P Q R : St → Type 0)
     → ((t : St) → Q t → t.stat ≡ faulted → ⊥) → ((t : St) → R t → t.stat ≡ faulted → ⊥)
     → svm.sBPF.Hoare.Spec C1 o c P Q R
-    → svm.sBPF.Hoare.Spec C2 o c (λ s. P (dn s) × I s.hs) (λ t. Q (dn t) × I t.hs) (λ t. (R (dn t) × I t.hs) ⊎ (t.stat ≡ faulted))
-  spec-u C1 C2 I ec er iq hq o c P Q R nq nr sp s pc p =
+    → svm.sBPF.Hoare.Spec C2 o c (λ s. P (dn s) × I s.hs) (λ t. Q (dn t) × I t.hs) (λ t. (R (dn t) × I t.hs) ⊎ ((t.stat ≡ faulted) × RR))
+  spec-u C1 C2 I RR ec er iq hq o c P Q R nq nr sp s pc p =
     let z = sp (dn s) pc p.0 in
     let nf : (run C1 z.1.0 (dn s)).stat ≡ faulted → ⊥ = λ f. out-nf C1 o c Q R z.0 nq nr z.2 (ap (λ x. x.stat) (sym z.1.1) ∙ f) in
-    let r = out-fin C1 C2 I o c Q R z.1.0 (dn s) s.hs z.0 z.1.1 z.2 (run-u C1 C2 I ec er iq hq z.1.0 (dn s) s.hs p.1 nf) in
+    let r = out-fin C1 C2 I RR o c Q R z.1.0 (dn s) s.hs z.0 z.1.1 z.2 (run-u C1 C2 I RR ec er iq hq z.1.0 (dn s) s.hs p.1 nf) in
     (r.0, (z.1.0, r.1), r.2)
 
 -- a halted or faulted machine stands still

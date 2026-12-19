@@ -118,9 +118,9 @@ hq-clk S X ro h i hs ht rs m r1 ls = svm.sBPF.Tail.by-cases (ltb h.hs.cu 140)
   (λ lt. inl (_, rtHost-clock S ro rs m h X.ix.slot X.ts i.1 ((ltb-eq-false_iff _ _).0 lt) hs ht r1 ls, i, refl, refl))
 
 pub drop2 : (X : Ctx) {S : Sha} {ro : List ℕ} {n : ℕ} {rs : ℕ → ℕ} {m : Mem} {h : RtH} {r : ℕ} {m' : Mem} → RtAns X S ro n rs m h r m'
-  → ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtI X h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
+  → ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtI X h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e) × One)
 drop2 X (inl z) = inl (z.0, z.1, z.2)
-drop2 X (inr z) = inr z
+drop2 X (inr z) = inr (z.0, z.1, u0)
 
 unfoldable pub okR : SysRes One → ℕ
 okR (sysOk r m u) = r
@@ -157,7 +157,7 @@ RtIA X cp A h = RtI X h × (h.cpi ≡ cp) × (h.acc ≡ A)
 
 -- THE HOST CLAUSE: what the reference host answers, the runtime host answers alike or refuses
 pub rt-hq : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
-  → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtI X)
+  → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtI X) One
 unfolding okR okM isOk
 rt-hq S X code ro hs ht h i n rs m r m' e = svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_LOG64)
   (λ q. let e2 = sym (ref-log X n rs m q) ∙ e in
@@ -171,9 +171,9 @@ rt-hq S X code ro hs ht h i n rs m r m' e = svm.sBPF.Tail.by-cases (eqb n svm.sB
 
 pub toA : (X : Ctx) (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
   {S : Sha} {ro : List ℕ} {n : ℕ} {rs : ℕ → ℕ} {m : Mem} (h : RtH) {r : ℕ} {m' : Mem} → RtIA X cp A h → RtAns X S ro n rs m h r m'
-  → ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtIA X cp A h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e))
+  → ((h' : RtH) × (rtHostC S ro n rs m h ≡ sysOk r m' h') × RtIA X cp A h') ⊎ ((e : ℕ) × (rtHostC S ro n rs m h ≡ sysErr e) × One)
 toA X cp A h i (inl z) = inl (z.0, z.1, (z.2, z.3 ∙ i.1, z.4 ∙ i.2))
-toA X cp A h i (inr z) = inr z
+toA X cp A h i (inr z) = inr (z.0, z.1, u0)
 
 pub rt-iqA : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ) (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
   → svm.sBPF.Lift.IQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A)
@@ -181,7 +181,7 @@ rt-iqA S X code ro cp A h i o w st = i.0.0 o w st
 
 pub rt-hqA : (S : Sha) (X : Ctx) (code : List Insn) (ro : List ℕ)
   (cp : (ℕ → ℕ) → svm.sBPF.Isa.Mem → svm.Runtime.Sys.HS → Db → (ℕ → ℕ → Bool → Bool) → svm.Runtime.sBPFHost.CpiR) (A : Db)
-  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A)
+  → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64 → svm.sBPF.Lift.HQ (refCfg X code ro) (rtCfg S code ro) (RtIA X cp A) One
 unfolding okR okM isOk
 rt-hqA S X code ro cp A hs ht h i n rs m r m' e = svm.sBPF.Tail.by-cases (eqb n svm.sBPF.Host.H_LOG64)
   (λ q. let e2 = sym (ref-log X n rs m q) ∙ e in
@@ -215,11 +215,11 @@ pub fin : (X : Ctx) (p : svm.sBPF.Prog.Prog) (code : List Insn) (S : Sha) (ro : 
   → (t1.stat ≡ svm.sBPF.Isa.halted)
   → (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.ok db') × (t1.regs 0 ≡ 0) × (t1.mem.input ≡ svm.Serial.image X.ix db'))
        ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ svm.Account.err (t1.regs 0)))
-  → svm.sBPF.Lift.OkN (refCfg X code ro) (rtCfg S code ro) (RtI X) n (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0
+  → svm.sBPF.Lift.OkN (refCfg X code ro) (rtCfg S code ro) (RtI X) One n (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0
   → (t : svm.sBPF.Isa.StH RtH) × svm.sBPF.Hoare.Reach (rtCfg S code ro) (svm.sBPF.Isa.startH h0 (svm.Serial.image X.ix X.db0)) t × RtOut X p t
 unfolding svm.sBPF.Isa.start svm.sBPF.Isa.startH
 fin X p code S ro n h0 t1 et hl res (inl r) = (svm.sBPF.Lift.up t1 r.0, (n, r.1 ∙ ap (λ x. svm.sBPF.Lift.up x r.0) et), inl (hl, res))
-fin X p code S ro n h0 t1 et hl res (inr f) = (_, (n, refl), inr f)
+fin X p code S ro n h0 t1 et hl res (inr f) = (_, (n, refl), inr f.0)
 
 -- any certified code on the runtime's host
 pub cert-rt : (S : Sha) (X : Ctx) (p : svm.sBPF.Prog.Prog) (code : List Insn) (ro : List ℕ) (h0 : RtH) → Cert X p code
@@ -232,7 +232,7 @@ cert-rt S X p code ro h0 ce hs ht i0 =
   let nf : (svm.sBPF.Isa.run C1 r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0))).stat ≡ svm.sBPF.Isa.faulted → ⊥ =
     λ f. absurd (std.Path.subst (λ b. cond (svm.sBPF.Lift.isF b) ⊥ One) (sym r.2 ∙ ap (λ x. x.stat) (sym r.1.1) ∙ f) u0) in
   fin X p code S ro r.1.0 h0 r.0 r.1.1 r.2 r.3
-    (svm.sBPF.Lift.run-u C1 (rtCfg S code ro) (RtI X) refl refl (rt-iq S X code ro) (rt-hq S X code ro hs ht)
+    (svm.sBPF.Lift.run-u C1 (rtCfg S code ro) (RtI X) One refl refl (rt-iq S X code ro) (rt-hq S X code ro hs ht)
       r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0 i0 nf)
 
 -- ---- THE THEOREM: compile-ok on the runtime's host. From any host state h0 whose region table is

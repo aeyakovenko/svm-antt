@@ -1274,16 +1274,34 @@ cp-log X C a b c d f o ho wf h db L =
   (spec-sys C (o + 1 + 1 + 1 + 1 + 1) svm.sBPF.Host.H_LOG64 P Q R g5 (λ s p.
      (p.0, 0, s.mem, ho.1 s.regs s.mem, ((db, L), unfold exec in refl, rep-reg X db L s (suc s.pc) 0 0 (λ q. absurd omega) p))))))))
 
-pub cp-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (p : Prog) (o : ℕ) → wfP p ≡ true → In C o (cp p)
+-- the code of p makes a syscall (clock, log5, invoke)
+unfoldable pub hasSys : Prog → Bool
+hasSys (seq a b) = hasSys a || hasSys b
+hasSys (ite v a b) = hasSys a || hasSys b
+hasSys (loop n k b) = hasSys b
+hasSys (clock a b) = true
+hasSys (log5 a b c d f) = true
+hasSys (invoke p ms ds sd) = true
+hasSys p = false
+
+pub or-l : {a b : Bool} → a ≡ true → (a || b) ≡ true
+or-l {a = true} e = refl
+or-l {a = false} e = absurd (unfold std.Bool.◌||◌ in cc)
+
+pub or-r : {a b : Bool} → b ≡ true → (a || b) ≡ true
+or-r {a = true} e = refl
+or-r {a = false} e = e
+
+pub cp-okH : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → (p : Prog) → (hasSys p ≡ true → HostOk X C) → (o : ℕ) → wfP p ≡ true → In C o (cp p)
   → (db : Db) (L : Loc) → Spec C o (cp p) (Rep X db L) (PostS X p db L) (FailS X p db L)
-unfolding cp
-cp-ok X C wx co ho skip o wf h db L = cp-skip X C o db L
-cp-ok X C wx co ho (seq p q) o wf h db L =
+unfolding cp hasSys
+cp-okH X C wx co skip ho o wf h db L = cp-skip X C o db L
+cp-okH X C wx co (seq p q) ho o wf h db L =
   let w = wf-seq p q wf in
-  cp-seq X C p q o db L (cp-ok X C wx co ho p o w.0 (in-l C o (cp p) (cp q) h) db L)
-    (λ r. cp-ok X C wx co ho q (o + length (cp p)) w.1 (in-r C o (cp p) (cp q) h) r.0 r.1)
-cp-ok X C wx co ho (set n v) o wf h db L = cp-set X C n v o wx co wf h db L
-cp-ok X C wx co ho (ite v p q) o wf h db L =
+  cp-seq X C p q o db L (cp-okH X C wx co p (λ e. ho (or-l e)) o w.0 (in-l C o (cp p) (cp q) h) db L)
+    (λ r. cp-okH X C wx co q (λ e. ho (or-r {a = hasSys p} e)) (o + length (cp p)) w.1 (in-r C o (cp p) (cp q) h) r.0 r.1)
+cp-okH X C wx co (set n v) ho o wf h db L = cp-set X C n v o wx co wf h db L
+cp-okH X C wx co (ite v p q) ho o wf h db L =
   let w = wf-ite v p q wf in
   let A : List Insn = cv v 0 in
   let J : List Insn = [ jmp svm.sBPF.Isa.jeq 1 (imm 0) (suc (length (cp p))) ] in
@@ -1291,22 +1309,26 @@ cp-ok X C wx co ho (ite v p q) o wf h db L =
   let hJ : In C (o + length A) (J ++ rest) = in-r C o A (J ++ rest) h in
   let hR : In C (o + length A + 1) rest = in-r C (o + length A) J rest hJ in
   cp-ite X C v p q o wx co wf h db L
-    (cp-ok X C wx co ho p (o + length A + 1) w.0 (in-l C (o + length A + 1) (cp p) _ hR) db L)
-    (cp-ok X C wx co ho q (o + length A + 1 + length (cp p) + 1) w.1
+    (cp-okH X C wx co p (λ e. ho (or-l e)) (o + length A + 1) w.0 (in-l C (o + length A + 1) (cp p) _ hR) db L)
+    (cp-okH X C wx co q (λ e. ho (or-r {a = hasSys p} e)) (o + length A + 1 + length (cp p) + 1) w.1
        (in-r C (o + length A + 1 + length (cp p)) [ ja (length (cp q)) ] (cp q) (in-r C (o + length A + 1) (cp p) _ hR)) db L)
-cp-ok X C wx co ho (fail c) o wf h db L = cp-fail X C c o wf h db L
-cp-ok X C wx co ho (wfld i w ofs v) o wf h db L = cp-wfld X C i w ofs v o wx co wf h db L
-cp-ok X C wx co ho (wkey i ofs r) o wf h db L = cp-wkey X C i ofs r o wx co wf h db L
-cp-ok X C wx co ho (wlam i v) o wf h db L = cp-wlam X C i v o wx co wf h db L
-cp-ok X C wx co ho (loop n k b) o wf h db L =
+cp-okH X C wx co (fail c) ho o wf h db L = cp-fail X C c o wf h db L
+cp-okH X C wx co (wfld i w ofs v) ho o wf h db L = cp-wfld X C i w ofs v o wx co wf h db L
+cp-okH X C wx co (wkey i ofs r) ho o wf h db L = cp-wkey X C i ofs r o wx co wf h db L
+cp-okH X C wx co (wlam i v) ho o wf h db L = cp-wlam X C i v o wx co wf h db L
+cp-okH X C wx co (loop n k b) ho o wf h db L =
   let ws = wf-loop n k b wf in
   let H3 : List Insn = [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp svm.sBPF.Isa.jge 1 (imm n) (length (cp b) + 4) ] in
   cp-loop X C n k b o wf h
-    (λ db' L'. cp-ok X C wx co ho b (o + 3) ws.4 (in-eq C _ (o + 3) (cp b) (in-l C (o + length H3) (cp b) (lpT k (length (cp b))) (in-r C o H3 _ h)) omega) db' L')
+    (λ db' L'. cp-okH X C wx co b ho (o + 3) ws.4 (in-eq C _ (o + 3) (cp b) (in-l C (o + length H3) (cp b) (lpT k (length (cp b))) (in-r C o H3 _ h)) omega) db' L')
     db L
-cp-ok X C wx co ho (clock a b) o wf h db L = cp-clock X C a b o wx ho wf h db L
-cp-ok X C wx co ho (log5 a b c d f) o wf h db L = cp-log X C a b c d f o ho wf h db L
-cp-ok X C wx co ho (invoke p ms ds sd) o wf h db L = absurd (unfold wfP in cc)
+cp-okH X C wx co (clock a b) ho o wf h db L = cp-clock X C a b o wx (ho refl) wf h db L
+cp-okH X C wx co (log5 a b c d f) ho o wf h db L = cp-log X C a b c d f o (ho refl) wf h db L
+cp-okH X C wx co (invoke p ms ds sd) ho o wf h db L = absurd (unfold wfP in cc)
+
+pub cp-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (p : Prog) (o : ℕ) → wfP p ≡ true → In C o (cp p)
+  → (db : Db) (L : Loc) → Spec C o (cp p) (Rep X db L) (PostS X p db L) (FailS X p db L)
+cp-ok X C wx co ho p = cp-okH X C wx co p (λ e. ho)
 
 -- the model host (sBPF.Host.stdHost) meets the clock and log hypotheses
 pub stdHost-ok : (X : Ctx) (C : Cfg) → ((h : ℕ) (rs : ℕ → ℕ) (m : Mem) → C.host h rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Host.stdHost X.ix.slot X.ts h rs m svm.sBPF.Isa.u0) → HostOk X C
