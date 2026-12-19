@@ -146,18 +146,30 @@ pub record Mem : Type 0 where
   pub heap : List ℕ
   pub input : List ℕ
 
--- a syscall's answer: r0 and the new memory, or an error that aborts the program
-pub data SysRes : Type 0 where
-  sysOk : ℕ → Mem → SysRes
-  sysErr : SysRes
+-- the host's state: opaque to the machine (the runtime's: account lengths after a CPI realloc,
+-- return data, syscall CU, logs ...). `One` (no fields, so every element is `u0` by eta) is the
+-- instance for programs whose host keeps no state; `Cfg` / `St` below are that instance.
+pub record One : Type 0 where
+
+pub u0 : One
+u0 = record { }
+
+-- a syscall's answer: r0, the new memory and host state; or an error code that aborts the program
+pub data SysRes (H : Type 0) : Type 0 where
+  sysOk : ℕ → Mem → H → SysRes H
+  sysErr : ℕ → SysRes H
 
 -- what the loader fixes: the code, read-only data, which input ranges may be loaded / stored
--- (offset, width, store?), and the host's syscalls (hash, registers, memory)
-pub record Cfg : Type 0 where
+-- (host state, offset, width, store?: after a CPI realloc the mapped range follows data_len), and
+-- the host's syscalls (hash, registers, memory, host state)
+pub record CfgH (H : Type 0) : Type 0 where
   pub code : List Insn
   pub ro : List ℕ
-  pub inOk : ℕ → ℕ → Bool → Bool
-  pub host : ℕ → (ℕ → ℕ) → Mem → SysRes
+  pub inOk : H → ℕ → ℕ → Bool → Bool
+  pub host : ℕ → (ℕ → ℕ) → Mem → H → SysRes H
+
+abbrev pub Cfg : Type 0
+Cfg = CfgH One
 
 pub data Stat : Type 0 where
   running halted faulted : Stat
@@ -171,12 +183,18 @@ pub record Frame : Type 0 where
   pub r10 : ℕ
   pub ret : ℕ
 
-pub record St : Type 0 where
+-- `ecode`: the error code of the syscall that aborted the program (0 otherwise)
+pub record StH (H : Type 0) : Type 0 where
   pub pc : ℕ
   pub regs : ℕ → ℕ
   pub mem : Mem
   pub frames : List Frame
   pub stat : Stat
+  pub hs : H
+  pub ecode : ℕ
+
+abbrev pub St : Type 0
+St = StH One
 
 unfoldable pub setR : (ℕ → ℕ) → ℕ → ℕ → (ℕ → ℕ)
 setR rs r v j = cond (eqb j r) v (rs j)
@@ -184,26 +202,6 @@ setR rs r v j = cond (eqb j r) v (rs j)
 -- ---- memory access: region by addr / 2^32, offset inside it, bounds and permissions
 unfoldable pub inside : List ℕ → ℕ → ℕ → Bool
 inside l o w = leb (o + w) (length l)
-
-unfoldable pub load : Cfg → Mem → ℕ → ℕ → Option ℕ
-load c m w a = loadAt c m w (a / 4294967296) (a % 4294967296)
-  where
-    loadAt : Cfg → Mem → ℕ → ℕ → ℕ → Option ℕ
-    loadAt c m w zero o = cond (inside c.ro o w) (some (rd w c.ro o)) none
-    loadAt c m w (suc zero) o = none
-    loadAt c m w (suc (suc zero)) o = cond (inside m.stack o w) (some (rd w m.stack o)) none
-    loadAt c m w (suc (suc (suc zero))) o = cond (inside m.heap o w) (some (rd w m.heap o)) none
-    loadAt c m w (suc (suc (suc (suc zero)))) o = cond (inside m.input o w && c.inOk o w false) (some (rd w m.input o)) none
-    loadAt c m w (suc (suc (suc (suc (suc k))))) o = none
-
-unfoldable pub store : Cfg → Mem → ℕ → ℕ → ℕ → Option Mem
-store c m w a v = storeAt c m w (a / 4294967296) (a % 4294967296) v
-  where
-    storeAt : Cfg → Mem → ℕ → ℕ → ℕ → ℕ → Option Mem
-    storeAt c m w (suc (suc zero)) o v = cond (inside m.stack o w) (some (record m { stack = wr w m.stack o v })) none
-    storeAt c m w (suc (suc (suc zero))) o v = cond (inside m.heap o w) (some (record m { heap = wr w m.heap o v })) none
-    storeAt c m w (suc (suc (suc (suc zero)))) o v = cond (inside m.input o w && c.inOk o w true) (some (record m { input = wr w m.input o v })) none
-    storeAt c m w k o v = none
 
 -- the slot after a jump: pc + 1 + sext16 off, none when it falls below 0
 unfoldable pub jtgt : ℕ → ℕ → Option ℕ
@@ -214,94 +212,120 @@ unfoldable pub operand : (ℕ → ℕ) → Src → ℕ
 operand rs (reg r) = rs r
 operand rs (imm i) = sext32 i
 
-unfoldable pub fault : St → St
-fault s = record s { stat = faulted }
-
-unfoldable pub next : St → (ℕ → ℕ) → St
-next s rs = record s { pc = suc s.pc; regs = rs }
-
-unfoldable pub goto : St → Option ℕ → St
-goto s (some t) = record s { pc = t }
-goto s none = record s { stat = faulted }
-
-unfoldable pub setOpt : St → ℕ → Option ℕ → St
-setOpt s d (some v) = record s { pc = suc s.pc; regs = setR s.regs d v }
-setOpt s d none = record s { stat = faulted }
-
-unfoldable pub memOpt : St → Option Mem → St
-memOpt s (some m) = record s { pc = suc s.pc; mem = m }
-memOpt s none = record s { stat = faulted }
-
-unfoldable pub branch : St → Bool → ℕ → St
-branch s true off = goto s (jtgt s.pc off)
-branch s false off = record s { pc = suc s.pc }
-
-unfoldable pub sysRet : St → SysRes → St
-sysRet s (sysOk r0 m) = record s { pc = suc s.pc; regs = setR s.regs 0 r0; mem = m }
-sysRet s sysErr = record s { stat = faulted }
-
-unfoldable pub ret : St → List Frame → St
-ret s [] = record s { stat = halted }
-ret s (f ∷ fs) = record s { pc = f.ret; frames = fs
-  ; regs = setR (setR (setR (setR (setR s.regs 6 f.r6) 7 f.r7) 8 f.r8) 9 f.r9) 10 f.r10 }
-
-unfoldable pub callTo : St → Option ℕ → St
-callTo s none = record s { stat = faulted }
-callTo s (some t) = cond (leb MAX_DEPTH (suc (length s.frames))) (record s { stat = faulted })
-  (record s { pc = t; regs = setR s.regs 10 (wadd (s.regs 10) FRAME)
-    ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })
-
 -- the internal call target pc + 1 + sext32 imm, inside the code
 unfoldable pub ctgt : ℕ → ℕ → ℕ → Option ℕ
 ctgt n pc i = cond (ltb i 2147483648) (cond (ltb (suc pc + i) n) (some (suc pc + i)) none)
   (cond (leb (4294967296 - i) (suc pc)) (some (suc pc - (4294967296 - i))) none)
-
-unfoldable pub exec : Cfg → St → Insn → St
-exec c s (alu64 op d src) = setOpt s d (alu op (s.regs d) (operand s.regs src))
-exec c s (alu32 op d src) = setOpt s d (alu32f op (s.regs d) (cond (isImm src) (sext32 (immOf src)) (s.regs (regOf src))))
-  where
-    isImm : Src → Bool
-    isImm (reg r) = false
-    isImm (imm i) = true
-    immOf : Src → ℕ
-    immOf (reg r) = 0
-    immOf (imm i) = i
-    regOf : Src → ℕ
-    regOf (reg r) = r
-    regOf (imm i) = 0
-exec c s (lddw d v) = record s { pc = suc (suc s.pc); regs = setR s.regs d (v % U64) }
-exec c s (lddw2 v) = fault s
-exec c s (ldx w d b off) = setOpt s d (load c s.mem w (wadd (s.regs b) (sext16 off)))
-exec c s (stx w b r off) = memOpt s (store c s.mem w (wadd (s.regs b) (sext16 off)) (s.regs r))
-exec c s (st w b off i) = memOpt s (store c s.mem w (wadd (s.regs b) (sext16 off)) (sext32 i))
-exec c s (ja off) = goto s (jtgt s.pc off)
-exec c s (jmp k d src off) = branch s (cnd k (s.regs d) (operand s.regs src)) off
-exec c s (jmp32 k d src off) = branch s (cnd32 k (s.regs d % 4294967296) (operand s.regs src % 4294967296)) off
-  where
-    cnd32 : Cnd → ℕ → ℕ → Bool
-    cnd32 k a b = cnd k (sext32 a) (sext32 b)
-exec c s (call i) = callTo s (ctgt (length c.code) s.pc i)
-exec c s (syscall h) = sysRet s (c.host h s.regs s.mem)
-exec c s exit = ret s s.frames
 
 unfoldable pub fetch : List Insn → ℕ → Option Insn
 fetch [] n = none
 fetch (x ∷ xs) zero = some x
 fetch (x ∷ xs) (suc n) = fetch xs n
 
-unfoldable pub step : Cfg → St → St
-step c s = go s.stat (fetch c.code s.pc)
-  where
-    go : Stat → Option Insn → St
-    go running (some i) = exec c s i
-    go running none = record s { stat = faulted }
-    go halted o = s
-    go faulted o = s
+-- ---- the machine, for any host state H
+mod _ {H : Type 0} where
+  unfoldable pub load : CfgH H → H → Mem → ℕ → ℕ → Option ℕ
+  load c h m w a = loadAt c h m w (a / 4294967296) (a % 4294967296)
+    where
+      loadAt : CfgH H → H → Mem → ℕ → ℕ → ℕ → Option ℕ
+      loadAt c h m w zero o = cond (inside c.ro o w) (some (rd w c.ro o)) none
+      loadAt c h m w (suc zero) o = none
+      loadAt c h m w (suc (suc zero)) o = cond (inside m.stack o w) (some (rd w m.stack o)) none
+      loadAt c h m w (suc (suc (suc zero))) o = cond (inside m.heap o w) (some (rd w m.heap o)) none
+      loadAt c h m w (suc (suc (suc (suc zero)))) o = cond (inside m.input o w && c.inOk h o w false) (some (rd w m.input o)) none
+      loadAt c h m w (suc (suc (suc (suc (suc k))))) o = none
 
--- n steps; halted and faulted states stand still
-unfoldable pub run : Cfg → ℕ → St → St
-run c zero s = s
-run c (suc n) s = run c n (step c s)
+  unfoldable pub store : CfgH H → H → Mem → ℕ → ℕ → ℕ → Option Mem
+  store c h m w a v = storeAt c h m w (a / 4294967296) (a % 4294967296) v
+    where
+      storeAt : CfgH H → H → Mem → ℕ → ℕ → ℕ → ℕ → Option Mem
+      storeAt c h m w (suc (suc zero)) o v = cond (inside m.stack o w) (some (record m { stack = wr w m.stack o v })) none
+      storeAt c h m w (suc (suc (suc zero))) o v = cond (inside m.heap o w) (some (record m { heap = wr w m.heap o v })) none
+      storeAt c h m w (suc (suc (suc (suc zero)))) o v = cond (inside m.input o w && c.inOk h o w true) (some (record m { input = wr w m.input o v })) none
+      storeAt c h m w k o v = none
+
+
+  unfoldable pub fault : StH H → StH H
+  fault s = record s { stat = faulted }
+
+  unfoldable pub next : StH H → (ℕ → ℕ) → StH H
+  next s rs = record s { pc = suc s.pc; regs = rs }
+
+  unfoldable pub goto : StH H → Option ℕ → StH H
+  goto s (some t) = record s { pc = t }
+  goto s none = record s { stat = faulted }
+
+  unfoldable pub setOpt : StH H → ℕ → Option ℕ → StH H
+  setOpt s d (some v) = record s { pc = suc s.pc; regs = setR s.regs d v }
+  setOpt s d none = record s { stat = faulted }
+
+  unfoldable pub memOpt : StH H → Option Mem → StH H
+  memOpt s (some m) = record s { pc = suc s.pc; mem = m }
+  memOpt s none = record s { stat = faulted }
+
+  unfoldable pub branch : StH H → Bool → ℕ → StH H
+  branch s true off = goto s (jtgt s.pc off)
+  branch s false off = record s { pc = suc s.pc }
+
+  unfoldable pub sysRet : StH H → SysRes H → StH H
+  sysRet s (sysOk r0 m h) = record s { pc = suc s.pc; regs = setR s.regs 0 r0; mem = m; hs = h }
+  sysRet s (sysErr e) = record s { stat = faulted; ecode = e }
+
+  unfoldable pub ret : StH H → List Frame → StH H
+  ret s [] = record s { stat = halted }
+  ret s (f ∷ fs) = record s { pc = f.ret; frames = fs
+    ; regs = setR (setR (setR (setR (setR s.regs 6 f.r6) 7 f.r7) 8 f.r8) 9 f.r9) 10 f.r10 }
+
+  unfoldable pub callTo : StH H → Option ℕ → StH H
+  callTo s none = record s { stat = faulted }
+  callTo s (some t) = cond (leb MAX_DEPTH (suc (length s.frames))) (record s { stat = faulted })
+    (record s { pc = t; regs = setR s.regs 10 (wadd (s.regs 10) FRAME)
+      ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })
+
+
+  unfoldable pub exec : CfgH H → StH H → Insn → StH H
+  exec c s (alu64 op d src) = setOpt s d (alu op (s.regs d) (operand s.regs src))
+  exec c s (alu32 op d src) = setOpt s d (alu32f op (s.regs d) (cond (isImm src) (sext32 (immOf src)) (s.regs (regOf src))))
+    where
+      isImm : Src → Bool
+      isImm (reg r) = false
+      isImm (imm i) = true
+      immOf : Src → ℕ
+      immOf (reg r) = 0
+      immOf (imm i) = i
+      regOf : Src → ℕ
+      regOf (reg r) = r
+      regOf (imm i) = 0
+  exec c s (lddw d v) = record s { pc = suc (suc s.pc); regs = setR s.regs d (v % U64) }
+  exec c s (lddw2 v) = fault s
+  exec c s (ldx w d b off) = setOpt s d (load c s.hs s.mem w (wadd (s.regs b) (sext16 off)))
+  exec c s (stx w b r off) = memOpt s (store c s.hs s.mem w (wadd (s.regs b) (sext16 off)) (s.regs r))
+  exec c s (st w b off i) = memOpt s (store c s.hs s.mem w (wadd (s.regs b) (sext16 off)) (sext32 i))
+  exec c s (ja off) = goto s (jtgt s.pc off)
+  exec c s (jmp k d src off) = branch s (cnd k (s.regs d) (operand s.regs src)) off
+  exec c s (jmp32 k d src off) = branch s (cnd32 k (s.regs d % 4294967296) (operand s.regs src % 4294967296)) off
+    where
+      cnd32 : Cnd → ℕ → ℕ → Bool
+      cnd32 k a b = cnd k (sext32 a) (sext32 b)
+  exec c s (call i) = callTo s (ctgt (length c.code) s.pc i)
+  exec c s (syscall h) = sysRet s (c.host h s.regs s.mem s.hs)
+  exec c s exit = ret s s.frames
+
+
+  unfoldable pub step : CfgH H → StH H → StH H
+  step c s = go s.stat (fetch c.code s.pc)
+    where
+      go : Stat → Option Insn → StH H
+      go running (some i) = exec c s i
+      go running none = record s { stat = faulted }
+      go halted o = s
+      go faulted o = s
+
+  -- n steps; halted and faulted states stand still
+  unfoldable pub run : CfgH H → ℕ → StH H → StH H
+  run c zero s = s
+  run c (suc n) s = run c n (step c s)
+
 
 -- ---- the entry state: r1 = MM_INPUT, r10 = top of frame 0, the stack zeroed
 abbrev pub STACK_SIZE : ℕ
@@ -313,7 +337,12 @@ HEAP_SIZE = 32768
 unfoldable pub regs0 : ℕ → ℕ
 regs0 j = cond (eqb j 1) MM_INPUT (cond (eqb j 10) (MM_STACK + FRAME) 0)
 
+unfoldable pub startH : {H : Type 0} → H → List ℕ → StH H
+startH h input = record { pc = 0; regs = regs0
+  ; mem = record { stack = native.List.replicate STACK_SIZE 0; heap = native.List.replicate HEAP_SIZE 0; input = input }
+  ; frames = []; stat = running; hs = h; ecode = 0 }
+
 unfoldable pub start : List ℕ → St
 start input = record { pc = 0; regs = regs0
   ; mem = record { stack = native.List.replicate STACK_SIZE 0; heap = native.List.replicate HEAP_SIZE 0; input = input }
-  ; frames = []; stat = running }
+  ; frames = []; stat = running; hs = u0; ecode = 0 }

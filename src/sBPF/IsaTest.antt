@@ -4,13 +4,13 @@ from native.List use replicate
 from std.Bool use true
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
-from svm.sBPF.Isa use Insn, reg, imm, alu64, lddw, lddw2, ldx, st, jmp, call, exit, aadd, asub, adiv, axor, amov, asar, jne, Cfg, St, Stat, halted, faulted, Mem, SysRes, sysErr, run, start
+from svm.sBPF.Isa use Insn, reg, imm, alu64, lddw, lddw2, ldx, st, jmp, call, exit, aadd, asub, adiv, axor, amov, asar, jne, Cfg, St, Stat, halted, faulted, Mem, SysRes, sysErr, run, start, One
 
-abbrev noHost : ℕ → (ℕ → ℕ) → Mem → SysRes
-noHost h rs m = sysErr
+abbrev noHost : ℕ → (ℕ → ℕ) → Mem → One → SysRes One
+noHost h rs m u = sysErr 0
 
 abbrev cfg : List Insn → Cfg
-cfg code = record { code = code; ro = []; inOk = λ o w s. true; host = noHost }
+cfg code = record { code = code; ro = []; inOk = λ u o w s. true; host = noHost }
 
 abbrev outcome : St → Stat × ℕ
 outcome s = (s.stat, s.regs 0)

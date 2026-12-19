@@ -4,11 +4,12 @@
 --   sol_get_clock_sysvar(r1 = addr): writes the 40-byte Clock (slot, epoch_start_timestamp, epoch,
 --   leader_schedule_epoch, unix_timestamp) at addr (stack or heap), returns 0.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
-from native.Bool use eqb
-from std.Bool use Bool, cond
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, ◌&&◌
 from std.Option use Option, some, none
 from svm.Bytes use wr
-from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, inside
+from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, inside, One, u0, MM_INPUT
+from svm.Runtime.Err use PROGRAM_FAILED_TO_COMPLETE
 
 abbrev pub H_CLOCK : ℕ
 H_CLOCK = 3580583913
@@ -24,14 +25,16 @@ hostWr m w a v = go (a / 4294967296) (a % 4294967296)
     go (suc (suc (suc zero))) o = cond (inside m.heap o w) (some (record m { heap = wr w m.heap o v })) none
     go k o = none
 
-unfoldable pub optRes : Option Mem → SysRes
-optRes (some m) = sysOk 0 m
-optRes none = sysErr
+unfoldable pub optRes : Option Mem → SysRes One
+optRes (some m) = sysOk 0 m u0
+optRes none = sysErr PROGRAM_FAILED_TO_COMPLETE
 
 -- the Clock sysvar of a slot and a unix timestamp (the epoch fields as zero)
 unfoldable pub clockMem : ℕ → ℕ → Mem → ℕ → Option Mem
 clockMem slot ts m a = hostWr m 40 a (slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts)
 
--- the host of a run at Clock (slot, ts); every other syscall aborts
-unfoldable pub stdHost : ℕ → ℕ → ℕ → (ℕ → ℕ) → Mem → SysRes
-stdHost slot ts h rs m = cond (eqb h H_CLOCK) (optRes (clockMem slot ts m (rs 1))) sysErr
+-- the host of a run at Clock (slot, ts), keeping no state; every other syscall aborts. As Agave
+-- (and `Runtime.Sys.clockSys`), the Clock pointer must be 8-aligned and below MM_INPUT (SIMD-0459).
+unfoldable pub stdHost : ℕ → ℕ → ℕ → (ℕ → ℕ) → Mem → One → SysRes One
+stdHost slot ts h rs m u = cond (eqb h H_CLOCK && eqb (rs 1 % 8) 0 && ltb (rs 1) MM_INPUT)
+  (optRes (clockMem slot ts m (rs 1))) (sysErr PROGRAM_FAILED_TO_COMPLETE)

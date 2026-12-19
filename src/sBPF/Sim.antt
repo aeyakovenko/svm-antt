@@ -148,13 +148,13 @@ stimm-frame X C db L s b lt h =
 
 -- an input load through a register holding MMI + x
 pub ld-input : (C : Cfg) (s : St) (w d b off x : ℕ) → s.regs b ≡ MMI + x → off < 32768 → x + off < 4294967296
-  → x + off + w ≤ length s.mem.input → C.inOk (x + off) w false ≡ true
+  → x + off + w ≤ length s.mem.input → C.inOk svm.sBPF.Isa.u0 (x + off) w false ≡ true
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx w d b off) ≡ record s { pc = suc s.pc; regs = setR s.regs d (rd w s.mem.input (x + off)) }
 ld-input C s w d b off x e a c l k =
   svm.sBPF.Hoare.exec-ldx C s w d b off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.load-input C s.mem w (x + off) l c k))
 
 pub st-input : (C : Cfg) (s : St) (w b r off x : ℕ) → s.regs b ≡ MMI + x → off < 32768 → x + off < 4294967296
-  → x + off + w ≤ length s.mem.input → C.inOk (x + off) w true ≡ true
+  → x + off + w ≤ length s.mem.input → C.inOk svm.sBPF.Isa.u0 (x + off) w true ≡ true
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = record s.mem { input = wr w s.mem.input (x + off) (s.regs r) } }
 st-input C s w b r off x e a c l k =
   svm.sBPF.Hoare.exec-stx C s w b r off _ (rw (e, svm.sBPF.Hoare.input-addr x off a c) (svm.sBPF.Hoare.store-input C s.mem w (x + off) (s.regs r) l c k))

@@ -111,19 +111,19 @@ unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt
 exec-alu64 C s op d src v h = rw h refl
 
 pub exec-ldx : (C : Cfg) (s : St) (w d b off v : ℕ)
-  → svm.sBPF.Isa.load C s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) ≡ some v
+  → svm.sBPF.Isa.load C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) ≡ some v
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx w d b off) ≡ record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs d v }
 unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt
 exec-ldx C s w d b off v h = rw h refl
 
 pub exec-stx : (C : Cfg) (s : St) (w b r off : ℕ) (m : svm.sBPF.Isa.Mem)
-  → svm.sBPF.Isa.store C s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r) ≡ some m
+  → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r) ≡ some m
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = m }
 unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.memOpt
 exec-stx C s w b r off m h = rw h refl
 
 pub exec-st : (C : Cfg) (s : St) (w b off i : ℕ) (m : svm.sBPF.Isa.Mem)
-  → svm.sBPF.Isa.store C s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i) ≡ some m
+  → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i) ≡ some m
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.st w b off i) ≡ record s { pc = suc s.pc; mem = m }
 unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.memOpt
 exec-st C s w b off i m h = rw h refl
@@ -178,28 +178,28 @@ unfolding svm.sBPF.Isa.wadd
 frame-addr b h = rw (sext16-neg b h) omega
 
 pub load-stack : (C : Cfg) (m : svm.sBPF.Isa.Mem) (w b : ℕ) → b + w ≤ length m.stack → b < 4294967296
-  → svm.sBPF.Isa.load C m w (8589934592 + b) ≡ some (svm.Bytes.rd w m.stack b)
+  → svm.sBPF.Isa.load C svm.sBPF.Isa.u0 m w (8589934592 + b) ≡ some (svm.Bytes.rd w m.stack b)
 unfolding svm.sBPF.Isa.load svm.sBPF.Isa.inside
 load-stack C m w b h1 h2 =
   rw (let e : (8589934592 + b) / 4294967296 ≡ 2 = omega in e, let e2 : (8589934592 + b) % 4294967296 ≡ b = omega in e2,
       (native.Bool.leb-eq-true_iff (b + w) (length m.stack)).1 h1) refl
 
 pub store-stack : (C : Cfg) (m : svm.sBPF.Isa.Mem) (w b v : ℕ) → b + w ≤ length m.stack → b < 4294967296
-  → svm.sBPF.Isa.store C m w (8589934592 + b) v ≡ some (record m { stack = svm.Bytes.wr w m.stack b v })
+  → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 m w (8589934592 + b) v ≡ some (record m { stack = svm.Bytes.wr w m.stack b v })
 unfolding svm.sBPF.Isa.store svm.sBPF.Isa.inside
 store-stack C m w b v h1 h2 =
   rw (let e : (8589934592 + b) / 4294967296 ≡ 2 = omega in e, let e2 : (8589934592 + b) % 4294967296 ≡ b = omega in e2,
       (native.Bool.leb-eq-true_iff (b + w) (length m.stack)).1 h1) refl
 
-pub load-input : (C : Cfg) (m : svm.sBPF.Isa.Mem) (w o : ℕ) → o + w ≤ length m.input → o < 4294967296 → C.inOk o w false ≡ true
-  → svm.sBPF.Isa.load C m w (17179869184 + o) ≡ some (svm.Bytes.rd w m.input o)
+pub load-input : (C : Cfg) (m : svm.sBPF.Isa.Mem) (w o : ℕ) → o + w ≤ length m.input → o < 4294967296 → C.inOk svm.sBPF.Isa.u0 o w false ≡ true
+  → svm.sBPF.Isa.load C svm.sBPF.Isa.u0 m w (17179869184 + o) ≡ some (svm.Bytes.rd w m.input o)
 unfolding svm.sBPF.Isa.load svm.sBPF.Isa.inside
 load-input C m w o h1 h2 h3 =
   rw (let e : (17179869184 + o) / 4294967296 ≡ 4 = omega in e, let e2 : (17179869184 + o) % 4294967296 ≡ o = omega in e2,
       (native.Bool.leb-eq-true_iff (o + w) (length m.input)).1 h1, h3) refl
 
-pub store-input : (C : Cfg) (m : svm.sBPF.Isa.Mem) (w o v : ℕ) → o + w ≤ length m.input → o < 4294967296 → C.inOk o w true ≡ true
-  → svm.sBPF.Isa.store C m w (17179869184 + o) v ≡ some (record m { input = svm.Bytes.wr w m.input o v })
+pub store-input : (C : Cfg) (m : svm.sBPF.Isa.Mem) (w o v : ℕ) → o + w ≤ length m.input → o < 4294967296 → C.inOk svm.sBPF.Isa.u0 o w true ≡ true
+  → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 m w (17179869184 + o) v ≡ some (record m { input = svm.Bytes.wr w m.input o v })
 unfolding svm.sBPF.Isa.store svm.sBPF.Isa.inside
 store-input C m w o v h1 h2 h3 =
   rw (let e : (17179869184 + o) / 4294967296 ≡ 4 = omega in e, let e2 : (17179869184 + o) % 4294967296 ≡ o = omega in e2,
@@ -383,7 +383,7 @@ spec-fail C o c P Q R h ob s e p =
     ap (λ x. record s { pc = x; regs = svm.sBPF.Isa.setR s.regs 0 (c % svm.sBPF.Isa.U64); stat = halted }) (let z : suc (suc s.pc) ≡ o + 2 = omega in z) in
   (s3, (2, unfold run in rw (a2, a3) refl), inr (rw e3 r.2))
 
-pub exec-sys : (C : Cfg) (s : St) (h r : ℕ) (m : svm.sBPF.Isa.Mem) → C.host h s.regs s.mem ≡ svm.sBPF.Isa.sysOk r m
+pub exec-sys : (C : Cfg) (s : St) (h r : ℕ) (m : svm.sBPF.Isa.Mem) → C.host h s.regs s.mem svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk r m svm.sBPF.Isa.u0
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.syscall h) ≡ record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs 0 r; mem = m }
 unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.sysRet
 exec-sys C s h r m e = rw e refl

@@ -98,7 +98,7 @@ tbl-addr j h = rw (svm.sBPF.Hoare.sext16-neg svm.sBPF.Compile.TBLB omega) omega
 
 -- ---- generic one-instruction rules on raw loads and stores
 pub spec-ldg : (C : Cfg) (o w d b off : ℕ) (P Q R : St → Type 0) → svm.sBPF.Hoare.In C o [ ldx w d b off ]
-  → ((s : St) → P s → (s.stat ≡ running) × (v : ℕ) × (svm.sBPF.Isa.load C s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) ≡ some v)
+  → ((s : St) → P s → (s.stat ≡ running) × (v : ℕ) × (svm.sBPF.Isa.load C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) ≡ some v)
        × Q (record s { pc = suc s.pc; regs = setR s.regs d v }))
   → svm.sBPF.Hoare.Spec C o [ ldx w d b off ] P Q R
 unfolding svm.sBPF.Isa.fetch
@@ -107,7 +107,7 @@ spec-ldg C o w d b off P Q R h k =
     let q = k s p in let ex = svm.sBPF.Hoare.exec-ldx C s w d b off q.1 q.2 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.3))
 
 pub spec-stg : (C : Cfg) (o w b r off : ℕ) (P Q R : St → Type 0) → svm.sBPF.Hoare.In C o [ stx w b r off ]
-  → ((s : St) → P s → (s.stat ≡ running) × (m : Mem) × (svm.sBPF.Isa.store C s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r) ≡ some m)
+  → ((s : St) → P s → (s.stat ≡ running) × (m : Mem) × (svm.sBPF.Isa.store C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r) ≡ some m)
        × Q (record s { pc = suc s.pc; mem = m }))
   → svm.sBPF.Hoare.Spec C o [ stx w b r off ] P Q R
 unfolding svm.sBPF.Isa.fetch

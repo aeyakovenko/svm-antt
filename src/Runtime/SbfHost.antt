@@ -12,7 +12,7 @@ from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Account use Res, ok, err
-from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr
+from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, One, u0
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
 
@@ -69,13 +69,13 @@ wrV inOk m a bs = go (a / 4294967296) (a % 4294967296)
 abbrev pub isaMem : List ℕ → (ℕ → ℕ → Bool → Bool) → MemI Mem
 isaMem ro inOk = record { rdM = rdV ro inOk; wrM = wrV inOk }
 
-unfoldable pub toRes : SR Mem → SysRes
-toRes (sok r m h) = sysOk r m
-toRes (serr e) = sysErr
+unfoldable pub toRes : SR Mem → SysRes One
+toRes (sok r m h) = sysOk r m u0
+toRes (serr e) = sysErr e
 
 -- THE HOST: `Cfg.host` for a program with rodata `ro`, input permission `inOk`, host state `hs`
-unfoldable pub rtHost : Sha → HS → List ℕ → (ℕ → ℕ → Bool → Bool) → ℕ → (ℕ → ℕ) → Mem → SysRes
-rtHost S hs ro inOk h rs m = let I : MemI Mem = isaMem ro inOk in toRes
+unfoldable pub rtHost : Sha → HS → List ℕ → (ℕ → ℕ → Bool → Bool) → ℕ → (ℕ → ℕ) → Mem → One → SysRes One
+rtHost S hs ro inOk h rs m u = let I : MemI Mem = isaMem ro inOk in toRes
   (cond (eqb h H_CLOCK) (clockSys I hs m (rs 1))
   (cond (eqb h H_LOG64) (log64 hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
   (cond (eqb h H_MEMCPY) (memcpy I true hs m (rs 1) (rs 2) (rs 3))

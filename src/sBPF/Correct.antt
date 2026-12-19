@@ -107,7 +107,7 @@ spec-alu C o op d src P Q R h k =
 -- a load through a register holding MMI + x
 pub spec-ldin : (C : Cfg) (o w d b off : ℕ) (P Q R : St → Type 0) → In C o [ ldx w d b off ]
   → ((s : St) → P s → (s.stat ≡ running) × (x : ℕ) × (s.regs b ≡ MMI + x) × (off < 32768) × (x + off < 4294967296)
-       × (x + off + w ≤ length s.mem.input) × (C.inOk (x + off) w false ≡ true)
+       × (x + off + w ≤ length s.mem.input) × (C.inOk svm.sBPF.Isa.u0 (x + off) w false ≡ true)
        × Q (record s { pc = suc s.pc; regs = setR s.regs d (rd w s.mem.input (x + off)) }))
   → Spec C o [ ldx w d b off ] P Q R
 unfolding svm.sBPF.Isa.fetch
@@ -194,7 +194,7 @@ WfX X = (nAccs X.ix < 256) × (length (image X.ix X.db0) < 4294967296)
   × ((k : ℕ) → (X.db0 k).owner < 2 ^ 256) × (X.ts < 18446744073709551616)
 
 abbrev pub CfgOk : Ctx → Cfg → Type 0
-CfgOk X C = (o w : ℕ) (st : Bool) → C.inOk o w st ≡ svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog o w st
+CfgOk X C = (o w : ℕ) (st : Bool) → C.inOk svm.sBPF.Isa.u0 o w st ≡ svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog o w st
 
 pub sa-eq : (X : Ctx) (db : Db) (j : ℕ) → svm.sBPF.Sim.Same X.db0 db → slotAddr X.ix db j ≡ slotAddr X.ix X.db0 j
 sa-eq X db j h = svm.Serial.slotAddr-cong X.ix X.db0 db j (λ k. (h k).0)
@@ -954,7 +954,7 @@ abbrev pub wrd : Ctx → Db → ℕ → ℕ → ℕ
 wrd X db A k = rd 8 (image X.ix db) (A + 8 * k)
 
 pub ld-word : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (s : St) (A k : ℕ) → CfgOk X C → WordsOk X A → k < 4 → Rep X db L s
-  → (A + 8 * k + 8 ≤ length s.mem.input) × (C.inOk (A + 8 * k) 8 false ≡ true) × (A + 8 * k < 4294967296)
+  → (A + 8 * k + 8 ≤ length s.mem.input) × (C.inOk svm.sBPF.Isa.u0 (A + 8 * k) 8 false ≡ true) × (A + 8 * k < 4294967296)
 ld-word X C db L s A k co wo kl r = (rw (r.3, len-image-eq X db r.5) (omega wo.1), co _ 8 false ∙ wo.0 k kl, omega wo.2)
 
 pub xw-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o Aa Ab k acc : ℕ) (R : St → Type 0) → CfgOk X C → WordsOk X Aa → WordsOk X Ab → k < 4
