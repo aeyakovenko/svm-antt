@@ -629,3 +629,29 @@ tr-ok X C R wx co sm h =
           svm.Bytes.rd-wr_other 8 8 s.mem.stack _ _ svm.Sbf.Compile.IXDB (inl omega) ∙ z.3,
           rw z.1 (svm.Bytes.rd-wr_same 8 s.mem.stack _ _ (rw z.0.4 omega) (omega (li, wx.1)))),
          sm, (λ m. omega)))))))))
+
+-- ---- THE PROLOGUE: from the entry state to the relation with the pre-state and all-zero locals
+pub prologue-ok : (X : svm.Sbf.Sim.Ctx) (C : Cfg) → svm.Sbf.Correct.WfX X → svm.Sbf.Correct.CfgOk X C → svm.Sbf.Sim.Same X.db0 X.db0
+  → svm.Sbf.Hoare.In C 0 svm.Sbf.Compile.prologue → (s : St) → s.pc ≡ 0 → Start X s
+  → (t : St) × svm.Sbf.Hoare.Reach C s t × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
+prologue-ok X C wx co sm h s e z =
+  let h0 : svm.Sbf.Hoare.In C 0 (Pinit ++ (Pwalk ++ Ptr)) = rw prologue-shape at h in
+  let hI = svm.Sbf.Hoare.in-l C 0 Pinit (Pwalk ++ Ptr) h0 in
+  let hW : svm.Sbf.Hoare.In C 5 Pwalk = svm.Sbf.Hoare.in-l C 5 Pwalk Ptr (svm.Sbf.Hoare.in-r C 0 Pinit (Pwalk ++ Ptr) h0) in
+  let hT : svm.Sbf.Hoare.In C 32 Ptr = svm.Sbf.Hoare.in-r C 5 Pwalk Ptr (svm.Sbf.Hoare.in-r C 0 Pinit (Pwalk ++ Ptr) h0) in
+  go1 hW hT (init-ok X C (λ q. ⊥) wx co hI s e z)
+  where
+    go1 : svm.Sbf.Hoare.In C 5 Pwalk → svm.Sbf.Hoare.In C 32 Ptr
+      → ((t : St) × svm.Sbf.Hoare.Reach C s t × (((t.pc ≡ 0 + length Pinit) × Hd X 0 t) ⊎ ⊥))
+      → (t : St) × svm.Sbf.Hoare.Reach C s t × (t.pc ≡ 38) × Rep X X.db0 (λ m. 0) t
+    go1 hW hT (t, rt, inr b) = absurd b
+    go1 hW hT (t, rt, inl (pt, hd)) = go2 (walk X C wx co hW (nAccs X.ix) 0 t (pt ∙ omega) hd omega)
+      where
+        go2 : WOut X C t → (v : St) × svm.Sbf.Hoare.Reach C s v × (v.pc ≡ 38) × Rep X X.db0 (λ m. 0) v
+        go2 (u, ru, inr b) = absurd b
+        go2 (u, ru, inl (pu, q)) = go3 (tr-ok X C (λ q. ⊥) wx co sm hT u pu q)
+          where
+            go3 : ((v : St) × svm.Sbf.Hoare.Reach C u v × (((v.pc ≡ 32 + length Ptr) × Rep X X.db0 (λ m. 0) v) ⊎ ⊥))
+              → (v : St) × svm.Sbf.Hoare.Reach C s v × (v.pc ≡ 38) × Rep X X.db0 (λ m. 0) v
+            go3 (v, rv, inr b) = absurd b
+            go3 (v, rv, inl (pv, rp)) = (v, svm.Sbf.Hoare.reach-trans C s u v (svm.Sbf.Hoare.reach-trans C s t u rt ru) rv, pv ∙ omega, rp)
