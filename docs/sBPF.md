@@ -353,3 +353,25 @@ compile-ok is stated on a reference machine (host state `One`). `Lift.spec-u`/`r
 - the region table kept in the host state (`regions-inOk`, under nx).
 
 `runCode-cert` states the result on `svm.Runtime.Machine.runCode`. For all fuel past some N, the run ends with compile-ok's outcome (Prog's result and image, or its error code), or faulted. The fault comes from a syscall the runtime host refused where the reference answered; for log and Clock that happens only when compute units run out (`log-low`, `clk-low`). The statement does not yet record the cause, and `RtOut` does not yet carry the final host invariant. `InsRt.ins-runCode` covers insElf and `InsRt.insOpt-runCode` covers the shipped insOptElf. CPI (`invoke`) is the next step: the reference host refuses `sol_invoke`, so a lifted run never contains one.
+
+## CPIs (invoke): the full InsuranceModule on the runtime's host (fd48a6e)
+
+`CorrectI.insFull-runCode`: the compiled bytes of the full module (all six ops; ops 0-2 make CPIs to Core, SPL Token, System) run on `svm.Runtime.Machine.runCode`. For all fuel past some N, the run ends with the Prog handlers' result (its accounts imaged, r0 = 0), with their error code, or faulted (the transaction aborts). The chain:
+- `CpiEnc.cpPre-ok`: the code before `sol_invoke_signed_c`. It makes Prog's invoke checks in order (metas, data, program account, seeds) and writes lean-svm's SolInstruction / SolAccountMeta / SolAccountInfo / data / seed slices into the frame below SLB, with r1..r5 the syscall's arguments.
+- `CpiDec.dec-ok`: when antt-rt's `decodeC` succeeds on that memory, the request's program, metas, data and infos are the invoke's, with InfOk, PtrOk and one info per meta. The seeds are abstract.
+- `CpiRun.cpi-step`: the syscall on `rtCfg` uses `RtLift.rtCpi-acc` (the host's stale account table), antt-rt's `rtCpi-cpiDb` / `rtCpi-image` / `cpiDb-invoke-ref`, and `cix-eq`. The host refuses, or the image of `svm.Cpi.invoke`'s result is left in memory.
+- `CorrectI.cpI-ok`: induction over Prog. Invoke-free pieces are lifted from `cp-ok` (`leaf-ok`, via `Lift.spec-u`); `seq` / `ite` are composed (`seqI`, `iteI`); each invoke goes through `inv-ok`. `compile-ok-I` adds the prologue and epilogue; `runCode-I` puts the result on the machine.
+
+Well-formedness, `okI`, checked by refl for insFull:
+- no lamport write (`wlam`) between the last CPI (or the start) and a CPI, since the host's account table must agree with the program's;
+- at most 8 metas, 64 data bytes and 8 seeds;
+- data fields and value seeds are locals or literals.
+
+Premises, per call, quantified over all accounts within compile-ok's Same:
+- `CallRef`: the registry runner refines `X.callee` on its accounts;
+- `CallOkI`, at each invoke: the callee's `okAll` / `restrict`, i.e. `svm.Cpi.invoke`'s boundary;
+- `CallOkI`, at each invoke: `Keeps` (the callee keeps the lengths and executable flags of what it got writable and leaves the instruction's other accounts alone).
+
+Open:
+- discharging `CallOkI` for Core 8/9/24/25, SPL Token transfer and System (InitPool reallocates: re-base `Rep` on the post-CPI db);
+- the bridges from `insFull` to percolator-antt's Deposit / Withdraw / InitPool models.
