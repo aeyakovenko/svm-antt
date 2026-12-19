@@ -1,21 +1,27 @@
--- `Runtime.Sys` as a host for the sBPF machine of `svm.sBPF.Isa` AS IT IS TODAY (stateless
--- `Cfg.host : ℕ → (ℕ → ℕ) → Mem → SysRes`): the machine's memory as a `Sys.MemI` (regions by
--- address / 2^32, as `Isa.load` / `Isa.store`: rodata read-only, stack, heap, input through the
--- loader's permission `inOk`), and the syscalls dispatched by their static hash (murmur3-32 of the
--- name, SIMD-0178). The host state is FIXED per call (Clock, program id, a CU budget, empty return
--- data) and the new state is dropped: correct for clock, log, mem ops, sha256 and PDAs; return
--- data and CU metering need the stateful interface proposed to antt-sbf (docs/RUNTIME.md D14).
--- sol_invoke_signed_c is not served here (it needs the account database).
+-- `Runtime.Sys` as the STATEFUL host of the sBPF machine (`svm.sBPF.Isa.CfgH RtH`, antt-sbf 2687e40):
+-- the machine's memory as a `Sys.MemI` (regions by address / 2^32 as `Isa.load` / `Isa.store`:
+-- rodata read-only, stack, heap, input through the CURRENT region table of the host state), the
+-- syscalls dispatched by their static hash (murmur3-32 of the name, SIMD-0178), and the host state
+--   RtH = Sys.HS (CU meter of the transaction, program id, return data, Clock, log)
+--       + the input-region table `inOk` (it is the machine's `CfgH.inOk`, so it may change during
+--         the run: a CPI callee's realloc remaps the caller's account regions, cpi.rs 867-888)
+--       + the CPI step `cpi` (sol_invoke_signed_c), a parameter: its account-level semantics is
+--         `Runtime.CpiStep.cpiStep`; reading SolInstruction / metas / infos / seeds out of `Mem` and
+--         writing the result back into the serialized input is the machine-integration step.
+-- CU: the machine's step count is the per-instruction cost (antt-sbf); syscall charges and the
+-- budget fault (ComputationalBudgetExceeded as a `sysErr`) are here, through `HS.cu`.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌%◌
 from native.Bool use leb, eqb
 from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Account use Res, ok, err
-from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, One, u0
+from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, CfgH
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
 
+abbrev pub H_INVOKE : ℕ
+H_INVOKE = 2720767109
 abbrev pub H_CLOCK : ℕ
 H_CLOCK = 3580583913
 abbrev pub H_LOG64 : ℕ
@@ -69,13 +75,24 @@ wrV inOk m a bs = go (a / 4294967296) (a % 4294967296)
 abbrev pub isaMem : List ℕ → (ℕ → ℕ → Bool → Bool) → MemI Mem
 isaMem ro inOk = record { rdM = rdV ro inOk; wrM = wrV inOk }
 
-unfoldable pub toRes : SR Mem → SysRes One
-toRes (sok r m h) = sysOk r m u0
-toRes (serr e) = sysErr e
+-- the result of a CPI: r0, memory, host state and the NEW region table (realloc remaps)
+pub data CpiR : Type 0 where
+  cok : ℕ → Mem → HS → (ℕ → ℕ → Bool → Bool) → CpiR
+  cerr : ℕ → CpiR
 
--- THE HOST: `Cfg.host` for a program with rodata `ro`, input permission `inOk`, host state `hs`
-unfoldable pub rtHost : Sha → HS → List ℕ → (ℕ → ℕ → Bool → Bool) → ℕ → (ℕ → ℕ) → Mem → One → SysRes One
-rtHost S hs ro inOk h rs m u = let I : MemI Mem = isaMem ro inOk in toRes
+pub record RtH : Type 0 where
+  pub hs : HS
+  pub inOk : ℕ → ℕ → Bool → Bool
+  -- sol_invoke_signed_c on the registers, memory, host state and region table
+  pub cpi : (ℕ → ℕ) → Mem → HS → (ℕ → ℕ → Bool → Bool) → CpiR
+
+unfoldable pub toRes : RtH → SR Mem → SysRes RtH
+toRes h (sok r m hs) = sysOk r m (record h { hs = hs })
+toRes h (serr e) = sysErr e
+
+-- THE HOST, `CfgH.host` for a program with rodata `ro`
+unfoldable pub rtHost : Sha → List ℕ → ℕ → (ℕ → ℕ) → Mem → RtH → SysRes RtH
+rtHost S ro h rs m st = let I : MemI Mem = isaMem ro st.inOk in let hs = st.hs in toRes st
   (cond (eqb h H_CLOCK) (clockSys I hs m (rs 1))
   (cond (eqb h H_LOG64) (log64 hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
   (cond (eqb h H_MEMCPY) (memcpy I true hs m (rs 1) (rs 2) (rs 3))
@@ -88,3 +105,14 @@ rtHost S hs ro inOk h rs m u = let I : MemI Mem = isaMem ro inOk in toRes
   (cond (eqb h H_CREATE_PA) (createPA I S hs m (rs 1) (rs 2) (rs 3) (rs 4))
   (cond (eqb h H_FIND_PA) (findPA I S hs m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
   (serr PFC))))))))))))
+
+-- with sol_invoke_signed_c
+unfoldable pub rtHostC : Sha → List ℕ → ℕ → (ℕ → ℕ) → Mem → RtH → SysRes RtH
+rtHostC S ro h rs m st = cond (eqb h H_INVOKE)
+  (elim (st.cpi rs m st.hs st.inOk) [ cok r m2 hs2 t ↦ sysOk r m2 (record st { hs = hs2; inOk = t }) | cerr e ↦ sysErr e ])
+  (rtHost S ro h rs m st)
+
+-- the machine configuration of a program: code, rodata, this host; the input permission is read
+-- from the host state
+abbrev pub rtCfg : Sha → List svm.sBPF.Isa.Insn → List ℕ → CfgH RtH
+rtCfg S code ro = record { code = code; ro = ro; inOk = λ st. st.inOk; host = rtHostC S ro }
