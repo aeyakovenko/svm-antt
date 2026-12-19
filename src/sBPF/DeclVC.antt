@@ -159,3 +159,35 @@ unfolding svm.sBPF.Decl.zpre
 rd-zpre w m o bs l lm =
   let lr = native.List.length-replicate {A = ℕ} m 0 in
   svm.Bytes.rd-app-l w (native.List.replicate m 0) (native.List.drop m bs) o (omega (l, lr)) ∙ svm.Bytes.rd-zeros w m o
+
+-- ---- a step that touches no ledger field keeps the ledger
+pub ledger-mono : (L : LS) (d e : Db)
+  → ((p : ℕ) → isPoolL L (e p) ≡ true → (isPoolL L (d p) ≡ true) × (TL L d p ≤ TL L e p))
+  → ((p r : ℕ) → recL L p (e r) ≡ true → (recL L p (d r) ≡ true) × (vL L e r ≤ vL L d r)) → LedgerL L d → LedgerL L e
+ledger-mono L d e hp hr A p pe S nd mm =
+  let q = hp p pe in let a = A p q.0 S nd (λ r m. (hr p r (mm r m)).0) in
+  omega (svm.Ledger.sumv-le (vL L) d e S (λ r m. (hr p r (mm r m)).1), a, q.1)
+
+-- the fields the ledger reads (besides owners and sizes)
+abbrev pub rsL : LS → List (ℕ × ℕ)
+rsL L = (L.pMo, 4) ∷ (L.rMo, 4) ∷ (L.bOff, 32) ∷ (L.vOff, 8) ∷ (L.tOff, 8) ∷ []
+
+pub ledgerL-dep : (L : LS) → svm.Contract.DepOn (LedgerL L) (rsL L)
+unfolding isPoolL recL svm.Contract.memR
+ledgerL-dep L d e h = ledger-mono L d e
+  (λ p pe. let x = h p in let m : svm.Bytes.rd 4 (e p).bytes L.pMo ≡ svm.Bytes.rd 4 (d p).bytes L.pMo = unfold fld in x.2 L.pMo 4 (grind_qf (eqb-refl' L.pMo)) in
+    (rw (← x.0, ← x.1, ← m) pe, omega (x.2 L.tOff 8 (grind_qf (eqb-refl' L.tOff)))))
+  (λ p r re. let x = h r in let m : svm.Bytes.rd 4 (e r).bytes L.rMo ≡ svm.Bytes.rd 4 (d r).bytes L.rMo = unfold fld in x.2 L.rMo 4 (grind_qf (eqb-refl' L.rMo)) in
+    let b : svm.Bytes.rd 32 (e r).bytes L.bOff ≡ svm.Bytes.rd 32 (d r).bytes L.bOff = unfold fld in x.2 L.bOff 32 (grind_qf (eqb-refl' L.bOff)) in
+    (rw (← x.0, ← x.1, ← m, ← b) re, omega (x.2 L.vOff 8 (grind_qf (eqb-refl' L.vOff)))))
+  where
+    eqb-refl' : (n : ℕ) → eqb n n ≡ true
+    eqb-refl' n = svm.Account.eqb-refl n
+
+pub ledger-frame : (L : LS) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db)
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → svm.Contract.missOffs (svm.sBPF.Decl.effB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)) (rsL L) ≡ true
+  → LedgerL L db → LedgerL L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+ledger-frame L e h1 h2 db w nc pa m A =
+  rw (svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa) (svm.Contract.eff-free (LedgerL L) (rsL L) _ db (ledgerL-dep L) m A)
