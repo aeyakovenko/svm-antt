@@ -1,0 +1,77 @@
+-- Agave `InstructionError`s as result codes of the runtime model (`svm.Account.Res`).
+-- A variant that a program can also return (a builtin `ProgramError`) keeps that u64 code
+-- (`solana-program-error` 3.0.1 `to_builtin!(n)` = n << 32), so the existing svm-antt codes such as
+-- `svm.Account.ACCOUNT_DATA_TOO_SMALL` agree. A variant that only the runtime raises gets
+-- (64 + its `InstructionError` discriminant) << 32 (solana-instruction-error 3.1.0 order), a value no
+-- program return maps to a different variant of. tools/difftest/ decodes both.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+
+abbrev pub B32 : ℕ
+B32 = 4294967296
+
+-- runtime-only variant with discriminant d
+abbrev pub rt : ℕ → ℕ
+rt d = (64 + d) * B32
+
+-- builtin ProgramError codes
+abbrev pub INVALID_ARGUMENT : ℕ
+INVALID_ARGUMENT = 2 * B32
+abbrev pub INVALID_INSTRUCTION_DATA : ℕ
+INVALID_INSTRUCTION_DATA = 3 * B32
+abbrev pub INVALID_ACCOUNT_DATA : ℕ
+INVALID_ACCOUNT_DATA = 4 * B32
+abbrev pub ACCOUNT_DATA_TOO_SMALL : ℕ
+ACCOUNT_DATA_TOO_SMALL = 5 * B32
+abbrev pub INSUFFICIENT_FUNDS : ℕ
+INSUFFICIENT_FUNDS = 6 * B32
+abbrev pub INCORRECT_PROGRAM_ID : ℕ
+INCORRECT_PROGRAM_ID = 7 * B32
+abbrev pub MISSING_REQUIRED_SIGNATURE : ℕ
+MISSING_REQUIRED_SIGNATURE = 8 * B32
+abbrev pub ACCOUNT_ALREADY_INITIALIZED : ℕ
+ACCOUNT_ALREADY_INITIALIZED = 9 * B32
+abbrev pub NOT_ENOUGH_ACCOUNT_KEYS : ℕ
+NOT_ENOUGH_ACCOUNT_KEYS = 11 * B32
+abbrev pub MAX_SEED_LENGTH_EXCEEDED : ℕ
+MAX_SEED_LENGTH_EXCEEDED = 13 * B32
+abbrev pub INVALID_SEEDS : ℕ
+INVALID_SEEDS = 14 * B32
+abbrev pub MAX_ACCOUNTS_DATA_ALLOCATIONS_EXCEEDED : ℕ
+MAX_ACCOUNTS_DATA_ALLOCATIONS_EXCEEDED = 19 * B32
+abbrev pub INVALID_REALLOC : ℕ
+INVALID_REALLOC = 20 * B32
+abbrev pub MAX_INSTRUCTION_TRACE_LENGTH_EXCEEDED : ℕ
+MAX_INSTRUCTION_TRACE_LENGTH_EXCEEDED = 21 * B32
+abbrev pub ARITHMETIC_OVERFLOW : ℕ
+ARITHMETIC_OVERFLOW = 24 * B32
+
+-- runtime-only variants
+abbrev pub UNBALANCED_INSTRUCTION : ℕ
+UNBALANCED_INSTRUCTION = rt 10
+abbrev pub MODIFIED_PROGRAM_ID : ℕ
+MODIFIED_PROGRAM_ID = rt 11
+abbrev pub EXTERNAL_ACCOUNT_LAMPORT_SPEND : ℕ
+EXTERNAL_ACCOUNT_LAMPORT_SPEND = rt 12
+abbrev pub EXTERNAL_ACCOUNT_DATA_MODIFIED : ℕ
+EXTERNAL_ACCOUNT_DATA_MODIFIED = rt 13
+abbrev pub READONLY_LAMPORT_CHANGE : ℕ
+READONLY_LAMPORT_CHANGE = rt 14
+abbrev pub READONLY_DATA_MODIFIED : ℕ
+READONLY_DATA_MODIFIED = rt 15
+abbrev pub EXECUTABLE_MODIFIED : ℕ
+EXECUTABLE_MODIFIED = rt 17
+abbrev pub UNSUPPORTED_PROGRAM_ID : ℕ
+UNSUPPORTED_PROGRAM_ID = rt 30
+abbrev pub CALL_DEPTH : ℕ
+CALL_DEPTH = rt 31
+abbrev pub MISSING_ACCOUNT : ℕ
+MISSING_ACCOUNT = rt 32
+abbrev pub REENTRANCY_NOT_ALLOWED : ℕ
+REENTRANCY_NOT_ALLOWED = rt 33
+abbrev pub COMPUTATIONAL_BUDGET_EXCEEDED : ℕ
+COMPUTATIONAL_BUDGET_EXCEEDED = rt 37
+abbrev pub PRIVILEGE_ESCALATION : ℕ
+PRIVILEGE_ESCALATION = rt 38
+-- every VM fault, CpiError and SyscallError surfaces as ProgramFailedToComplete
+abbrev pub PROGRAM_FAILED_TO_COMPLETE : ℕ
+PROGRAM_FAILED_TO_COMPLETE = rt 40

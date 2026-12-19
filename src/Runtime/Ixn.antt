@@ -1,0 +1,353 @@
+-- Agave's per-instruction account rules for an sBPF program (Agave 4.3.2, the version LiteSVM 0.18.2
+-- runs; live mainnet gates `virtual_address_space_adjustments` (SIMD-0460) and
+-- `account_data_direct_mapping` both ACTIVE):
+--   * `BorrowedAccount` (solana-transaction-context 4.3.2 instruction_accounts.rs:89-348):
+--     set_lamports, set_data_length / can_data_be_resized / can_data_be_changed, set_owner;
+--   * the end-of-instruction deserialization of the program's input (solana-program-runtime 4.3.2
+--     serialization.rs:612-698, ABI v1): per non-duplicate instruction account, in order:
+--     lamports, then the 10 KiB growth limit, then data length, then owner (owner last, so data
+--     may be zeroed first);
+--   * the lamport balance check when the instruction is popped (solana-transaction-context
+--     transaction.rs:461-493: the transaction-wide lamports delta must be 0 again, so the sum of
+--     lamports over the instruction's accounts is preserved).
+-- With direct mapping the DATA bytes are written live through the memory map (`Runtime.Mem` states
+-- which stores succeed); here the program's output is the live account state (`live`: data as the
+-- program left it, lamports and owner still the pre values) plus the header fields it wrote
+-- (`Out`: lamports, data_len, owner).
+-- Not modeled here: the 20 MiB per-transaction growth budget (MaxAccountsDataAllocationsExceeded),
+-- rent epochs, the executable flag (a program cannot set it: only loaders do).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
+from native.List use length, take, replicate, length-append, length-take, length-replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from std.Logic use ◌⊎◌, inl, inr
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind, upd, upd-same, upd-other, eqb-refl
+from svm.Trace use zeros
+from svm.Cpi use beqL, beqL-refl, beqL-eq
+from svm.Runtime.Err use INVALID_REALLOC, MODIFIED_PROGRAM_ID, EXTERNAL_ACCOUNT_LAMPORT_SPEND, EXTERNAL_ACCOUNT_DATA_MODIFIED, READONLY_LAMPORT_CHANGE, READONLY_DATA_MODIFIED, UNBALANCED_INSTRUCTION
+
+-- MAX_PERMITTED_DATA_INCREASE and MAX_ACCOUNT_DATA_LEN (10 MiB)
+abbrev pub MAX_INCREASE : ℕ
+MAX_INCREASE = 10240
+abbrev pub MAX_LEN : ℕ
+MAX_LEN = 10485760
+
+-- the header fields of one serialized account after the program ran
+pub record Out : Type 0 where
+  pub lam : ℕ
+  pub len : ℕ
+  pub own : ℕ
+
+-- `can_data_be_changed` for program `p`, the account passed writable or not
+unfoldable pub canChange : ℕ → Bool → Account → Res Account
+canChange p w a = cond w (cond (eqb a.owner p) (ok a) (err EXTERNAL_ACCOUNT_DATA_MODIFIED)) (err READONLY_DATA_MODIFIED)
+
+-- `set_lamports`, called only when the value differs: an account not owned by `p` may only gain,
+-- and a read-only account not change
+unfoldable pub setLam : ℕ → Bool → Account → ℕ → Res Account
+setLam p w a v = cond (eqb a.lamports v) (ok a)
+  (cond (not (eqb a.owner p) && ltb v a.lamports) (err EXTERNAL_ACCOUNT_LAMPORT_SPEND)
+    (cond w (ok (record a { lamports = v })) (err READONLY_LAMPORT_CHANGE)))
+
+-- resize to `n` bytes (truncate, or pad with zeros)
+unfoldable pub resize : List ℕ → ℕ → List ℕ
+resize d n = take n d ++ replicate (n - length d) 0
+
+-- the data length step: the 10 KiB limit against the length at serialization `n0`, then
+-- `set_data_length` when the length differs
+unfoldable pub setLen : ℕ → Bool → ℕ → Account → ℕ → Res Account
+setLen p w n0 a n = cond (ltb (n0 + MAX_INCREASE) n || ltb MAX_LEN n) (err INVALID_REALLOC)
+  (cond (eqb (length a.bytes) n) (ok a)
+    (bind (canChange p w a) (λ b. ok (record b { bytes = resize b.bytes n }))))
+
+-- `set_owner`, called only when the value differs: owner, writable, data all zero
+unfoldable pub setOwn : ℕ → Bool → Account → ℕ → Res Account
+setOwn p w a o = cond (eqb a.owner o) (ok a)
+  (cond (eqb a.owner p && w && zeros a.bytes) (ok (record a { owner = o })) (err MODIFIED_PROGRAM_ID))
+
+-- one account's deserialization: lamports, data length, owner
+unfoldable pub deser1 : ℕ → Bool → ℕ → Account → Out → Res Account
+deser1 p w n0 a o = bind (setLam p w a o.lam) (λ a1. bind (setLen p w n0 a1 o.len) (λ a2. setOwn p w a2 o.own))
+
+-- every non-duplicate account in order (`seen`: keys already deserialized)
+unfoldable pub deserAll : ℕ → List ℕ → (ℕ → ℕ) → (ℕ → Out) → List ℕ → List ℕ → Db → Res Db
+deserAll p ws n0 o seen [] db = ok db
+deserAll p ws n0 o seen (k ∷ ks) db = cond (mem k seen) (deserAll p ws n0 o seen ks db)
+  (bind (deser1 p (mem k ws) (n0 k) (db k) (o k)) (λ a. deserAll p ws n0 o (k ∷ seen) ks (upd db k a)))
+
+-- the sum of lamports over the distinct keys of a list
+unfoldable pub lsum : Db → List ℕ → List ℕ → ℕ
+lsum db seen [] = 0
+lsum db seen (k ∷ ks) = cond (mem k seen) (lsum db seen ks) ((db k).lamports + lsum db (k ∷ seen) ks)
+
+-- THE END OF AN sBPF INSTRUCTION: deserialize, then the balance check (`n0 k`: data length of k at
+-- serialization; `o k`: what the program left in k's header; `live`: accounts with live data)
+unfoldable pub postIx : Ix → (ℕ → ℕ) → (ℕ → Out) → Db → Res Db
+postIx ix n0 o live = bind (deserAll ix.prog ix.writable n0 o [] ix.accs live)
+  (λ db. cond (eqb (lsum db [] ix.accs) (lsum live [] ix.accs)) (ok db) (err UNBALANCED_INSTRUCTION))
+
+-- ---- what a successful deserialization step allows, one account at a time
+
+-- the lamport rule: unchanged, or writable and (owned by p, or raised)
+abbrev pub lamRule : ℕ → Bool → Account → Account → Bool
+lamRule p w a b = eqb a.lamports b.lamports || (w && (eqb a.owner p || leb a.lamports b.lamports))
+
+-- the data rule: unchanged, or writable and owned by p
+abbrev pub dataRule : ℕ → Bool → Account → Account → Bool
+dataRule p w a b = beqL a.bytes b.bytes || (w && eqb a.owner p)
+
+-- the owner rule: unchanged, or writable, owned by p, and the data all zero
+abbrev pub ownRule : ℕ → Bool → Account → Account → Bool
+ownRule p w a b = eqb a.owner b.owner || (w && eqb a.owner p && zeros b.bytes)
+
+pub setLam-ok : (p : ℕ) (w : Bool) (a b : Account) (v : ℕ) → setLam p w a v ≡ ok b
+  → (b.bytes ≡ a.bytes) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (lamRule p w a b ≡ true) × (b.lamports ≡ v)
+unfolding setLam
+setLam-ok p w a b v h = go (eqb a.lamports v) refl
+  where
+    go : (t : Bool) → eqb a.lamports v ≡ t → (b.bytes ≡ a.bytes) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (lamRule p w a b ≡ true) × (b.lamports ≡ v)
+    go true e = let q : a ≡ b = cc (rw e at h) in rw (← q) (refl, refl, refl, rw (eqb-refl a.lamports) refl, (eqb-eq-true_iff _ _).0 e)
+    go false e = go2 (not (eqb a.owner p) && ltb v a.lamports) refl
+      where
+        go2 : (c : Bool) → (not (eqb a.owner p) && ltb v a.lamports) ≡ c → (b.bytes ≡ a.bytes) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (lamRule p w a b ≡ true) × (b.lamports ≡ v)
+        go2 true c = absurd (let h2 = rw (e, c) at h in cc)
+        go2 false c = go3 w refl
+          where
+            go3 : (x : Bool) → w ≡ x → (b.bytes ≡ a.bytes) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (lamRule p w a b ≡ true) × (b.lamports ≡ v)
+            go3 true x = let q : record a { lamports = v } ≡ b = cc (rw (e, c, x) at h) in
+              rw (← q) (refl, refl, refl, rw x (grind c), refl)
+            go3 false x = absurd (let h2 = rw (e, c, x) at h in cc)
+
+pub length-resize : (d : List ℕ) (n : ℕ) → length (resize d n) ≡ n
+unfolding resize
+length-resize d n = rw (length-append (take n d) _, length-take n d, length-replicate {A = ℕ} (n - length d) 0) omega
+
+pub setLen-ok : (p : ℕ) (w : Bool) (n0 : ℕ) (a b : Account) (n : ℕ) → setLen p w n0 a n ≡ ok b
+  → (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (dataRule p w a b ≡ true) × (length b.bytes ≡ n) × (n ≤ n0 + MAX_INCREASE)
+unfolding setLen canChange
+setLen-ok p w n0 a b n h = go (ltb (n0 + MAX_INCREASE) n || ltb MAX_LEN n) refl
+  where
+    go : (t : Bool) → (ltb (n0 + MAX_INCREASE) n || ltb MAX_LEN n) ≡ t → (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (dataRule p w a b ≡ true) × (length b.bytes ≡ n) × (n ≤ n0 + MAX_INCREASE)
+    go true e = absurd (let h2 = rw e at h in cc)
+    go false e = go2 (eqb (length a.bytes) n) refl
+      where
+        lim : n ≤ n0 + MAX_INCREASE
+        lim = grind e
+        go2 : (c : Bool) → eqb (length a.bytes) n ≡ c → (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (dataRule p w a b ≡ true) × (length b.bytes ≡ n) × (n ≤ n0 + MAX_INCREASE)
+        go2 true c = let q : a ≡ b = cc (rw (e, c) at h) in
+          rw (← q) (refl, refl, refl, rw (beqL-refl a.bytes) refl, (eqb-eq-true_iff _ _).0 c, lim)
+        go2 false c = go3 w refl
+          where
+            go3 : (x : Bool) → w ≡ x → (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (dataRule p w a b ≡ true) × (length b.bytes ≡ n) × (n ≤ n0 + MAX_INCREASE)
+            go3 false x = absurd (let h2 = rw (e, c, x) at h in cc)
+            go3 true x = go4 (eqb a.owner p) refl
+              where
+                go4 : (y : Bool) → eqb a.owner p ≡ y → (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable) × (dataRule p w a b ≡ true) × (length b.bytes ≡ n) × (n ≤ n0 + MAX_INCREASE)
+                go4 false y = absurd (let h2 = rw (e, c, x, y) at h in cc)
+                go4 true y = let q : record a { bytes = resize a.bytes n } ≡ b = cc (rw (e, c, x, y) at h) in
+                  rw (← q) (refl, refl, refl, rw (x, y) grind_qf, length-resize a.bytes n, lim)
+
+pub setOwn-ok : (p : ℕ) (w : Bool) (a b : Account) (o : ℕ) → setOwn p w a o ≡ ok b
+  → (b.lamports ≡ a.lamports) × (b.bytes ≡ a.bytes) × (b.executable ≡ a.executable) × (ownRule p w a b ≡ true) × (b.owner ≡ o)
+unfolding setOwn
+setOwn-ok p w a b o h = go (eqb a.owner o) refl
+  where
+    go : (t : Bool) → eqb a.owner o ≡ t → (b.lamports ≡ a.lamports) × (b.bytes ≡ a.bytes) × (b.executable ≡ a.executable) × (ownRule p w a b ≡ true) × (b.owner ≡ o)
+    go true e = let q : a ≡ b = cc (rw e at h) in rw (← q) (refl, refl, refl, rw (eqb-refl a.owner) refl, (eqb-eq-true_iff _ _).0 e)
+    go false e = go2 (eqb a.owner p && w && zeros a.bytes) refl
+      where
+        go2 : (c : Bool) → (eqb a.owner p && w && zeros a.bytes) ≡ c → (b.lamports ≡ a.lamports) × (b.bytes ≡ a.bytes) × (b.executable ≡ a.executable) × (ownRule p w a b ≡ true) × (b.owner ≡ o)
+        go2 false c = absurd (let h2 = rw (e, c) at h in cc)
+        go2 true c = let q : record a { owner = o } ≡ b = cc (rw (e, c) at h) in rw (← q) (refl, refl, refl, grind_qf c, refl)
+
+-- ONE ACCOUNT: what a successful deserialization leaves
+pub record Deser1 (p : ℕ) (w : Bool) (n0 : ℕ) (a : Account) (o : Out) (b : Account) : Type 0 where
+  pub exec : b.executable ≡ a.executable
+  pub lam : lamRule p w a b ≡ true
+  pub dat : dataRule p w a b ≡ true
+  pub own : ownRule p w a b ≡ true
+  pub lamV : b.lamports ≡ o.lam
+  pub lenV : length b.bytes ≡ o.len
+  pub ownV : b.owner ≡ o.own
+  pub grow : o.len ≤ n0 + MAX_INCREASE
+
+pub deser1-ok : (p : ℕ) (w : Bool) (n0 : ℕ) (a : Account) (o : Out) (b : Account) → deser1 p w n0 a o ≡ ok b → Deser1 p w n0 a o b
+unfolding deser1
+deser1-ok p w n0 a o b h =
+  let s1 = svm.Account.bind-ok (setLam p w a o.lam) _ b h in
+  let r1 = setLam-ok p w a s1.0 o.lam s1.1 in
+  let s2 = svm.Account.bind-ok (setLen p w n0 s1.0 o.len) _ b s1.2 in
+  let r2 = setLen-ok p w n0 s1.0 s2.0 o.len s2.1 in
+  let r3 = setOwn-ok p w s2.0 b o.own s2.2 in
+  record
+    { exec = r3.2 ∙ r2.2 ∙ r1.2
+    ; lam = rw (r3.0 ∙ r2.0) r1.3
+    ; dat = rw (r3.1, ← r1.0, ← r1.1) r2.3
+    ; own = rw (r2.1 ∙ r1.1) at r3.3
+    ; lamV = r3.0 ∙ r2.0 ∙ r1.4
+    ; lenV = rw r3.1 r2.4
+    ; ownV = r3.4
+    ; grow = r2.5 }
+
+pub eqb-symm : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
+eqb-symm a b h = (eqb-eq-false_iff b a).1 (λ q. (eqb-eq-false_iff a b).0 h (sym q))
+
+-- ---- the whole instruction
+
+-- an account not (or no longer) to be deserialized keeps its state
+pub deserAll-frame : (p : ℕ) (ws : List ℕ) (n0 : ℕ → ℕ) (o : ℕ → Out) (seen ks : List ℕ) (db db' : Db) → deserAll p ws n0 o seen ks db ≡ ok db'
+  → (k : ℕ) → (mem k ks ≡ false) ⊎ (mem k seen ≡ true) → db' k ≡ db k
+unfolding deserAll
+deserAll-frame p ws n0 o seen [] db db' h k c = let q : db ≡ db' = cc in ap (λ (d : Db). d k) (sym q)
+deserAll-frame p ws n0 o seen (j ∷ ks) db db' h k c = go (mem j seen) refl (λ sn dbx hh kk cx. deserAll-frame p ws n0 o sn ks dbx db' hh kk cx)
+  where
+    go : (t : Bool) → mem j seen ≡ t → ((sn : List ℕ) (dbx : Db) → deserAll p ws n0 o sn ks dbx ≡ ok db' → (kk : ℕ) → (mem kk ks ≡ false) ⊎ (mem kk sn ≡ true) → db' kk ≡ dbx kk) → db' k ≡ db k
+    go true e ih = ih seen db (rw e at h) k (elim c [ inl m ↦ inl (unfold mem in grind_qf m) | inr m ↦ inr m ])
+    go false e ih =
+      let s = svm.Account.bind-ok (deser1 p (mem j ws) (n0 j) (db j) (o j)) _ db' (rw e at h) in
+      let ne : eqb k j ≡ false = elim c [ inl m ↦ unfold mem in grind_qf m | inr m ↦ go2 (eqb k j) refl m ] in
+      ih (j ∷ seen) (upd db j s.0) s.2 k
+        (elim c [ inl m ↦ inl (unfold mem in grind_qf m) | inr m ↦ inr (unfold mem in grind_qf m) ])
+      ∙ upd-other db j k s.0 (λ q. let r = rw q at ne in let r2 = rw (eqb-refl j) at r in cc)
+      where
+        go2 : (u : Bool) → eqb k j ≡ u → mem k seen ≡ true → eqb k j ≡ false
+        go2 true u m = absurd (let q = (eqb-eq-true_iff k j).0 u in let r = rw q at m in cc)
+        go2 false u m = u
+
+-- an account deserialized once obeys the per-account rules
+pub deserAll-rule : (p : ℕ) (ws : List ℕ) (n0 : ℕ → ℕ) (o : ℕ → Out) (seen ks : List ℕ) (db db' : Db) → deserAll p ws n0 o seen ks db ≡ ok db'
+  → (k : ℕ) → mem k ks ≡ true → mem k seen ≡ false → Deser1 p (mem k ws) (n0 k) (db k) (o k) (db' k)
+unfolding deserAll
+deserAll-rule p ws n0 o seen [] db db' h k m n = absurd (unfold mem in cc)
+deserAll-rule p ws n0 o seen (j ∷ ks) db db' h k m n = go (mem j seen) refl (λ sn dbx hh kk m1 n1. deserAll-rule p ws n0 o sn ks dbx db' hh kk m1 n1)
+  where
+    go : (t : Bool) → mem j seen ≡ t → ((sn : List ℕ) (dbx : Db) → deserAll p ws n0 o sn ks dbx ≡ ok db' → (kk : ℕ) → mem kk ks ≡ true → mem kk sn ≡ false → Deser1 p (mem kk ws) (n0 kk) (dbx kk) (o kk) (db' kk))
+      → Deser1 p (mem k ws) (n0 k) (db k) (o k) (db' k)
+    go true e ih = ih seen db (rw e at h) k (go3 (eqb k j) refl) n
+      where
+        go3 : (u : Bool) → eqb k j ≡ u → mem k ks ≡ true
+        go3 true u = absurd (let q = (eqb-eq-true_iff k j).0 u in let r = rw q at n in cc)
+        go3 false u = unfold mem in grind_qf (m, u)
+    go false e ih = go4 (eqb k j) refl
+      where
+        s : (x : Account) × (deser1 p (mem j ws) (n0 j) (db j) (o j) ≡ ok x) × (deserAll p ws n0 o (j ∷ seen) ks (upd db j x) ≡ ok db')
+        s = svm.Account.bind-ok (deser1 p (mem j ws) (n0 j) (db j) (o j)) _ db' (rw e at h)
+        go4 : (u : Bool) → eqb k j ≡ u → Deser1 p (mem k ws) (n0 k) (db k) (o k) (db' k)
+        go4 true u = let q = (eqb-eq-true_iff k j).0 u in rw q
+          (let f = deserAll-frame p ws n0 o (j ∷ seen) ks (upd db j s.0) db' s.2 j (inr (unfold mem in rw (eqb-refl j) refl)) in
+           rw (f ∙ upd-same db j s.0) (deser1-ok p (mem j ws) (n0 j) (db j) (o j) s.0 s.1))
+        go4 false u = rw (upd-other db j k s.0 (λ q. let r = rw q at u in let r2 = rw (eqb-refl j) at r in cc))
+          at (ih (j ∷ seen) (upd db j s.0) s.2 k (unfold mem in grind_qf (m, u)) (unfold mem in grind_qf (n, u)))
+
+-- the end of a successful instruction, account by account
+pub record PostIx (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (live db' : Db) : Type 0 where
+  pub frame : (k : ℕ) → mem k ix.accs ≡ false → db' k ≡ live k
+  pub rule : (k : ℕ) → mem k ix.accs ≡ true → Deser1 ix.prog (mem k ix.writable) (n0 k) (live k) (o k) (db' k)
+  pub bal : lsum db' [] ix.accs ≡ lsum live [] ix.accs
+
+pub postIx-ok : (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (live db' : Db) → postIx ix n0 o live ≡ ok db' → PostIx ix n0 o live db'
+unfolding postIx
+postIx-ok ix n0 o live db' h =
+  let s = svm.Account.bind-ok (deserAll ix.prog ix.writable n0 o [] ix.accs live) _ db' h in
+  let c = svm.Cpi.cond-ok (eqb (lsum s.0 [] ix.accs) (lsum live [] ix.accs)) s.0 db' UNBALANCED_INSTRUCTION s.2 in
+  record
+    { frame = λ k m. rw (← c.1) (deserAll-frame ix.prog ix.writable n0 o [] ix.accs live s.0 s.1 k (inl m))
+    ; rule = λ k m. rw (← c.1) (deserAll-rule ix.prog ix.writable n0 o [] ix.accs live s.0 s.1 k m (unfold mem in refl))
+    ; bal = rw (← c.1) ((eqb-eq-true_iff _ _).0 c.0) }
+
+-- an account is determined by its four fields
+pub acc-ext : (a b : Account) → a.lamports ≡ b.lamports → a.owner ≡ b.owner → a.executable ≡ b.executable → a.bytes ≡ b.bytes → a ≡ b
+acc-ext a b l o x d = λ i. record { lamports = l i; owner = o i; executable = x i; bytes = d i }
+
+-- the program's live view before deserialization: lamports, owner and executable as before, and
+-- data changed only in an account it can change (`Runtime.Mem`: every other store faults)
+pub record LiveOf (ix : Ix) (pre live : Db) : Type 0 where
+  pub lam : (k : ℕ) → (live k).lamports ≡ (pre k).lamports
+  pub own : (k : ℕ) → (live k).owner ≡ (pre k).owner
+  pub exec : (k : ℕ) → (live k).executable ≡ (pre k).executable
+  pub dat : (k : ℕ) → (mem k ix.accs && mem k ix.writable && eqb (pre k).owner ix.prog) ≡ false → (live k).bytes ≡ (pre k).bytes
+
+-- AGAVE'S PER-INSTRUCTION ACCOUNT RULES, as consequences of the model (any sBPF program):
+-- (1) an account passed read-only, or not passed, is unchanged
+pub post-readonly : (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → LiveOf ix pre live → postIx ix n0 o live ≡ ok db'
+  → (k : ℕ) → mem k ix.writable ≡ false → db' k ≡ pre k
+post-readonly ix n0 o pre live db' L h k nw = go (mem k ix.accs) refl
+  where
+    P : PostIx ix n0 o live db'
+    P = postIx-ok ix n0 o live db' h
+    go : (t : Bool) → mem k ix.accs ≡ t → db' k ≡ pre k
+    go false m = P.frame k m ∙ acc-ext (live k) (pre k) (L.lam k) (L.own k) (L.exec k) (L.dat k (rw m refl))
+    go true m = let r = P.rule k m in let r1 = r.lam in let r2 = r.dat in let r3 = r.own in
+      let e1 : eqb (live k).lamports (db' k).lamports ≡ true = grind_qf (rw nw at r1) in
+      let e2 : beqL (live k).bytes (db' k).bytes ≡ true = grind_qf (rw nw at r2) in
+      let e3 : eqb (live k).owner (db' k).owner ≡ true = grind_qf (rw nw at r3) in
+      acc-ext (db' k) (pre k)
+        (sym ((eqb-eq-true_iff _ _).0 e1) ∙ L.lam k)
+        (sym ((eqb-eq-true_iff _ _).0 e3) ∙ L.own k)
+        (r.exec ∙ L.exec k)
+        (sym (beqL-eq _ _ e2) ∙ L.dat k (rw nw grind_qf))
+
+-- (2) an account the program does not own keeps its data and owner and loses no lamports
+pub post-foreign : (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → LiveOf ix pre live → postIx ix n0 o live ≡ ok db'
+  → (k : ℕ) → eqb (pre k).owner ix.prog ≡ false → ((db' k).bytes ≡ (pre k).bytes) × ((db' k).owner ≡ (pre k).owner) × ((pre k).lamports ≤ (db' k).lamports)
+post-foreign ix n0 o pre live db' L h k nown = go (mem k ix.accs) refl
+  where
+    P : PostIx ix n0 o live db'
+    P = postIx-ok ix n0 o live db' h
+    ld : (live k).bytes ≡ (pre k).bytes
+    ld = L.dat k (rw nown grind_qf)
+    go : (t : Bool) → mem k ix.accs ≡ t → ((db' k).bytes ≡ (pre k).bytes) × ((db' k).owner ≡ (pre k).owner) × ((pre k).lamports ≤ (db' k).lamports)
+    go false m = let f = P.frame k m in rw f (ld, L.own k, rw (L.lam k) omega)
+    go true m = let r = P.rule k m in let r1 = r.lam in let r2 = r.dat in let r3 = r.own in
+      let nl : eqb (live k).owner ix.prog ≡ false = rw (L.own k) nown in
+      let e1 : leb (live k).lamports (db' k).lamports ≡ true = grind_qf (r1, nl) in
+      let e2 : beqL (live k).bytes (db' k).bytes ≡ true = grind_qf (r2, nl) in
+      let e3 : eqb (live k).owner (db' k).owner ≡ true = grind_qf (r3, nl) in
+      (sym (beqL-eq _ _ e2) ∙ ld, sym ((eqb-eq-true_iff _ _).0 e3) ∙ L.own k, rw (← L.lam k) ((leb-eq-true_iff _ _).0 e1))
+
+-- (3) an account changes owner only if the program owned it, got it writable, and left its data all zero
+pub post-assign : (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → LiveOf ix pre live → postIx ix n0 o live ≡ ok db'
+  → (k : ℕ) → eqb (db' k).owner (pre k).owner ≡ false → (eqb (pre k).owner ix.prog ≡ true) × (mem k ix.writable ≡ true) × (zeros (db' k).bytes ≡ true)
+post-assign ix n0 o pre live db' L h k ch = go (mem k ix.accs) refl
+  where
+    P : PostIx ix n0 o live db'
+    P = postIx-ok ix n0 o live db' h
+    go : (t : Bool) → mem k ix.accs ≡ t → (eqb (pre k).owner ix.prog ≡ true) × (mem k ix.writable ≡ true) × (zeros (db' k).bytes ≡ true)
+    go false m = absurd (let e = rw (P.frame k m, L.own k, eqb-refl (pre k).owner) at ch in cc)
+    go true m = let r3 = (P.rule k m).own in
+      let c2 : eqb (live k).owner (db' k).owner ≡ false = rw (L.own k) (eqb-symm (db' k).owner (pre k).owner ch) in
+      let q : (mem k ix.writable ≡ true) × (eqb (live k).owner ix.prog ≡ true) × (zeros (db' k).bytes ≡ true) = grind_qf (r3, c2) in
+      (rw (← L.own k) q.1, q.0, q.2)
+
+pub lsum-congr : (db db' : Db) (seen ks : List ℕ) → ((k : ℕ) → (db' k).lamports ≡ (db k).lamports) → lsum db' seen ks ≡ lsum db seen ks
+unfolding lsum
+lsum-congr db db' seen [] f = refl
+lsum-congr db db' seen (k ∷ ks) f = rw (f k, lsum-congr db db' seen ks f, lsum-congr db db' (k ∷ seen) ks f) refl
+
+-- (4) lamports are conserved over the instruction's accounts
+pub post-balance : (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → LiveOf ix pre live → postIx ix n0 o live ≡ ok db'
+  → lsum db' [] ix.accs ≡ lsum pre [] ix.accs
+post-balance ix n0 o pre live db' L h = (postIx-ok ix n0 o live db' h).bal ∙ lsum-congr pre live [] ix.accs L.lam
+
+-- (5) Trace's `Frame` (accounts not passed writable are unchanged) holds of every sBPF instruction
+pub post-frame : (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → LiveOf ix pre live → postIx ix n0 o live ≡ ok db'
+  → svm.Trace.Frame ix pre db'
+post-frame ix n0 o pre live db' L h k nw = post-readonly ix n0 o pre live db' L h k nw
+
+-- (6) Trace's `ForeignOk` (what any non-registry program may do to registry accounts) holds of every
+-- sBPF instruction of a program outside the registry — a CONSEQUENCE of Agave's rules, here for one
+-- instruction without CPIs (`Runtime.Invoke` lifts it over CPIs)
+pub post-foreignOk : (w : svm.Trace.World) (ix : Ix) (n0 : ℕ → ℕ) (o : ℕ → Out) (pre live db' : Db) → mem ix.prog w.regIds ≡ false
+  → LiveOf ix pre live → postIx ix n0 o live ≡ ok db' → svm.Trace.ForeignOk w pre db'
+post-foreignOk w ix n0 o pre live db' nreg L h = record
+  { others = λ k m. post-foreign ix n0 o pre live db' L h k (go (eqb (pre k).owner ix.prog) refl m)
+  ; assign = λ k a b. (post-assign ix n0 o pre live db' L h k (go2 k (eqb (db' k).owner (pre k).owner) refl a b)).2 }
+  where
+    go : {k : ℕ} → (t : Bool) → eqb (pre k).owner ix.prog ≡ t → mem (pre k).owner w.regIds ≡ true → eqb (pre k).owner ix.prog ≡ false
+    go true e m = absurd (let r = rw ((eqb-eq-true_iff _ _).0 e) at m in let r2 = rw nreg at r in cc)
+    go false e m = e
+    go2 : (k : ℕ) → (t : Bool) → eqb (db' k).owner (pre k).owner ≡ t → mem (pre k).owner w.regIds ≡ false → mem (db' k).owner w.regIds ≡ true → eqb (db' k).owner (pre k).owner ≡ false
+    go2 k true e a b = absurd (let r = rw ((eqb-eq-true_iff _ _).0 e) at b in let r2 = rw a at r in cc)
+    go2 k false e a b = e

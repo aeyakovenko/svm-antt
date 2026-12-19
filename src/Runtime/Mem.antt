@@ -1,0 +1,111 @@
+-- Account-data accesses of an sBPF program under the live mainnet gates SIMD-0460
+-- (`virtual_address_space_adjustments`) and `account_data_direct_mapping` (Agave 4.3.2:
+-- solana-program-runtime serialization.rs:146-208 maps each account's data at its Serial address
+-- with `original_data_len + 10240` bytes of address space reserved; solana-transaction-context
+-- transaction.rs:518-610, the access-violation handler; solana-program-runtime vm.rs:386-447, the
+-- error mapping). For account data at offset `off`, width `n`, reserved space `n0 + 10240`:
+--   * a load inside the current data succeeds; a load past it (inside the reserved space) FAULTS:
+--     `AccountDataTooSmall` if the program cannot change the account, `InvalidRealloc` if it can;
+--   * a store into an account the program cannot change FAULTS with `can_data_be_changed`'s
+--     error (ReadonlyDataModified / ExternalAccountDataModified), inside or past the data;
+--   * a store past the data of an account it CAN change GROWS the account (zero-filled) to the
+--     whole reserved space (capped at 10 MiB; the 20 MiB transaction budget is not modeled), and
+--     the end-of-instruction deserialization then sets the length the program left in the header
+--     (`Runtime.Ixn.setLen`), so the growth is kept only if the program also raised data_len;
+--     after such a growth, loads up to the reserved space succeed.
+-- Accesses reaching past the reserved space are not account data (they land in Serial's next
+-- metadata range: `Sbf.Load`); they are reported as ProgramFailedToComplete here.
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use leb, eqb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind, upd, upd-same, upd-other, eqb-refl
+from svm.Runtime.Err use INVALID_REALLOC, ACCOUNT_DATA_TOO_SMALL, PROGRAM_FAILED_TO_COMPLETE
+from svm.Runtime.Ixn use MAX_INCREASE, MAX_LEN, canChange, resize, LiveOf
+
+abbrev pub min2 : ℕ → ℕ → ℕ
+min2 a b = cond (leb a b) a b
+
+-- load `n` bytes at data offset `off` (`n0`: data length at serialization)
+unfoldable pub load : ℕ → Bool → ℕ → Account → ℕ → ℕ → Res ℕ
+load p w n0 a off n = cond (leb (off + n) (length a.bytes)) (ok (rd n a.bytes off))
+  (cond (leb (off + n) (n0 + MAX_INCREASE))
+    (err (cond (w && eqb a.owner p) INVALID_REALLOC ACCOUNT_DATA_TOO_SMALL))
+    (err PROGRAM_FAILED_TO_COMPLETE))
+
+-- store the `n` little-endian bytes of `v` at data offset `off`
+unfoldable pub store : ℕ → Bool → ℕ → Account → ℕ → ℕ → ℕ → Res Account
+store p w n0 a off n v = cond (leb (off + n) (n0 + MAX_INCREASE))
+  (bind (canChange p w a) (λ b. cond (leb (off + n) (length b.bytes))
+    (ok (record b { bytes = wr n b.bytes off v }))
+    (cond (leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN))
+      (ok (record b { bytes = wr n (resize b.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off v }))
+      (err INVALID_REALLOC))))
+  (err PROGRAM_FAILED_TO_COMPLETE)
+
+-- a successful store: the program could change the account; only its data changed
+pub store-ok : (p : ℕ) (w : Bool) (n0 : ℕ) (a b : Account) (off n v : ℕ) → store p w n0 a off n v ≡ ok b
+  → (w ≡ true) × (eqb a.owner p ≡ true) × (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable)
+unfolding store canChange
+store-ok p w n0 a b off n v h = go1 (leb (off + n) (n0 + MAX_INCREASE)) refl
+  where
+    T : Type 0
+    T = (w ≡ true) × (eqb a.owner p ≡ true) × (b.lamports ≡ a.lamports) × (b.owner ≡ a.owner) × (b.executable ≡ a.executable)
+    go1 : (t : Bool) → leb (off + n) (n0 + MAX_INCREASE) ≡ t → T
+    go1 false e = absurd (let h2 = rw e at h in cc)
+    go1 true e = go2 w refl
+      where
+        go2 : (x : Bool) → w ≡ x → T
+        go2 false x = absurd (let h2 = rw (e, x) at h in cc)
+        go2 true x = go3 (eqb a.owner p) refl
+          where
+            go3 : (y : Bool) → eqb a.owner p ≡ y → T
+            go3 false y = absurd (let h2 = rw (e, x, y) at h in cc)
+            go3 true y = go4 (leb (off + n) (length a.bytes)) refl
+              where
+                go4 : (z : Bool) → leb (off + n) (length a.bytes) ≡ z → T
+                go4 true z = let q : record a { bytes = wr n a.bytes off v } ≡ b = cc (rw (e, x, y, z) at h) in rw (← q) (x, y, refl, refl, refl)
+                go4 false z = go5 (leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN)) refl
+                  where
+                    go5 : (u : Bool) → leb (off + n) (min2 (n0 + MAX_INCREASE) MAX_LEN) ≡ u → T
+                    go5 true u = let q : record a { bytes = wr n (resize a.bytes (min2 (n0 + MAX_INCREASE) MAX_LEN)) off v } ≡ b = cc (rw (e, x, y, z, u) at h) in rw (← q) (x, y, refl, refl, refl)
+                    go5 false u = absurd (let h2 = rw (e, x, y, z, u) at h in cc)
+
+-- a store into the data of instruction account `k`
+unfoldable pub storeAt : Ix → (ℕ → ℕ) → Db → ℕ → ℕ → ℕ → ℕ → Res Db
+storeAt ix n0 live k off n v = bind (store ix.prog (mem k ix.writable) (n0 k) (live k) off n v) (λ b. ok (upd live k b))
+
+-- STORES KEEP THE LIVE VIEW LAWFUL: whatever a program stores, the accounts it cannot change keep
+-- their data (this discharges `Runtime.Ixn.LiveOf` for the deserialization rules)
+pub storeAt-live : (ix : Ix) (n0 : ℕ → ℕ) (pre live live' : Db) (k off n v : ℕ) → LiveOf ix pre live → mem k ix.accs ≡ true
+  → storeAt ix n0 live k off n v ≡ ok live' → LiveOf ix pre live'
+unfolding storeAt
+storeAt-live ix n0 pre live live' k off n v L acc h = record
+  { lam = λ j. at j (λ b. b.lamports) (λ e. e.2) (L.lam j)
+  ; own = λ j. at j (λ b. b.owner) (λ e. e.3) (L.own j)
+  ; exec = λ j. at j (λ b. b.executable) (λ e. e.4) (L.exec j)
+  ; dat = λ j c. go j (eqb j k) refl c }
+  where
+    s : (b : Account) × (store ix.prog (mem k ix.writable) (n0 k) (live k) off n v ≡ ok b) × (ok (upd live k b) ≡ ok live')
+    s = svm.Account.bind-ok (store ix.prog (mem k ix.writable) (n0 k) (live k) off n v) _ live' h
+    sk : (mem k ix.writable ≡ true) × (eqb (live k).owner ix.prog ≡ true) × (s.0.lamports ≡ (live k).lamports) × (s.0.owner ≡ (live k).owner) × (s.0.executable ≡ (live k).executable)
+    sk = store-ok ix.prog (mem k ix.writable) (n0 k) (live k) s.0 off n v s.1
+    e' : upd live k s.0 ≡ live'
+    e' = cc s.2
+    at : {X : Type 0} (j : ℕ) (f : Account → X) → (((mem k ix.writable ≡ true) × (eqb (live k).owner ix.prog ≡ true) × (s.0.lamports ≡ (live k).lamports) × (s.0.owner ≡ (live k).owner) × (s.0.executable ≡ (live k).executable)) → f s.0 ≡ f (live k))
+      → (f (live j) ≡ f (pre j)) → f (live' j) ≡ f (pre j)
+    at j f g base = rw (← e') (at2 (eqb j k) refl)
+      where
+        at2 : (t : Bool) → eqb j k ≡ t → f (upd live k s.0 j) ≡ f (pre j)
+        at2 true t = let q = (eqb-eq-true_iff j k).0 t in rw (q, upd-same live k s.0) (g sk ∙ rw q at base)
+        at2 false t = rw (upd-other live k j s.0 (λ q. let r = rw q at t in let r2 = rw (eqb-refl k) at r in cc)) base
+    go : (j : ℕ) (t : Bool) → eqb j k ≡ t → (mem j ix.accs && mem j ix.writable && eqb (pre j).owner ix.prog) ≡ false → (live' j).bytes ≡ (pre j).bytes
+    go j true t c = let q = (eqb-eq-true_iff j k).0 t in
+      absurd (let c2 = rw q at c in let o2 = rw (L.own k) at sk.1 in grind_qf (c2, acc, sk.0, o2))
+    go j false t c = rw (← e', upd-other live k j s.0 (λ q. let r = rw q at t in let r2 = rw (eqb-refl k) at r in cc)) (L.dat j c)
+
+-- before the program runs, the live view is the pre state
+pub liveOf-refl : (ix : Ix) (pre : Db) → LiveOf ix pre pre
+liveOf-refl ix pre = record { lam = λ k. refl; own = λ k. refl; exec = λ k. refl; dat = λ k c. refl }
