@@ -2,7 +2,7 @@
 """measure [CASES.json]: emit the unoptimized pilot (sBPF.Ins insElf) and the optimized one
 (sBPF.Opt.Pilot insOptElf), run every case on both and on lean-svm's insurance_module.so, and print
 (1) whether the optimized binary behaves identically to the unoptimized one on every case
-(status, error, post-accounts), (2) CU per case and per op. Env: ANTT (checker), HARNESS (built
+(status, error, post-accounts, `Program log:` lines), (2) CU per case and per op. Env: ANTT (checker), HARNESS (built
 sbpf-harness), LEAN_SO (default: ../frozen-85709e4/insurance_module.so), OUT (scratch dir)."""
 import json, os, subprocess, sys, tempfile
 
@@ -34,7 +34,7 @@ rows = []
 for c in spec["cases"]:
     fx = dict(c, features=spec.get("features", "mainnet"))
     rb, ro, rl = run(fx, base), run(fx, opt), run(fx, lean)
-    key = lambda r: (r["status"], r["err"], r["accounts"])
+    key = lambda r: (r["status"], r["err"], r["accounts"], [l for l in r.get("logs", []) if l.startswith("Program log:")])
     s = key(rb) == key(ro)
     same += s
     rows.append((c["name"], s, rb["status"], rb["cu"], ro["cu"], rl["cu"] if key(rl) == key(rb) else None))
