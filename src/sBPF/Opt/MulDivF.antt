@@ -5,7 +5,7 @@
 --   * else the 128-bit product (mulDivP's limbs), the overflow test, then a quotient CANDIDATE by
 --     Hacker's Delight's two-digit long division (candP; not proved), CHECKED exactly: q * z (limbs
 --     again) ≤ N and N - q * z < z (chkP). A passed check makes q = floor(N / z) by the uniqueness
---     of division (`MulDiv.div-of`); a failed one runs mulDivP. So only the check is proved, and the
+--     of division (`MulDiv.div-of`); a failed one runs the restoring division (`MulDiv.divP`, via `tail-ok`) on the product already in hand. So only the check is proved, and the
 --     candidate's quality decides only the speed.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff, leb-eq-true_iff, leb-eq-false_iff
@@ -56,6 +56,10 @@ candP = seqs
 -- limbsP of 37 = q, 38 = z) and N = hi:lo (41:40), z < 2^64, the remainder is below z iff
 --   ph = hi, pl ≤ lo, lo - pl < z      or      0 < hi, ph = hi - 1, lo < pl, lo + 2^64 - pl < z.
 -- Local 55 := 1 then, else 0.
+-- the fallback when the check fails: the restoring division of the product already in hand
+abbrev pub fbP : ℕ → Prog
+fbP dst = seq (set 29 (loc 40)) (seq (set 30 (loc 41)) (seq svm.sBPF.MulDiv.divP (seq (set dst (loc 32)) skip)))
+
 abbrev pub chkP : Prog
 chkP = seq (set 55 (lit 0))
   (ite (bin ceq (loc 30) (loc 41))
@@ -72,7 +76,7 @@ wideP ia ib id dst ec = seqs
   , set 32 (bin oadd (bin omul (loc 50) B32) (loc 53))
   , set 37 (loc 32), set 38 (loc 39), limbsP
   , chkP
-  , ite (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (mulDivP (loc ia) (loc ib) (loc id) dst ec) ]
+  , ite (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (fbP dst) ]
 
 -- ---- the check, semantically
 pub frame : (L : Loc) (dst v : ℕ) → (m : ℕ) → m < 20 → (m ≡ dst → ⊥) → setL L dst v m ≡ L m
@@ -148,10 +152,10 @@ R1 ia ib id dst ec = seqs
   , set 32 (bin oadd (bin omul (loc 50) B32) (loc 53))
   , set 37 (loc 32), set 38 (loc 39), limbsP
   , chkP
-  , ite (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (mulDivP (loc ia) (loc ib) (loc id) dst ec) ]
+  , ite (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (fbP dst) ]
 
 abbrev pub FinP : ℕ → ℕ → ℕ → ℕ → ℕ → Prog
-FinP ia ib id dst ec = ite (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (mulDivP (loc ia) (loc ib) (loc id) dst ec)
+FinP ia ib id dst ec = ite (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (fbP dst)
 
 pub w-e1 : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ)
   → exec e (wideP ia ib id dst ec) (db, L) ≡ exec e (seq (req (bin clt (loc 30) (loc 39)) ec) (R1 ia ib id dst ec)) (db, svm.sBPF.MulDiv.LB (svm.sBPF.MulDiv.mdL3 L ia ib id))
@@ -194,6 +198,23 @@ pub ev-hiz : (e : Env) (db : Db) (L : Loc) (ia ib id : ℕ)
 unfolding ev binop setL
 ev-hiz e db L ia ib id = refl
 
+pub fb-e2 : (e : Env) (db : Db) (M : Loc) (dst : ℕ)
+  → exec e (fbP dst) (db, M) ≡ exec e (seq svm.sBPF.MulDiv.divP (seq (set dst (loc 32)) skip)) (db, setL (setL M 29 (M 40)) 30 (M 41))
+unfolding exec ev setL
+fb-e2 e db M dst = refl
+
+pub fb-29 : (M : Loc) → setL (setL M 29 (M 40)) 30 (M 41) 29 ≡ M 40
+unfolding setL
+fb-29 M = refl
+
+pub fb-30 : (M : Loc) → setL (setL M 29 (M 40)) 30 (M 41) 30 ≡ M 41
+unfolding setL
+fb-30 M = refl
+
+pub fb-39 : (M : Loc) → setL (setL M 29 (M 40)) 30 (M 41) 39 ≡ M 39
+unfolding setL
+fb-39 M = refl
+
 pub sumMap : {A B C : Type 0} → (B → C) → A ⊎ B → A ⊎ C
 sumMap f (inl a) = inl a
 sumMap f (inr b) = inr (f b)
@@ -203,31 +224,33 @@ pub fin-ok : (e : Env) (db : Db) (L M : Loc) (ia ib id dst ec q : ℕ) → ia < 
   → L ia < U → L ib < U → L id < U → 0 < L id
   → exec e (wideP ia ib id dst ec) (db, L) ≡ exec e (FinP ia ib id dst ec) (db, M)
   → ((m : ℕ) → m < 20 → M m ≡ L m) → M 32 ≡ q → q < U
+  → M 40 < U → M 41 * U + M 40 ≡ L ia * L ib → M 39 ≡ L id → M 41 < L id
   → (M 55 ≡ 0) ⊎ ((r : ℕ) × (q * L id + r ≡ L ia * L ib) × (r < L id))
   → MDResW e db L ia ib id dst ec
 unfolding b2n binop ev
-fin-ok e db L M ia ib id dst ec q ha hb hid hd hx hy hz hz0 ew kp k32 ql ac = go (eqb (M 55) 0) refl ac
+fin-ok e db L M ia ib id dst ec q ha hb hid hd hx hy hz hz0 ew kp k32 ql hlo hN hzM hhi ac = go (eqb (M 55) 0) refl ac
   where
     go : (c : Bool) → eqb (M 55) 0 ≡ c → ((M 55 ≡ 0) ⊎ ((r : ℕ) × (q * L id + r ≡ L ia * L ib) × (r < L id))) → MDResW e db L ia ib id dst ec
     go true ec2 a =
-      let md = mulDivP-ok e db M ia ib id dst ec ha hb hid hd (rw (kp ia ha) hx) (rw (kp ib hb) hy) (rw (kp id hid) hz) in
-      let ef : exec e (FinP ia ib id dst ec) (db, M) ≡ exec e (mulDivP (loc ia) (loc ib) (loc id) dst ec) (db, M) =
-        ex-ite e (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (mulDivP (loc ia) (loc ib) (loc id) dst ec) db M (not (eqb (M 55) 0)) refl
-          ∙ ap (λ b. cond (not b) (exec e (set dst (loc 32)) (db, M)) (exec e (mulDivP (loc ia) (loc ib) (loc id) dst ec) (db, M))) ec2 in
-      let X = ok (db, md.0) in
-      let rh : cond (ltb 0 (M id) && ltb (M ia * M ib / M id) U) X (err ec) ≡ cond (ltb 0 (L id) && ltb (L ia * L ib / L id) U) X (err ec) =
-        ap (λ c. cond (ltb 0 c && ltb (M ia * M ib / c) U) X (err ec)) (kp id hid)
-        ∙ ap (λ a. cond (ltb 0 (L id) && ltb (a * M ib / L id) U) X (err ec)) (kp ia ha)
-        ∙ ap (λ b. cond (ltb 0 (L id) && ltb (L ia * b / L id) U) X (err ec)) (kp ib hb) in
-      let rd : M ia * M ib / M id ≡ L ia * L ib / L id = ap (λ c. M ia * M ib / c) (kp id hid) ∙ ap (λ a. a * M ib / L id) (kp ia ha) ∙ ap (λ b. L ia * b / L id) (kp ib hb) in
-      (md.0, ew ∙ ef ∙ md.1 ∙ rh, md.2 ∙ rd, λ m h ne. md.3 m h ne ∙ kp m h)
+      let Lb = setL (setL M 29 (M 40)) 30 (M 41) in
+      let ef : exec e (FinP ia ib id dst ec) (db, M) ≡ exec e (fbP dst) (db, M) =
+        ex-ite e (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (fbP dst) db M (not (eqb (M 55) 0)) refl
+          ∙ ap (λ b. cond (not b) (exec e (set dst (loc 32)) (db, M)) (exec e (fbP dst) (db, M))) ec2 in
+      let e2 : exec e (fbP dst) (db, M) ≡ exec e (seq svm.sBPF.MulDiv.divP (seq (set dst (loc 32)) skip)) (db, Lb) = fb-e2 e db M dst in
+      let tl = svm.sBPF.MulDiv.tail-ok e db Lb dst (M 40) (M 41) (L id) (L ia * L ib) hd (fb-29 M) (fb-30 M) (fb-39 M ∙ hzM) hlo hN hz0 hz hhi in
+      let fit : L ia * L ib < U * L id = omega (hN, hhi, hlo) in
+      let wt : (ltb 0 (L id) && ltb (L ia * L ib / L id) U) ≡ true =
+        ap (λ c. c && ltb (L ia * L ib / L id) U) ((ltb-eq-true_iff 0 (L id)).1 hz0)
+        ∙ (ltb-eq-true_iff _ U).1 ((native.Nat.div-lt_iff_lt-mul hz0).1 fit) in
+      (tl.0, ew ∙ ef ∙ e2 ∙ tl.1 ∙ sym (cond-t _ (ok (db, tl.0)) (err ec) wt), tl.2,
+       λ m h ne. tl.3 m h ne ∙ fr20 (setL M 29 (M 40)) 30 (M 41) m h omega ∙ fr20 M 29 (M 40) m h omega ∙ kp m h)
     go false ec2 (inl z) = absurd (let y : true ≡ false = rw z at ec2 in cc)
     go false ec2 (inr a) =
       let dq : L ia * L ib / L id ≡ q = div-of (L ia * L ib) q a.0 (L id) hz0 a.2 a.1 in
       let Ld = setL M dst (M 32) in
       let ef : exec e (FinP ia ib id dst ec) (db, M) ≡ ok (db, Ld) =
-        ex-ite e (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (mulDivP (loc ia) (loc ib) (loc id) dst ec) db M (not (eqb (M 55) 0)) refl
-          ∙ ap (λ b. cond (not b) (exec e (set dst (loc 32)) (db, M)) (exec e (mulDivP (loc ia) (loc ib) (loc id) dst ec) (db, M))) ec2
+        ex-ite e (bin cne (loc 55) (lit 0)) (set dst (loc 32)) (fbP dst) db M (not (eqb (M 55) 0)) refl
+          ∙ ap (λ b. cond (not b) (exec e (set dst (loc 32)) (db, M)) (exec e (fbP dst) (db, M))) ec2
           ∙ ex-set e dst (loc 32) db M (M 32) refl in
       let wt : (ltb 0 (L id) && ltb (L ia * L ib / L id) U) ≡ true =
         rw (dq, (ltb-eq-true_iff 0 (L id)).1 hz0, (ltb-eq-true_iff q U).1 ql) refl in
@@ -304,7 +327,12 @@ wide-ok e db L ia ib id dst ec ha hb hid hd hx hy hz hz0 = go (ltb (HIf (L ia) (
         let eq1 : q * L6 39 ≡ q * L id = ap (λ t. q * t) (k39 ∙ ez) in
         let eq2 : x * y' ≡ L ia * L ib = ap (λ t. L ia * t) ey in
         (a.0, omega (lq.0, lm.0, a.1, k40, k41, eq1, eq2), omega (a.2, k39, ez)) in
-      fin-ok e db L L10 ia ib id dst ec q ha hb hid hd hx hy hz hz0 e10 kp k32 ql (sumMap tr chk.3)
+      let k40' : L10 40 ≡ LOf x y' = chk.2 40 (λ z. absurd omega) ∙ k40 in
+      let k41' : L10 41 ≡ HIf x y' = chk.2 41 (λ z. absurd omega) ∙ k41 in
+      let k39' : L10 39 ≡ L id = chk.2 39 (λ z. absurd omega) ∙ k39 ∙ ez in
+      let eq2 : x * y' ≡ L ia * L ib = ap (λ t. L ia * t) ey in
+      fin-ok e db L L10 ia ib id dst ec q ha hb hid hd hx hy hz hz0 e10 kp k32 ql (rw k40' lm.1) (rw (k41', k40') (lm.0 ∙ eq2)) k39'
+        (rw k41' (omega (hhi, ez))) (sumMap tr chk.3)
 
 -- ==== mulDivF: the 64-bit product in one multiply and one divide, the 128-bit one through the checked
 -- candidate, mulDivP only when the check fails. Its contract is mulDivP's (MDRes).
