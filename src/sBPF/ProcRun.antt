@@ -7,7 +7,7 @@ from native.List use length, replicate
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, some, none
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
-from svm.sBPF.Isa use Insn, exit, fetch
+from svm.sBPF.Isa use Insn, Frame, exit, fetch
 from svm.sBPF.Proc use allP, allP-at, stepOk, chkR, chkSeg, chkLow, chkBody, dsB, cls9, ok9
 from svm.sBPF.StepB use bcase
 from svm.sBPF.Correct use and-l
@@ -245,3 +245,41 @@ mod _ {cs cref c : List Insn} {a : ℕ → ℕ} {N : ℕ} where
     (λ ge. let r = bodyAt L q ((native.Bool.ltb-eq-false_iff _ _).0 ge) hi in
       (cxu ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) q d
         (std.Path.subst (λ i. stepOk ok9 10 cs cref (a N) (a N + length c) (a N + length c) (a 0) (a N) q i ≡ true) (some-inj (sym r.1 ∙ f)) r.3)).l2)
+
+-- ---- Half B: the invariant of the reference run (body j's region [a N, e), lower bodies [a k, a (k + 1)))
+-- the frame chain: f was pushed by a callx at p' (in body j for the bottom frame, else in lower body k' above k)
+unfoldable pub Fr : List Insn → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → Frame → List Frame → Type 0
+Fr cref a N e B k f [] = (f.r9 ≡ B) × (f.r10 ≡ B) × (p' : ℕ) × (f.ret ≡ suc p') × (fetch cref p' ≡ some (svm.sBPF.Isa.callx 1))
+  × (a N ≤ p') × (suc p' ≤ e)
+Fr cref a N e B k f (g ∷ gs) = (f.r9 ≡ B) × (k' : ℕ) × (k < k') × (k' < N) × (p' : ℕ) × (f.ret ≡ suc p')
+  × (fetch cref p' ≡ some (svm.sBPF.Isa.callx 1)) × (a k' ≤ p') × (suc p' < a (suc k')) × Fr cref a N e B k' g gs
+
+-- where the pc is: in body j at depth 0 (r10 the base B), else in a lower body with a frame chain
+unfoldable pub Pos : List Insn → (ℕ → ℕ) → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → List Frame → Type 0
+Pos cref a N e B rs pc [] = (rs 10 ≡ B) × (a N ≤ pc) × (pc < e)
+Pos cref a N e B rs pc (f ∷ fs) = (k : ℕ) × (k < N) × (a k ≤ pc) × (pc < a (suc k)) × Fr cref a N e B k f fs
+
+pub fr-depth : (cref : List Insn) (a : ℕ → ℕ) (N e B k : ℕ) (f : Frame) (fs : List Frame) → Fr cref a N e B k f fs → k < N → length (f ∷ fs) + k ≤ N
+unfolding Fr
+fr-depth cref a N e B k f [] h l = omega l
+fr-depth cref a N e B k f (g ∷ gs) h l = let r = fr-depth cref a N e B h.1 g gs h.9 h.3 in omega (r, h.2)
+
+unfoldable pub isExit : Insn → Bool
+isExit exit = true
+isExit i = false
+
+unfoldable pub isNil : List Frame → Bool
+isNil [] = true
+isNil (f ∷ fs) = false
+
+mod _ {H : Type 0} where
+  -- the run stops: not running, or at depth 0 on body j's exit point or an exit (the return to the caller)
+  abbrev pub stop : List Insn → ℕ → svm.sBPF.Isa.StH H → Bool
+  stop cref e u = not (isRun u.stat) || (isNil u.frames && (eqb u.pc e || svm.sBPF.Proc.isO isExit (fetch cref u.pc)))
+
+  -- a callx runs with the r1 its lddw set
+  abbrev pub Cx : List Insn → svm.sBPF.Isa.StH H → Type 0
+  Cx cref u = fetch cref u.pc ≡ some (svm.sBPF.Isa.callx 1) → svm.sBPF.Proc.ldV (fetch cref (u.pc - 2)) ≡ some (u.regs 1)
+
+  abbrev pub Inv : List Insn → (ℕ → ℕ) → ℕ → ℕ → ℕ → svm.sBPF.Isa.StH H → Type 0
+  Inv cref a N e B u = (u.stat ≡ svm.sBPF.Isa.running) × (u.regs 9 ≡ B) × Cx cref u × Pos cref a N e B u.regs u.pc u.frames
