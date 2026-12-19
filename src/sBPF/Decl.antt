@@ -1168,3 +1168,27 @@ tests-of F e h s pa c = tC-ok (tsB F e h s) c (sym (tsB-ok F e h s) ∙ pa)
 
 -- what reading tests by code unfolds (with DECL and SPECN)
 pub unfolding TSTS = (tsS, tsB, tC, grd, svm.Account.fld, svm.sBPF.Isa.wadd)
+
+-- ==== A LOCAL READ FROM A FIELD, READ OFF THE DECLARATION: after `pre ++ [get x f] ++ rest` (rest not assigning x), local x
+-- is the field read off pre (rdB)
+pub get-rd : (N : ℕ) (F : Fs) (bn : ℕ → Bool) (e : Env) (pre rest : B) (x : ℕ) (f : Fld) (s : PS)
+  → wB bn (bapp pre (bcons (get x f) rest)) ≡ true → BndL bn s.1 → Holds F e s.0 → svm.sBPF.ProgSpec.noCpi (elab pre) ≡ true → Dist e N
+  → allOk (semB F e (bapp pre (bcons (get x f) rest)) s).0 ≡ true → asgB rest x ≡ false
+  → (semB F e (bapp pre (bcons (get x f) rest)) s).1.1 x ≡ rdB N F e pre s f.a f.o f.w
+unfolding semB semS elabS elab wB
+get-rd N F bn e pre rest x f s w BL h nc D pa na =
+  let wp : wB bn pre ≡ true = svm.sBPF.Correct.and-l (sym (wB-app bn pre (bcons (get x f) rest)) ∙ w) in
+  let wr : wB (bB bn pre) (bcons (get x f) rest) ≡ true = svm.sBPF.Correct.and-r {a = wB bn pre} (sym (wB-app bn pre (bcons (get x f) rest)) ∙ w) in
+  let A = semB F e pre s in
+  let SA = semB-app F e pre (bcons (get x f) rest) s in
+  let pa' : allOk (A.0 ++ (semB A.2 e (bcons (get x f) rest) A.1).0) ≡ true = rw SA at pa in
+  let pA = svm.sBPF.ProgSpecN.allOk-l A.0 _ pa' in let pR = svm.sBPF.ProgSpecN.allOk-r A.0 _ pa' in
+  let DA = dB-ok F bn e pre s wp BL h in
+  let G = semS A.2 e (get x f) A.1 in
+  let pG = svm.sBPF.ProgSpecN.allOk-l G.0 _ pR in let pRest = svm.sBPF.ProgSpecN.allOk-r G.0 _ pR in
+  let DG = dS-ok A.2 (bB bn pre) e (get x f) A.1 (svm.sBPF.Correct.and-l wr) (DA.1 pA) (DA.0.1 pA) in
+  let DR = dB-ok G.2 (bS (bB bn pre) (get x f)) e rest G.1 (svm.sBPF.Correct.and-r {a = wS (bB bn pre) (get x f)} wr) (DG.1 pG) (DG.0.1 pG) in
+  let ex = svm.sBPF.ProgSpecN.spec-run e (elab rest) G.1 (semB G.2 e rest G.1) DR.0.0 pRest in
+  let kx : (semB G.2 e rest G.1).1.1 x ≡ G.1.1 x = svm.sBPF.CorrectP.exec-keeps e (elab rest) x (asgB-ok rest x na) G.1 _ ex in
+  let gx : G.1.1 x ≡ svm.Account.fld f.w A.1.0 (svm.Account.key e.ix f.a) f.o = unfold svm.sBPF.ProgSpecN.SPECN in svm.sBPF.MulDiv.setL-same A.1.1 x _ in
+  ap (λ (z : Ln). z.1.1 x) SA ∙ kx ∙ gx ∙ sym (rdB-ok N F bn e pre s f.a f.o f.w wp BL h nc D pA)
