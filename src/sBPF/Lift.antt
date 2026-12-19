@@ -1,0 +1,221 @@
+-- LIFT: a run of the reference machine (host state One) that does not fault is, step for step, a run
+-- of the same code on a machine with any host state H, provided the H-machine reads the same input
+-- permissions (`IQ`) and its host answers every syscall the reference host answers, with the same
+-- return value and memory (`HQ`), all while an invariant I of the host state holds. A Spec proved on
+-- the reference machine (compile-ok's cp-ok, any invoke-free code) therefore holds on the runtime's
+-- host (svm.Runtime.sBPFHost.rtCfg) unchanged; the reference host refuses sol_invoke, so a lifted
+-- run never contains a CPI (those are proved separately).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, Cfg, St, CfgH, StH, One, u0, Mem, SysRes, sysOk, sysErr, Stat, running, halted, faulted, step, run, fetch, exec
+
+unfoldable pub isF : Stat → Bool
+isF running = false
+isF halted = false
+isF faulted = true
+
+-- a faulted machine stands still
+mod _ {H : Type 0} where
+  pub step-fst : (C : CfgH H) (s : StH H) → s.stat ≡ faulted → (step C s).stat ≡ faulted
+  unfolding step isF
+  step-fst C s e = go s.stat refl (fetch C.code s.pc) e
+    where
+      go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → st ≡ faulted → (step C s).stat ≡ faulted
+      go running es o f = absurd (std.Path.subst (λ b. cond (isF b) ⊥ One) f u0)
+      go halted es o f = absurd (std.Path.subst (λ b. cond (isF b) ⊥ One) f u0)
+      go faulted es o f = rw es refl
+
+  pub run-fst : (C : CfgH H) (n : ℕ) (s : StH H) → s.stat ≡ faulted → (run C n s).stat ≡ faulted
+  unfolding run
+  run-fst C zero s e = e
+  run-fst C (suc n) s e = run-fst C n (step C s) (step-fst C s e)
+
+
+mod _ {H : Type 0} where
+  -- the reference state s with host state h; and back
+  abbrev pub up : St → H → StH H
+  up s h = record { pc = s.pc; regs = s.regs; mem = s.mem; frames = s.frames; stat = s.stat; hs = h; ecode = s.ecode }
+
+  abbrev pub dn : StH H → St
+  dn s = record { pc = s.pc; regs = s.regs; mem = s.mem; frames = s.frames; stat = s.stat; hs = u0; ecode = s.ecode }
+
+  -- the input permissions agree while I holds
+  abbrev pub IQ : Cfg → CfgH H → (H → Type 0) → Type 0
+  IQ C1 C2 I = (h : H) → I h → (o w : ℕ) (st : Bool) → C2.inOk h o w st ≡ C1.inOk u0 o w st
+
+  -- every syscall the reference host answers, the H-host answers alike, keeping I
+  abbrev pub HQ : Cfg → CfgH H → (H → Type 0) → Type 0
+  HQ C1 C2 I = (h : H) → I h → (n : ℕ) (rs : ℕ → ℕ) (m : Mem) (r : ℕ) (m' : Mem)
+    → C1.host n rs m u0 ≡ sysOk r m' u0 → (h' : H) × (C2.host n rs m h ≡ sysOk r m' h') × I h'
+
+  pub load-u : (C1 : Cfg) (C2 : CfgH H) (h : H) → C2.ro ≡ C1.ro → ((o w : ℕ) (st : Bool) → C2.inOk h o w st ≡ C1.inOk u0 o w st)
+    → (m : Mem) (w a : ℕ) → svm.sBPF.Isa.load C2 h m w a ≡ svm.sBPF.Isa.load C1 u0 m w a
+  unfolding svm.sBPF.Isa.load
+  load-u C1 C2 h er q m w a = go (a / 4294967296) refl
+    where
+      go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.load C2 h m w a ≡ svm.sBPF.Isa.load C1 u0 m w a
+      go zero e = rw (e, er) refl
+      go (suc zero) e = rw e refl
+      go (suc (suc zero)) e = rw e refl
+      go (suc (suc (suc zero))) e = rw e refl
+      go (suc (suc (suc (suc zero)))) e = rw (e, q (a % 4294967296) w false) refl
+      go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+  pub store-u : (C1 : Cfg) (C2 : CfgH H) (h : H) → ((o w : ℕ) (st : Bool) → C2.inOk h o w st ≡ C1.inOk u0 o w st)
+    → (m : Mem) (w a v : ℕ) → svm.sBPF.Isa.store C2 h m w a v ≡ svm.sBPF.Isa.store C1 u0 m w a v
+  unfolding svm.sBPF.Isa.store
+  store-u C1 C2 h q m w a v = go (a / 4294967296) refl
+    where
+      go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.store C2 h m w a v ≡ svm.sBPF.Isa.store C1 u0 m w a v
+      go zero e = rw e refl
+      go (suc zero) e = rw e refl
+      go (suc (suc zero)) e = rw e refl
+      go (suc (suc (suc zero))) e = rw e refl
+      go (suc (suc (suc (suc zero)))) e = rw (e, q (a % 4294967296) w true) refl
+      go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+  -- ---- the state constructors commute with `up`
+  pub setOpt-u : (s : St) (h : H) (d : ℕ) (x : Option ℕ) → svm.sBPF.Isa.setOpt (up s h) d x ≡ up (svm.sBPF.Isa.setOpt s d x) h
+  unfolding svm.sBPF.Isa.setOpt
+  setOpt-u s h d (some v) = refl
+  setOpt-u s h d none = refl
+
+  pub setOptE-u : (s : St) (h : H) (d e1 e2 : ℕ) (x : Option ℕ)
+    → ((svm.sBPF.Isa.setOptE s d e1 x).stat ≡ faulted) ⊎ (svm.sBPF.Isa.setOptE (up s h) d e2 x ≡ up (svm.sBPF.Isa.setOptE s d e1 x) h)
+  unfolding svm.sBPF.Isa.setOptE
+  setOptE-u s h d e1 e2 (some v) = inr refl
+  setOptE-u s h d e1 e2 none = inl refl
+
+  pub memOptE-u : (s : St) (h : H) (e1 e2 : ℕ) (x : Option Mem)
+    → ((svm.sBPF.Isa.memOptE s e1 x).stat ≡ faulted) ⊎ (svm.sBPF.Isa.memOptE (up s h) e2 x ≡ up (svm.sBPF.Isa.memOptE s e1 x) h)
+  unfolding svm.sBPF.Isa.memOptE
+  memOptE-u s h e1 e2 (some m) = inr refl
+  memOptE-u s h e1 e2 none = inl refl
+
+  pub goto-u : (s : St) (h : H) (x : Option ℕ) → svm.sBPF.Isa.goto (up s h) x ≡ up (svm.sBPF.Isa.goto s x) h
+  unfolding svm.sBPF.Isa.goto
+  goto-u s h (some v) = refl
+  goto-u s h none = refl
+
+  pub branch-u : (s : St) (h : H) (b : Bool) (off : ℕ) → svm.sBPF.Isa.branch (up s h) b off ≡ up (svm.sBPF.Isa.branch s b off) h
+  unfolding svm.sBPF.Isa.branch
+  branch-u s h true off = goto-u s h _
+  branch-u s h false off = refl
+
+  pub ret-u : (s : St) (h : H) (fs : List svm.sBPF.Isa.Frame) → svm.sBPF.Isa.ret (up s h) fs ≡ up (svm.sBPF.Isa.ret s fs) h
+  unfolding svm.sBPF.Isa.ret
+  ret-u s h [] = refl
+  ret-u s h (f ∷ fs) = refl
+
+  pub callTo-u : (s : St) (h : H) (x : Option ℕ) → svm.sBPF.Isa.callTo (up s h) x ≡ up (svm.sBPF.Isa.callTo s x) h
+  unfolding svm.sBPF.Isa.callTo
+  callTo-u s h none = refl
+  callTo-u s h (some t) = go (native.Bool.leb svm.sBPF.Isa.MAX_DEPTH (suc (native.List.length s.frames)))
+    where
+      go : (b : Bool) → cond b (record (up s h) { stat = faulted })
+          (record (up s h) { pc = t; regs = svm.sBPF.Isa.setR s.regs 10 (svm.sBPF.Isa.wadd (s.regs 10) svm.sBPF.Isa.FRAME)
+            ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })
+        ≡ up (cond b (record s { stat = faulted })
+          (record s { pc = t; regs = svm.sBPF.Isa.setR s.regs 10 (svm.sBPF.Isa.wadd (s.regs 10) svm.sBPF.Isa.FRAME)
+            ; frames = record { r6 = s.regs 6; r7 = s.regs 7; r8 = s.regs 8; r9 = s.regs 9; r10 = s.regs 10; ret = suc s.pc } ∷ s.frames })) h
+      go true = refl
+      go false = refl
+
+  -- ---- one instruction
+  abbrev pub Ok1 : (C1 : Cfg) → CfgH H → (H → Type 0) → St → H → Insn → Type 0
+  Ok1 C1 C2 I s h i = ((exec C1 s i).stat ≡ faulted) ⊎ ((h' : H) × (exec C2 (up s h) i ≡ up (exec C1 s i) h') × I h')
+
+  pub keep : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (s : St) (h : H) (i : Insn) → I h
+    → ((exec C1 s i).stat ≡ faulted) ⊎ (exec C2 (up s h) i ≡ up (exec C1 s i) h) → Ok1 C1 C2 I s h i
+  keep C1 C2 I s h i ih (inl f) = inl f
+  keep C1 C2 I s h i ih (inr e) = inr (h, e, ih)
+
+  pub same : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (s : St) (h : H) (i : Insn) → I h
+    → exec C2 (up s h) i ≡ up (exec C1 s i) h → Ok1 C1 C2 I s h i
+  same C1 C2 I s h i ih e = inr (h, e, ih)
+
+  pub exec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
+    → (s : St) (h : H) → I h → (i : Insn) → Ok1 C1 C2 I s h i
+  unfolding exec svm.sBPF.Isa.fault svm.sBPF.Isa.sysRet
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.alu64 op d src) = same C1 C2 I s h (svm.sBPF.Isa.alu64 op d src) ih (setOpt-u s h d (svm.sBPF.Isa.alu op (s.regs d) (svm.sBPF.Isa.operand s.regs src)))
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.alu32 op d src) = same C1 C2 I s h (svm.sBPF.Isa.alu32 op d src) ih (setOpt-u s h d _)
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.lddw d v) = same C1 C2 I s h (svm.sBPF.Isa.lddw d v) ih refl
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.lddw2 v) = same C1 C2 I s h (svm.sBPF.Isa.lddw2 v) ih refl
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.ldx w d b off) =
+    keep C1 C2 I s h (svm.sBPF.Isa.ldx w d b off) ih (rw (load-u C1 C2 h er (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)))
+      (setOptE-u s h d _ _ (svm.sBPF.Isa.load C1 u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)))))
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.stx w b r off) =
+    keep C1 C2 I s h (svm.sBPF.Isa.stx w b r off) ih (rw (store-u C1 C2 h (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r))
+      (memOptE-u s h _ _ (svm.sBPF.Isa.store C1 u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r))))
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.st w b off i) =
+    keep C1 C2 I s h (svm.sBPF.Isa.st w b off i) ih (rw (store-u C1 C2 h (iq h ih) s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i))
+      (memOptE-u s h _ _ (svm.sBPF.Isa.store C1 u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i))))
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.ja off) = same C1 C2 I s h (svm.sBPF.Isa.ja off) ih (goto-u s h _)
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.jmp k d src off) = same C1 C2 I s h (svm.sBPF.Isa.jmp k d src off) ih (branch-u s h _ off)
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.jmp32 k d src off) = same C1 C2 I s h (svm.sBPF.Isa.jmp32 k d src off) ih (branch-u s h _ off)
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.call i) = same C1 C2 I s h (svm.sBPF.Isa.call i) ih (rw ec (callTo-u s h _))
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.callx d) = same C1 C2 I s h (svm.sBPF.Isa.callx d) ih (rw ec (callTo-u s h _))
+  exec-u C1 C2 I ec er iq hq s h ih svm.sBPF.Isa.exit = same C1 C2 I s h svm.sBPF.Isa.exit ih (ret-u s h s.frames)
+  exec-u C1 C2 I ec er iq hq s h ih (svm.sBPF.Isa.syscall n) = go (C1.host n s.regs s.mem u0) refl
+    where
+      go : (x : SysRes One) → C1.host n s.regs s.mem u0 ≡ x → Ok1 C1 C2 I s h (svm.sBPF.Isa.syscall n)
+      go (sysOk r m u) e = let z = hq h ih n s.regs s.mem r m e in
+        inr (z.0, rw (e, z.1) refl, z.2)
+      go (sysErr c) e = inl (rw e refl)
+
+  -- ---- one step, a run
+  abbrev pub Ok1s : (C1 : Cfg) → CfgH H → (H → Type 0) → St → H → Type 0
+  Ok1s C1 C2 I s h = ((step C1 s).stat ≡ faulted) ⊎ ((h' : H) × (step C2 (up s h) ≡ up (step C1 s) h') × I h')
+
+  pub step-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
+    → (s : St) (h : H) → I h → Ok1s C1 C2 I s h
+  unfolding step
+  step-u C1 C2 I ec er iq hq s h ih = go s.stat refl (fetch C1.code s.pc) refl (ap (λ c. fetch c s.pc) ec)
+    where
+      go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → fetch C1.code s.pc ≡ o → fetch C2.code s.pc ≡ fetch C1.code s.pc → Ok1s C1 C2 I s h
+      go running es (some i) eo e2 = rw (e2, es, eo) (exec-u C1 C2 I ec er iq hq (record s { stat = running }) h ih i)
+      go running es none eo e2 = rw (e2, es, eo) (inl refl)
+      go halted es o eo e2 = rw es (inr (h, refl, ih))
+      go faulted es o eo e2 = rw es (inl refl)
+
+  pub run-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
+    → (n : ℕ) (s : St) (h : H) → I h → ((run C1 n s).stat ≡ faulted → ⊥)
+    → (h' : H) × (run C2 n (up s h) ≡ up (run C1 n s) h') × I h'
+  unfolding run
+  run-u C1 C2 I ec er iq hq zero s h ih nf = (h, refl, ih)
+  run-u C1 C2 I ec er iq hq (suc n) s h ih nf =
+    go (step-u C1 C2 I ec er iq hq s h ih) (λ h1 i1. run-u C1 C2 I ec er iq hq n (step C1 s) h1 i1 nf)
+    where
+      go : Ok1s C1 C2 I s h → ((h1 : H) → I h1 → (h' : H) × (run C2 n (up (step C1 s) h1) ≡ up (run C1 n (step C1 s)) h') × I h')
+        → (h' : H) × (run C2 n (step C2 (up s h)) ≡ up (run C1 n (step C1 s)) h') × I h'
+      go (inl f) rec = absurd (nf (run-fst C1 n (step C1 s) f))
+      go (inr z) rec = let r = rec z.0 z.2 in (r.0, ap (λ t. run C2 n t) z.1 ∙ r.1, r.2)
+
+  -- ---- THE TRANSFER: a block spec of the reference machine, on the H-machine (I carried along)
+  abbrev pub Out : (C : Cfg) → ℕ → List Insn → (St → Type 0) → (St → Type 0) → St → Type 0
+  Out C o c Q R t = ((t.pc ≡ o + native.List.length c) × Q t) ⊎ R t
+
+  pub out-nf : (C : Cfg) (o : ℕ) (c : List Insn) (Q R : St → Type 0) (t : St)
+    → ((t : St) → Q t → t.stat ≡ faulted → ⊥) → ((t : St) → R t → t.stat ≡ faulted → ⊥) → Out C o c Q R t → t.stat ≡ faulted → ⊥
+  out-nf C o c Q R t nq nr (inl q) f = nq t q.1 f
+  out-nf C o c Q R t nq nr (inr q) f = nr t q f
+
+  pub out-up : (C : Cfg) (o : ℕ) (c : List Insn) (Q R : St → Type 0) (I : H → Type 0) (t : St) (h : H) → Out C o c Q R t → I h
+    → (((up t h).pc ≡ o + native.List.length c) × (Q (dn (up t h)) × I (up t h).hs)) ⊎ (R (dn (up t h)) × I (up t h).hs)
+  out-up C o c Q R I t h (inl q) i = inl (q.0, (q.1, i))
+  out-up C o c Q R I t h (inr q) i = inr (q, i)
+
+  pub spec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I
+    → (o : ℕ) (c : List Insn) (P Q R : St → Type 0)
+    → ((t : St) → Q t → t.stat ≡ faulted → ⊥) → ((t : St) → R t → t.stat ≡ faulted → ⊥)
+    → svm.sBPF.Hoare.Spec C1 o c P Q R
+    → svm.sBPF.Hoare.Spec C2 o c (λ s. P (dn s) × I s.hs) (λ t. Q (dn t) × I t.hs) (λ t. R (dn t) × I t.hs)
+  spec-u C1 C2 I ec er iq hq o c P Q R nq nr sp s pc p =
+    let z = sp (dn s) pc p.0 in
+    let nf : (run C1 z.1.0 (dn s)).stat ≡ faulted → ⊥ = λ f. out-nf C1 o c Q R z.0 nq nr z.2 (ap (λ x. x.stat) (sym z.1.1) ∙ f) in
+    let r = run-u C1 C2 I ec er iq hq z.1.0 (dn s) s.hs p.1 nf in
+    (up z.0 r.0, (z.1.0, r.1 ∙ ap (λ x. up x r.0) z.1.1), out-up C1 o c Q R I z.0 r.0 z.2 r.2)
