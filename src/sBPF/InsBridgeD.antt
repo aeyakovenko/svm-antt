@@ -7,7 +7,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, Res, ok, err, bind
-from svm.sBPF.Prog use Prog, Val, KRef, Env, Loc, PS, setL, b2n, binop, ev, kref, exec, runP, lit, loc, bin, keq, kKey, oor, ceq
+from svm.sBPF.Prog use Prog, Val, KRef, Env, Loc, PS, setL, b2n, binop, ev, kref, exec, runP, lit, loc, bin, keq, kKey, oor, ceq, seq, set, ite, skip, dat, dlen
 from svm.sBPF.InsBridge use resDb, ev-keq, kref-key, b2n-or, ev-not
 
 -- ---- the duplicate checks: the or-chain of key comparisons is the earlier-occurrence test
@@ -107,3 +107,50 @@ ev-keyIs e db L i n hi hk hn =
     (svm.sBPF.InsBridge.ev-bin e db L svm.sBPF.Prog.oand _ _ _ _ (E 0 (n % W64)) (E 1 (n / W64 % W64)))
     (svm.sBPF.InsBridge.ev-bin e db L svm.sBPF.Prog.oand _ _ _ _ (E 2 (n / 340282366920938463463374607431768211456 % W64)) (E 3 (n / 6277101735386680763835789423207666416102355444464034512896 % W64)))
   ∙ rw (svm.sBPF.InsBridge.b2n-and, svm.sBPF.InsBridge.b2n-and, svm.sBPF.InsBridge.b2n-and, native.Nat.div-one a, d2 a, d2 n, d3 a, d3 n, words-eq a n hk hn) refl
+
+-- ---- the model's requires as continuations: gK cs r is r behind the requires cs
+unfoldable pub gK : {A : Type 0} → List (Bool × ℕ) → Res A → Res A
+gK [] r = r
+gK ((b, c) ∷ cs) r = cond b (gK cs r) (err c)
+
+pub guard-gK : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) → svm.Account.guard cs a ≡ gK cs (ok a)
+unfolding svm.Account.guard gK
+guard-gK [] a = refl
+guard-gK ((b, c) ∷ cs) a = ap (λ r. cond b r (err c)) (guard-gK cs a)
+
+pub gK-app : {A : Type 0} (xs ys : List (Bool × ℕ)) (r : Res A) → gK (xs ++ ys) r ≡ gK xs (gK ys r)
+unfolding gK
+gK-app [] ys r = refl
+gK-app ((b, c) ∷ xs) ys r = ap (λ z. cond b z (err c)) (gK-app xs ys r)
+
+pub bind-gK : {A B : Type 0} (cs : List (Bool × ℕ)) (r : Res A) (f : A → Res B) → bind (gK cs r) f ≡ gK cs (bind r f)
+unfolding gK
+bind-gK [] r f = refl
+bind-gK ((true, c) ∷ cs) r f = bind-gK cs r f
+bind-gK ((false, c) ∷ cs) r f = refl
+
+-- the model's Deposit is its requires in front of the CPI from the effects
+pub deposit-gK : (core : Ix → Db → Res Db) (ix : Ix) (db : Db)
+  → svm.sBPF.InsSpec.deposit core ix db
+    ≡ gK (svm.sBPF.InsSpec.depositChecks (svm.sBPF.InsSpec.kindOf ix db) ix db)
+         (svm.Cpi.invoke core ix.prog (svm.sBPF.InsSpec.depositCpi (svm.sBPF.InsSpec.kindOf ix db) ix)
+            (svm.Contract.apply (svm.sBPF.InsSpec.depositEffects (svm.sBPF.InsSpec.kindOf ix db) ix db) db))
+unfolding svm.sBPF.InsSpec.deposit svm.Contract.step
+deposit-gK core ix db = rw (guard-gK _ _, bind-gK _ _ _) refl
+
+-- ---- the pool kind peek
+abbrev pub LP : Env → Db → Loc → Loc
+LP e db L = cond (ltb 5 (length (db (key e.ix 0)).bytes)) (setL L 1 (fld 1 db (key e.ix 0) 5)) L
+
+pub peek-ex : (e : Env) (db : Db) (L : Loc) (R : Prog) → 1 ≤ nAccs e.ix
+  → exec e (seq svm.sBPF.InsFull.peekK R) (db, L) ≡ exec e R (db, LP e db L)
+unfolding exec svm.sBPF.Prog.ev binop
+peek-ex e db L R h1 =
+  let IN : Prog = ite (svm.sBPF.Ins.vlt (lit 5) (dlen 0)) (set 1 (dat 0 1 (lit 5))) skip in
+  let n1 : ev e db L (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.nacc) ≡ ok (b2n true) = rw ((leb-eq-true_iff 1 _).1 h1) refl in
+  rw (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.nacc) IN skip db L true n1) (svm.sBPF.Tail.by-cases (ltb 5 (length (db (key e.ix 0)).bytes))
+    (λ q. rw (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vlt (lit 5) (dlen 0)) (set 1 (dat 0 1 (lit 5))) skip db L true
+                (rw (svm.sBPF.InsBridge.accChk-ok e.ix 0 h1, q) refl),
+              svm.sBPF.InsBridge.ev-dat e db L 0 1 5 h1 (omega ((ltb-eq-true_iff 5 _).0 q)), q) refl)
+    (λ q. rw (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vlt (lit 5) (dlen 0)) (set 1 (dat 0 1 (lit 5))) skip db L false
+                (rw (svm.sBPF.InsBridge.accChk-ok e.ix 0 h1, q) refl), q) refl))
