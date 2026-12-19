@@ -688,39 +688,54 @@ pub start-ok : (X : svm.sBPF.Sim.Ctx) → Start X (svm.sBPF.Isa.start (image X.i
 unfolding svm.sBPF.Isa.start svm.sBPF.Isa.regs0
 start-ok X = (refl, refl, refl, refl, refl, refl)
 
-pub compile-ok : (X : svm.sBPF.Sim.Ctx) (C : Cfg) (p : svm.sBPF.Prog.Prog) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
-  → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C → svm.sBPF.CorrectP.wfP p ≡ true → C.code ≡ svm.sBPF.Compile.compile p
+pub assoc3 : (P B E R : List Insn) → P ++ (B ++ (E ++ R)) ≡ (P ++ (B ++ E)) ++ R
+assoc3 P B E R = ap (λ z. P ++ z) (sym (std.List.append_assoc B E R)) ∙ sym (std.List.append_assoc P (B ++ E) R)
+
+pub compileG-ok : (X : svm.sBPF.Sim.Ctx) (C : Cfg) (p : svm.sBPF.Prog.Prog) (B R : List Insn) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → svm.sBPF.Correct.CfgOk X C → svm.sBPF.Hoare.NT C
+  → C.code ≡ svm.sBPF.Compile.prologue ++ (B ++ (alu64 amov 0 (imm 0) ∷ exit ∷ R))
+  → (svm.sBPF.Hoare.In C 38 B → svm.sBPF.Hoare.Spec C 38 B (svm.sBPF.Sim.Rep X X.db0 (λ m. 0)) (svm.sBPF.CorrectP.PostS X p X.db0 (λ m. 0)) (svm.sBPF.CorrectP.FailS X p X.db0 (λ m. 0)))
   → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t × (t.stat ≡ halted)
     × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
        ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0)))
-unfolding svm.sBPF.Compile.compile svm.sBPF.Prog.runP svm.sBPF.Isa.fetch
-compile-ok X C p wx lam co ho wf ec =
+unfolding svm.sBPF.Prog.runP svm.sBPF.Isa.fetch
+compileG-ok X C p B R wx lam co nt ec bs =
   let P = svm.sBPF.Compile.prologue in
-  let B = svm.sBPF.Compile.cp p in
   let E : List Insn = [ alu64 amov 0 (imm 0), exit ] in
-  let h : svm.sBPF.Hoare.In C 0 (P ++ (B ++ E)) = (λ j jl. ap (svm.sBPF.Isa.fetch C.code) (zero-add j) ∙ rw ec refl, ho.2) in
+  let h0 : svm.sBPF.Hoare.In C 0 (P ++ (B ++ (E ++ R))) = (λ j jl. ap (svm.sBPF.Isa.fetch C.code) (zero-add j) ∙ rw ec refl, nt) in
+  let h : svm.sBPF.Hoare.In C 0 (P ++ (B ++ E)) = svm.sBPF.Hoare.in-l C 0 (P ++ (B ++ E)) R (std.Path.subst (svm.sBPF.Hoare.In C 0) (assoc3 P B E R) h0) in
   let sm : svm.sBPF.Sim.Same X.db0 X.db0 = λ k. (refl, refl, refl, lam k) in
   let s0 = svm.sBPF.Isa.start (image X.ix X.db0) in
   let pr = prologue-ok X C wx co sm (svm.sBPF.Hoare.in-l C 0 P (B ++ E) h) s0 (unfold svm.sBPF.Isa.start in refl) (start-ok X) in
   let hB : svm.sBPF.Hoare.In C 38 B = svm.sBPF.Hoare.in-l C 38 B E (svm.sBPF.Hoare.in-r C 0 P (B ++ E) h) in
   let hE : svm.sBPF.Hoare.In C (38 + length B) E = svm.sBPF.Hoare.in-r C 38 B E (svm.sBPF.Hoare.in-r C 0 P (B ++ E) h) in
-  let body = svm.sBPF.CorrectP.cp-ok X C wx co ho p 38 wf hB X.db0 (λ m. 0) pr.0 pr.2 pr.3 in
+  let body = bs hB pr.0 pr.2 pr.3 in
   fin body.0 (svm.sBPF.Hoare.reach-trans C s0 pr.0 body.0 pr.1 body.1) body.2 hE
   where
     fin : (t : St) → svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t
-      → (((t.pc ≡ 38 + length (svm.sBPF.Compile.cp p)) × svm.sBPF.CorrectP.PostS X p X.db0 (λ m. 0) t) ⊎ svm.sBPF.CorrectP.FailS X p X.db0 (λ m. 0) t)
-      → svm.sBPF.Hoare.In C (38 + length (svm.sBPF.Compile.cp p)) [ alu64 amov 0 (imm 0), exit ]
+      → (((t.pc ≡ 38 + length (B)) × svm.sBPF.CorrectP.PostS X p X.db0 (λ m. 0) t) ⊎ svm.sBPF.CorrectP.FailS X p X.db0 (λ m. 0) t)
+      → svm.sBPF.Hoare.In C (38 + length (B)) [ alu64 amov 0 (imm 0), exit ]
       → (u : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) u × (u.stat ≡ halted)
         × (((db' : Db) × (bind (svm.sBPF.Prog.exec (svm.sBPF.Sim.envOf X) p (X.db0, λ j. 0)) (λ s. ok s.0) ≡ ok db') × (u.regs 0 ≡ 0) × (u.mem.input ≡ image X.ix db'))
            ⊎ (bind (svm.sBPF.Prog.exec (svm.sBPF.Sim.envOf X) p (X.db0, λ j. 0)) (λ s. ok s.0) ≡ err (u.regs 0)))
     fin t rt (inr fl) hE = (t, rt, fl.0, inr (rw fl.1 refl))
     fin t rt (inl (pt, ps)) hE =
-      let f0 : svm.sBPF.Isa.fetch C.code t.pc ≡ some (alu64 amov 0 (imm 0)) = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) [ alu64 amov 0 (imm 0), exit ] 0 t hE (pt ∙ omega) omega in
+      let f0 : svm.sBPF.Isa.fetch C.code t.pc ≡ some (alu64 amov 0 (imm 0)) = svm.sBPF.Hoare.in-at C (38 + length (B)) [ alu64 amov 0 (imm 0), exit ] 0 t hE (pt ∙ omega) omega in
       let t1 = record t { pc = suc t.pc; regs = setR t.regs 0 0 } in
       let a1 : svm.sBPF.Isa.step C t ≡ t1 = svm.sBPF.Hoare.step-exec C t _ hE.1 ps.2.0 f0
         ∙ svm.sBPF.Hoare.exec-alu64 C t amov 0 (imm 0) 0 (unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in refl) in
-      let f1 : svm.sBPF.Isa.fetch C.code t1.pc ≡ some exit = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) [ alu64 amov 0 (imm 0), exit ] 1 t1 hE (ap suc pt ∙ omega) omega in
+      let f1 : svm.sBPF.Isa.fetch C.code t1.pc ≡ some exit = svm.sBPF.Hoare.in-at C (38 + length (B)) [ alu64 amov 0 (imm 0), exit ] 1 t1 hE (ap suc pt ∙ omega) omega in
       let t2 = record t1 { stat = halted } in
       let a2 : svm.sBPF.Isa.step C t1 ≡ t2 = svm.sBPF.Hoare.step-exec C t1 _ hE.1 ps.2.0 f1 ∙ svm.sBPF.Hoare.exec-exit C t1 ps.2.1 in
       (t2, svm.sBPF.Hoare.reach-trans C _ t t2 rt (2, unfold svm.sBPF.Isa.run in rw (a1, a2) refl), refl,
        inl (ps.0.0, rw ps.1 refl, unfold setR in refl, ps.2.3))
+
+pub compile-ok : (X : svm.sBPF.Sim.Ctx) (C : Cfg) (p : svm.sBPF.Prog.Prog) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C → svm.sBPF.CorrectP.wfP p ≡ true → C.code ≡ svm.sBPF.Compile.compile p
+  → (t : St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (image X.ix X.db0)) t × (t.stat ≡ halted)
+    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0)))
+unfolding svm.sBPF.Compile.compile
+compile-ok X C p wx lam co ho wf ec = compileG-ok X C p (svm.sBPF.Compile.cp p) [] wx lam co ho.2 ec
+  (λ hB. svm.sBPF.CorrectP.cp-ok X C wx co ho p 38 wf hB X.db0 (λ m. 0))
+
