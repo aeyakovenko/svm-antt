@@ -1097,20 +1097,36 @@ sumv-delta v db db' r (s ∷ ss) nd h = by-eq (eqb s r) refl (sumv-delta v db db
 abbrev pub PKeep : ℕ → Db → Db → Type 0
 PKeep P d e = ((k : ℕ) → (d k).owner ≡ P → Kept (d k) (e k)) × ((k : ℕ) → ((d k).owner ≡ P → ⊥) → (e k).owner ≡ P → zeros (e k).bytes ≡ true)
 
-pub record PInv (w : World) (P : ℕ) (I : Db → Type 0) : Type 0 where
-  -- I reads only P's accounts (P's zeroed accounts not at all)
-  pub loc : (d e : Db) → PKeep P d e → I d → I e
-  -- P's own instructions keep I
-  pub own : (ix : Ix) (db post : Db) → ix.prog ≡ P → signersOk w ix.signers ≡ true → w.run P ix db ≡ ok post → Frame ix db post → I db → I post
-  -- the other registry programs keep I
-  pub others : (ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → (ix.prog ≡ P → ⊥) → signersOk w ix.signers ≡ true
-    → w.run ix.prog ix db ≡ ok post → Frame ix db post → I db → I post
-  pub reaps : (ws : List ℕ) (db : Db) → I db → I (reapWs ws db)
-  pub reg : mem P w.regIds ≡ true
+-- a live account of P: owned by P, not all zeros
+abbrev pub Live : ℕ → Account → Type 0
+Live P a = (a.owner ≡ P) × (zeros a.bytes ≡ true → ⊥)
+
+-- I READS ONLY P'S LIVE ACCOUNTS: it passes from d to any e whose live accounts of P each held the same owner and
+-- bytes in d (so every "kind" I quantifies over is owned by P and has a nonzero byte, e.g. a magic)
+abbrev pub OwnedDep : ℕ → (Db → Type 0) → Type 0
+OwnedDep P I = (d e : Db) → ((k : ℕ) → Live P (e k) → ((e k).bytes ≡ (d k).bytes) × ((e k).owner ≡ (d k).owner)) → I d → I e
 
 pub bcT : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
 bcT true t f = t refl
 bcT false t f = f refl
+
+-- so I is kept by any step keeping P's accounts, by reaping (a reaped account is empty), by pointwise equality
+pub od-pkeep : (P : ℕ) (I : Db → Type 0) → OwnedDep P I → (d e : Db) → PKeep P d e → I d → I e
+od-pkeep P I od d e pk = od d e (λ k l. bcT (eqb (d k).owner P)
+  (λ q. let kp = pk.0 k ((eqb-eq-true_iff _ _).0 q) in (kp.0, kp.1))
+  (λ q. absurd (l.1 (pk.1 k (λ o. absurd (grind_qf (q, (eqb-eq-true_iff _ _).1 o))) l.0))))
+
+pub od-reap : (P : ℕ) (I : Db → Type 0) → OwnedDep P I → (ws : List ℕ) (db : Db) → I db → I (reapWs ws db)
+unfolding zeros
+od-reap P I od ws db = od db (reapWs ws db) (λ k l. go (reapWs-cases ws db k) l)
+  where
+    go : {k : ℕ} → (reapWs ws db k ≡ db k) ⊎ (reapWs ws db k ≡ svm.Account.empty) → Live P (reapWs ws db k)
+      → ((reapWs ws db k).bytes ≡ (db k).bytes) × ((reapWs ws db k).owner ≡ (db k).owner)
+    go (inl e) l = rw e (refl, refl)
+    go (inr e) l = absurd (l.1 (rw e refl))
+
+pub od-ext : (P : ℕ) (I : Db → Type 0) → OwnedDep P I → (d d' : Db) → ((k : ℕ) → d' k ≡ d k) → I d → I d'
+od-ext P I od d d' e = od d d' (λ k l. rw (e k) (refl, refl))
 
 -- foreign programs keep a registry program's accounts (ForeignOk)
 pub foreign-new : (w : World) (P : ℕ) (d e : Db) → mem P w.regIds ≡ true → ForeignOk w d e → (k : ℕ) → ((d k).owner ≡ P → ⊥) → (e k).owner ≡ P → zeros (e k).bytes ≡ true
@@ -1121,16 +1137,40 @@ foreign-new w P d e r f k nP eo = bcT (mem (d k).owner w.regIds)
 pub foreign-pkeep : (w : World) (P : ℕ) (d e : Db) → mem P w.regIds ≡ true → ForeignOk w d e → PKeep P d e
 foreign-pkeep w P d e r f = (λ k o. f.others k (rw o r), foreign-new w P d e r f)
 
--- THE LIFTING: an invariant of P's accounts, kept by P's instructions and by the other registry programs, holds along
--- every trace (foreign programs, reaping and the database's pointwise equality handled once here)
-pub pinv-keeps : (w : World) (P : ℕ) (I : Db → Type 0) → PInv w P I → RelKeeps w I
-pinv-keeps w P I pi = record
-  { ours = λ ix db post m s h fr a. bcT (eqb ix.prog P)
-      (λ q. let e = (eqb-eq-true_iff ix.prog P).0 q in pi.own ix db post e s (std.Path.subst (λ z. w.run z ix db ≡ ok post) e h) fr a)
-      (λ q. pi.others ix db post m (λ e. let q2 : eqb P P ≡ false = std.Path.subst (λ z. eqb z P ≡ false) e q in absurd (grind_qf (q2, eqb-refl P))) s h fr a)
-  ; foreign = λ ix db post m s f sp fr a. pi.loc db post (foreign-pkeep w P db post pi.reg f) a
-  ; reaps = λ ws db a. pi.reaps ws db a
-  ; ext = λ d d' e a. pi.loc d d' (λ k o. rw (e k) (refl, refl, omega), λ k nP eo. absurd (nP (rw (e k) at eo))) a }
+-- THE LIFTING: an invariant reading only a registry program P's live accounts, kept by the registry's instructions, holds
+-- along every trace (foreign programs, reaping and the database's pointwise equality handled once here)
+pub od-keeps : (w : World) (P : ℕ) (I : Db → Type 0) → OwnedDep P I → mem P w.regIds ≡ true
+  → ((ix : Ix) (db post : Db) → mem ix.prog w.regIds ≡ true → signersOk w ix.signers ≡ true → w.run ix.prog ix db ≡ ok post → Frame ix db post → I db → I post)
+  → RelKeeps w I
+od-keeps w P I od r ours = record
+  { ours = ours
+  ; foreign = λ ix db post m s f sp fr a. od-pkeep P I od db post (foreign-pkeep w P db post r f) a
+  ; reaps = od-reap P I od
+  ; ext = od-ext P I od }
 
-pub pinv-trace : (w : World) (P : ℕ) (I : Db → Type 0) → PInv w P I → (g d : St) → I g.db → Reach w g d → I d.db
-pinv-trace w P I pi = rel-trace w I (pinv-keeps w P I pi)
+-- a CPI's write-back (only its accounts) keeps what the callee kept of P's accounts
+pub pkeep-restrict : (P : ℕ) (ks : List ℕ) (d e : Db) → PKeep P d e → PKeep P d (svm.Cpi.restrict ks d e)
+unfolding svm.Cpi.restrict
+pkeep-restrict P ks d e C =
+  ( λ k o. bcT (mem k ks) (λ z. rw z (C.0 k o)) (λ z. rw z (refl, refl, omega))
+  , λ k n o. bcT (mem k ks) (λ z. let o' = rw z at o in rw z (C.1 k n o')) (λ z. let o' : (d k).owner ≡ P = rw z at o in absurd (n o')) )
+
+-- a token CPI changes no account's owner
+pub tok-owner : (me : ℕ) (T : Ix) (d d' : Db) (k : ℕ) → svm.Cpi.invoke svm.Spl.tokenProgram me T d ≡ ok d' → (d' k).owner ≡ (d k).owner
+unfolding svm.Cpi.restrict svm.Spl.tokenProgram svm.Spl.transferChecked
+tok-owner me T d d' k h =
+  let q = svm.Cpi.invoke-ok _ me T d d' h in
+  let po : (q.0 k).owner ≡ (d k).owner = go (eqb (svm.Bytes.rd 1 T.ixd 0) 12) q.1 in
+  sym (ap (λ x. (x k).owner) q.3) ∙ bcT (mem k T.accs) (λ z. rw z po) (λ z. rw z refl)
+  where
+    go : (b : Bool) → cond b (svm.Contract.step (svm.Spl.tcChecks T d) (svm.Spl.tcEffects T d) d) (err 0x300000000) ≡ ok (svm.Cpi.invoke-ok _ me T d d' h).0
+      → ((svm.Cpi.invoke-ok _ me T d d' h).0 k).owner ≡ (d k).owner
+    go true h2 = let s = svm.Contract.step-ok _ _ d _ h2 in rw (← s.1) (svm.Contract.apply-owner _ d k)
+    go false h2 = absurd cc
+
+-- another program's own-data step keeps an invariant of P's live accounts
+pub od-step : (P p : ℕ) (I : Db → Type 0) → OwnedDep P I → (p ≡ P → ⊥) → (cs : List (Bool × ℕ)) (es : List svm.Contract.Eff) (d d' : Db)
+  → svm.Contract.step cs es d ≡ ok d' → (allOk cs ≡ true → (ownedBy d p (dataFoot es) ≡ true) × (lamOk d p es ≡ true)) → I d → I d'
+od-step P p I od ni cs es d d' h w = od-pkeep P I od d d'
+  ( λ k o. step-others p cs es d d' h w k (λ x. ni (sym x ∙ o))
+  , λ k n o. let s = svm.Contract.step-ok cs es d d' h in absurd (n (sym (rw (← s.1) (svm.Contract.apply-owner es d k)) ∙ o)) )

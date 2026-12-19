@@ -614,11 +614,7 @@ unfoldable pub dispatchP : ℕ → List (ℕ × Prog) → Prog → Prog
 dispatchP n [] d = d
 dispatchP n ((k, p) ∷ cs) d = svm.sBPF.Prog.ite (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq (svm.sBPF.Prog.loc n) (svm.sBPF.Prog.lit k)) p (dispatchP n cs d)
 
-unfoldable pub pick : ℕ → List (ℕ × Prog) → Prog → Prog
-pick x [] d = d
-pick x ((k, p) ∷ cs) d = cond (eqb x k) p (pick x cs d)
-
-pub exec-dispatch : (e : Env) (n : ℕ) (cs : List (ℕ × Prog)) (d : Prog) (s : PS) → exec e (dispatchP n cs d) s ≡ exec e (pick (s.1 n) cs d) s
-unfolding dispatchP pick exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop svm.sBPF.Prog.b2n
+pub exec-dispatch : (e : Env) (n : ℕ) (cs : List (ℕ × Prog)) (d : Prog) (s : PS) → exec e (dispatchP n cs d) s ≡ exec e (svm.Account.pickOp (s.1 n) cs d) s
+unfolding dispatchP svm.Account.pickOp exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop svm.sBPF.Prog.b2n
 exec-dispatch e n [] d s = refl
 exec-dispatch e n ((k, p) ∷ cs) d s = svm.sBPF.StepB.bcase (eqb (s.1 n) k) (λ q. rw q refl) (λ q. rw q (exec-dispatch e n cs d s))

@@ -219,6 +219,29 @@ pub bind-ok : {A B : Type 0} (r : Res A) (f : A → Res B) (y : B) → bind r f 
 bind-ok (ok x) f y h = (x, refl, h)
 bind-ok (err e) f y h = absurd cc
 
+-- ---- an opcode dispatch `cond (x = k1) a1 (cond (x = k2) a2 … d)`, and its case split: show each case at its
+-- opcode, and the default; a handler chain `cond b x (err c)` gated by a test succeeds only through x
+unfoldable pub pickOp : {A : Type 0} → ℕ → List (ℕ × A) → A → A
+pickOp x [] d = d
+pickOp x ((k, a) ∷ cs) d = cond (eqb x k) a (pickOp x cs d)
+
+unfoldable pub Cases : {A : Type 0} → (A → Type 0) → ℕ → List (ℕ × A) → A → Type 0
+Cases Q x [] d = Q d
+Cases Q x ((k, a) ∷ cs) d = ((x ≡ k) → Q a) × Cases Q x cs d
+
+pub pick-elim : {A : Type 0} (Q : A → Type 0) (x : ℕ) (cs : List (ℕ × A)) (d : A) → Cases Q x cs d → Q (pickOp x cs d)
+unfolding pickOp Cases
+pick-elim Q x [] d c = c
+pick-elim Q x ((k, a) ∷ cs) d c = go (eqb x k) refl (pick-elim Q x cs d c.1)
+  where
+    go : (b : Bool) → eqb x k ≡ b → Q (pickOp x cs d) → Q (cond b a (pickOp x cs d))
+    go true e r = c.0 ((eqb-eq-true_iff x k).0 e)
+    go false e r = r
+
+pub gate-ok : {A : Type 0} (b : Bool) (r : Res A) (c : ℕ) (y : A) → cond b r (err c) ≡ ok y → r ≡ ok y
+gate-ok true r c y h = h
+gate-ok false r c y h = absurd cc
+
 -- a field read sees only the data bytes
 pub fld-bytes : (w : ℕ) (db db' : Db) (k o : ℕ) → (db' k).bytes ≡ (db k).bytes → fld w db' k o ≡ fld w db k o
 unfolding fld
