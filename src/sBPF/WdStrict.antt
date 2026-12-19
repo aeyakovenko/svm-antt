@@ -365,3 +365,33 @@ wd-L9 e d L r h =
   let q2 = svm.Account.bind-ok (svm.sBPF.Prog.ev e s.0 s.1 (svm.sBPF.Prog.dat 0 8 (lit 152))) (λ y. ok (s.0, svm.sBPF.Prog.setL s.1 9 y)) q.0 q.1 in
   let x9 : q2.0 ≡ svm.Account.fld 8 s.0 (key e.ix 0) 152 = svm.sBPF.CpiDec.ok-inj _ _ (sym q2.1 ∙ ev) in
   loc-exec e 9 (svm.sBPF.Examples.seqs (drop 39 svm.sBPF.InsFull.withdrawPre)) q.0.0 q.0.1 r refl q.2 ∙ ap (λ t. t.1 9) (sym (svm.sBPF.CpiDec.ok-inj _ _ q2.2)) ∙ svm.sBPF.Opt.Frame.setL-at s.1 9 q2.0 ∙ x9 ∙ rw ds refl
+
+-- ==== THE PAYOUT CPI'S PREMISES, AT EVERY INVOKE WITHDRAW REACHES
+abbrev pub tagK : ℕ → ℕ
+tagK k = cond (eqb k 0) svm.sBPF.InsFull.TAG_INS svm.sBPF.InsFull.TAG_BUF
+
+-- the seeds Withdraw signs with: its pool's kind and delay as the instruction found them
+abbrev pub wdSdX : svm.sBPF.Sim.Ctx → List svm.sBPF.Prog.Seed
+wdSdX X = wdSd (tagK (svm.sBPF.InsSpec.kindOf X.ix X.db0)) (ltb 0 (svm.Account.fld 8 X.db0 (key X.ix 0) 152))
+
+-- the host stages at the payout, wherever the pool's seed fields are the instruction's
+abbrev pub WdAcc : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → List ℕ → List ℕ → Type 0
+WdAcc X S tx stack = (db : Db) (L : Loc) → KeepS X db → (L 19 ≡ 9) ⊎ (L 19 ≡ 25)
+  → svm.sBPF.CorrectS.AccS X S tx stack 9 (svm.sBPF.InsFull.coreMetas 0) [ svm.sBPF.Prog.dv 1 (svm.sBPF.Prog.loc 19), svm.sBPF.Prog.dv 8 (svm.sBPF.Prog.loc 13) ] (wdSdX X) db L
+
+pub sdin-wd : (X : svm.sBPF.Sim.Ctx) (tag : ℕ) (dl : Bool) → 10 ≤ nAccs X.ix → 168 ≤ length (X.db0 (key X.ix 0)).bytes
+  → svm.sBPF.CpiSeeds.SdIn X (wdSd tag dl) × (svm.sBPF.CpiEnc.wfSdX (wdSd tag dl) ≡ true)
+unfolding svm.sBPF.CpiSeeds.SdIn svm.sBPF.CpiEnc.wfSdX
+sdin-wd X tag true n10 l168 = ((omega n10, (omega n10, omega l168, omega, omega, (omega n10, omega l168, omega, omega, (omega n10, omega l168, omega, omega, svm.sBPF.Isa.u0)))), refl)
+sdin-wd X tag false n10 l168 = ((omega n10, (omega n10, omega l168, omega, omega, (omega n10, omega l168, omega, omega, svm.sBPF.Isa.u0))), refl)
+
+pub inv-okAt : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (tx stack : List ℕ)
+  → svm.sBPF.InsCpi.WdCall X S (svm.Runtime.CpiStep.liftC X.callee) tx stack → WdAcc X S tx stack
+  → (tag : ℕ) (dl : Bool) (db : Db) (L : Loc) → KeepS X db → (L 19 ≡ 9) ⊎ (L 19 ≡ 25) → 10 ≤ nAccs X.ix → 168 ≤ length (X.db0 (key X.ix 0)).bytes
+  → wdSd tag dl ≡ wdSdX X → svm.sBPF.CorrectS.OkAt X S (svm.Runtime.CpiStep.liftC X.callee) tx stack (svm.sBPF.InsFull.wInvoke tag dl) db L
+unfolding svm.sBPF.CorrectS.OkAt
+inv-okAt X S tx stack wc wa tag dl db L k h19 n10 l168 eq =
+  let si = sdin-wd X tag dl n10 l168 in
+  (si.0, si.1, refl, wc db L h19,
+   std.Path.subst (λ sd. svm.sBPF.CorrectS.AccS X S tx stack 9 (svm.sBPF.InsFull.coreMetas 0) [ svm.sBPF.Prog.dv 1 (svm.sBPF.Prog.loc 19), svm.sBPF.Prog.dv 8 (svm.sBPF.Prog.loc 13) ] sd db L)
+     (sym eq) (wa db L k h19))
