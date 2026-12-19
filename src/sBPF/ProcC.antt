@@ -8,6 +8,7 @@ from native.List use length
 from std.Bool use Bool, true, false, cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.sBPF.Isa use Insn, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, callx, exit, amov, aadd, jeq, jge
 from svm.sBPF.Prog use Prog, lit, skip, seq, ite, loop
 from svm.sBPF.Compile use cp, cv, offL, prologue
@@ -54,3 +55,28 @@ bodies T A (suc j) = bodies T A j ++ bodyC T A j
 abbrev pub compileT : ℕ → (ℕ → Prog) → Prog → List Insn
 compileT N T p = let A = addrs T (length prologue + length (cpT N (λ i. 0) p) + 2) in
   prologue ++ (cpT N A p ++ (alu64 amov 0 (imm 0) ∷ exit ∷ bodies T A N))
+
+-- the code's length does not depend on the bodies' addresses
+abbrev pub iteK : (List Insn) → List Insn → List Insn → List Insn
+iteK cv0 P Q = cv0 ++ (jmp jeq 1 (imm 0) (suc (length P)) ∷ (P ++ (ja (length Q) ∷ Q)))
+
+pub len-ite : (cv0 P Q P' Q' : List Insn) → length P ≡ length P' → length Q ≡ length Q' → length (iteK cv0 P Q) ≡ length (iteK cv0 P' Q')
+len-ite cv0 P Q P' Q' hp hq = native.List.length-append cv0 _ ∙ ap (λ z. length cv0 + suc z) (native.List.length-append P _ ∙ ap (λ x. x + suc (length Q)) hp ∙ ap (λ y. length P' + suc y) hq)
+  ∙ sym (native.List.length-append cv0 _ ∙ ap (λ z. length cv0 + suc z) (native.List.length-append P' _))
+
+pub len-cpT : (N : ℕ) (A A' : ℕ → ℕ) (p : Prog) → length (cpT N A p) ≡ length (cpT N A' p)
+unfolding cpT
+len-cpT N A A' (seq p q) = native.List.length-append (cpT N A p) _ ∙ ap (λ x. x + length (cpT N A q)) (len-cpT N A A' p)
+  ∙ ap (λ y. length (cpT N A' p) + y) (len-cpT N A A' q) ∙ sym (native.List.length-append (cpT N A' p) _)
+len-cpT N A A' (ite v p q) = go (markOf (ite v p q)) (len-ite (cv v 0) (cpT N A p) (cpT N A q) (cpT N A' p) (cpT N A' q) (len-cpT N A A' p) (len-cpT N A A' q))
+  where
+    go : (o : Option ℕ) → length (iteK (cv v 0) (cpT N A p) (cpT N A q)) ≡ length (iteK (cv v 0) (cpT N A' p) (cpT N A' q))
+      → length (elim o [ some j ↦ cond (ltb j N) (siteC 10 (A j)) (iteK (cv v 0) (cpT N A p) (cpT N A q)) | none ↦ iteK (cv v 0) (cpT N A p) (cpT N A q) ])
+        ≡ length (elim o [ some j ↦ cond (ltb j N) (siteC 10 (A' j)) (iteK (cv v 0) (cpT N A' p) (cpT N A' q)) | none ↦ iteK (cv v 0) (cpT N A' p) (cpT N A' q) ])
+    go (some j) h = svm.sBPF.StepB.bcase (ltb j N) (λ e. rw e refl) (λ e. rw e h)
+    go none h = h
+len-cpT N A A' (loop n k b) = lenL A ∙ ap (λ z. z + 7) (len-cpT N A A' b) ∙ sym (lenL A')
+  where
+    lenL : (B : ℕ → ℕ) → length (cpT N B (loop n k b)) ≡ length (cpT N B b) + 7
+    lenL B = ap (λ z. suc (suc (suc z))) (native.List.length-append (cpT N B b) (ldx 8 1 10 (offL k) ∷ alu64 aadd 1 (imm 1) ∷ stx 8 10 1 (offL k) ∷ ja (65536 - (length (cpT N B b) + 6)) ∷ [])) ∙ omega
+len-cpT N A A' p = refl
