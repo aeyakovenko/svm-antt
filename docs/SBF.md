@@ -1,6 +1,7 @@
 # svm.Sbf: a verified compiler from a first-order handler language to sBPF v3
 
-Status: work in progress (milestones M1–M5 below).
+Status: M1–M4 done (the compiler is proved correct once, for every well-formed program); M5 (oracle-adapter
+pilot) in progress.
 
 ## Layout
 
@@ -15,6 +16,13 @@ Status: work in progress (milestones M1–M5 below).
 | `src/Sbf/Elf.antt` | M3: instruction encoding and the SIMD-0189 ELF file |
 | `src/Sbf/Examples.antt` | example programs (`sinkProg` exercises every construct) |
 | `src/Sbf/Diff.antt` | summaries for differential tests: `runP`, and the machine on the compiled code (`runM`) |
+| `src/Sbf/Hoare.antt` | M4: block-spec calculus over `Isa.run` (sequence, guard, skip, if-then-else, ghost/pure rules, per-instruction steps, region loads/stores) |
+| `src/Sbf/Words.antt` | M4: little-endian word splitting (32-byte values as four u64 words, xor/or zero test, Clock buffer) |
+| `src/Sbf/Layout.antt` | M4: the serialized image and the loader's permission table at every address the code touches |
+| `src/Sbf/Sim.antt` | M4: the simulation relation `Rep` (machine state ↔ Prog state) and its laws |
+| `src/Sbf/Correct.antt` | M4: expressions (`cv-ok`) |
+| `src/Sbf/CorrectP.antt` | M4: statements (`cp-ok`), incl. loops and writes |
+| `src/Sbf/Prologue.antt` | M4: the account walk (`prologue-ok`) and **the theorem** `compile-ok` |
 | `tools/sbf/harness` | LiteSVM 0.18.2 runner: loads an ELF, runs one instruction from a JSON fixture, prints status / error / CU / post accounts |
 | `tools/sbf/emit` | `antt nf` a byte-list definition (e.g. `elf (compile p)`) into a `.so` |
 | `tools/sbf/difftest` | runs each case of `tools/sbf/cases/*.json` on LiteSVM, on `runP`, and on `Isa.run` of the compiled code, and compares |
@@ -72,3 +80,68 @@ LiteSVM 0.18.2 (Agave 4.3.2) fails to create a VM when `virtual_address_space_ad
 included — so the tests run on LiteSVM's mainnet feature set, where loads past data_len read the
 realloc room's zeros. The SIMD-0460 fault rule of `Sbf.Load` is therefore modelled but not exercised by
 this harness; compiled code never loads past data_len (it checks first), so the two modes agree on it.
+
+## M4: the correctness theorem
+
+`svm.Sbf.Prologue.compile-ok` (proved once, by induction on `Prog`, no axioms):
+
+```
+compile-ok : (X : Ctx) (C : Cfg) (p : Prog) → WfX X → ((k : ℕ) → (X.db0 k).lamports < U64)
+  → CfgOk X C → HostOk X C → wfP p ≡ true → C.code ≡ compile p
+  → (t : St) × Reach C (start (image X.ix X.db0)) t × (t.stat ≡ halted)
+    × (((db' : Db) × (runP (envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ image X.ix db'))
+       ⊎ (runP (envOf X) p X.db0 ≡ err (t.regs 0)))
+```
+
+For every well-formed program (`wfP`, decidable: `wfP p ≡ true` by `refl` on a concrete program) and every
+input within Agave's limits (`WfX`: fewer than 256 accounts, serialized input below 2^32 bytes, keys, owners and
+program id below 2^256, Clock timestamp below 2^64; lamports below 2^64), the machine running the compiled code
+from the serialized input halts, and
+
+* if the program succeeds with post-state db', r0 = 0 and the input region is exactly `Serial.image` of db', so
+  the runtime's commit from it is the model's commit (`Serial.commitB-image`);
+* if the program fails with code c, r0 = c (the transaction is reverted).
+
+The step count is the existential in `Reach`; it equals LiteSVM's compute units on every differential case except
+syscall charges.
+
+Proof structure: a block-spec calculus (`Hoare`) where a block placed anywhere in the code either reaches its end
+in a post-state or halts in a failure state, composed by sequencing, guard, skip and if-then-else rules; a
+simulation relation `Rep` (frame-0 locals, account table, instruction facts, input = image of the current
+database); `cv-ok` (every expression yields its value or halts with its error code), `cp-ok` (every statement),
+loops by induction on the fuel over the backward jump, the prologue by induction over the accounts (full slots
+and duplicate stubs).
+
+### Trusted base
+
+| part | what is trusted | how it is checked |
+|---|---|---|
+| AnTT kernel | the proof checker | — |
+| `Sbf.Isa` | sBPF v3 semantics (solana-sbpf 0.23 interpreter) | `refl` fixtures; differential tests: the model's run of the compiled code equals LiteSVM on every case (status, error code, post-accounts, and step count = CU) |
+| `Sbf.Load.inOk` | the loader's input-region permissions (SIMD-0460 rule) | modelled from Agave 4.x `serialization.rs`; conservative where Agave merges regions. LiteSVM 0.18.2 cannot run with `virtual_address_space_adjustments` (VM creation fails for every program), so this table is not exercised by the harness; compiled code never relies on a fault (it checks bounds and permissions first) |
+| `HostOk` | `sol_get_clock_sysvar` writes the Clock (slot, …, unix_timestamp) at r1 | stated as a hypothesis; discharged for the model host (`stdHost-ok`); differential tests use it |
+| `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
+| `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |
+| `Prog` semantics | the meaning of programs | it is the specification |
+
+### Size (lines of AnTT)
+
+| module | LOC | | module | LOC |
+|---|---|---|---|---|
+| Isa | 319 | | Hoare | 389 |
+| Load | 57 | | Words | 137 |
+| Prog | 168 | | Layout | 237 |
+| Host | 37 | | Sim | 167 |
+| Compile | 164 | | Correct | 1175 |
+| Elf | 109 | | CorrectP | 1227 |
+| IsaTest, Examples, Diff | 192 | | Prologue | 706 |
+
+Whole repository `antt check --no-cache src`: about 4 s.
+
+## Status
+
+* M1 sBPF machine: done.
+* M2 Prog + semantics: done (no CPI yet).
+* M3 compiler, ELF, emit tool, LiteSVM harness, differential tests: done.
+* M4 correctness: done (`compile-ok`), full one-time proof.
+* M5 oracle-adapter pilot: in progress (needs CPI in Prog).
