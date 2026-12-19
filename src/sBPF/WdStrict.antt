@@ -1,0 +1,149 @@
+-- WITHDRAW WITHOUT ABORT, the frame: the statements before the payout CPI never touch the pool's seed
+-- fields (bump byte 4, cooldown 8..16, delay 152..160), so the PDA the runtime derives at the CPI is the
+-- one from the pool as the instruction found it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, leb-eq-true_iff
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, key, nAccs, put, Res, ok, err, bind
+from svm.sBPF.Prog use Prog, Val, Env, Loc, PS, exec, lit, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
+
+-- account 0's bytes [o, o + w) are kept
+abbrev pub Keep : ℕ → ℕ → ℕ → Db → Db → Type 0
+Keep p o w d d' = take w (drop o (d' p).bytes) ≡ take w (drop o (d p).bytes)
+
+-- an offset write of width w2 at a literal outside [o, o + w)
+unfoldable pub offOk : ℕ → ℕ → ℕ → Val → Bool
+offOk o w w2 (lit o2) = leb (o + w) o2 || leb (o2 + w2) o
+offOk o w w2 v = false
+
+-- every write goes to account 1, or to account 0 outside [o, o + w); no CPI, no loop
+unfoldable pub wOk : ℕ → ℕ → Prog → Bool
+wOk o w skip = true
+wOk o w (seq a b) = wOk o w a && wOk o w b
+wOk o w (set n v) = true
+wOk o w (ite v a b) = wOk o w a && wOk o w b
+wOk o w (fail c) = true
+wOk o w (wfld i w2 ov v) = eqb i 1 || (eqb i 0 && offOk o w w2 ov)
+wOk o w (wkey i o2 r) = eqb i 1
+wOk o w (wlam i v) = false
+wOk o w (loop n k b) = wOk o w b
+wOk o w (clock a b) = true
+wOk o w (log5 a b c d f) = true
+wOk o w (invoke pid ms ds sd) = false
+
+pub keep-refl : (p o w : ℕ) (d : Db) → Keep p o w d d
+keep-refl p o w d = refl
+
+pub keep-tr : (p o w : ℕ) (d1 d2 d3 : Db) → Keep p o w d1 d2 → Keep p o w d2 d3 → Keep p o w d1 d3
+keep-tr p o w d1 d2 d3 a b = b ∙ a
+
+pub accChk-inv : (ix : Ix) (i k : ℕ) → svm.sBPF.Prog.accChk ix i ≡ ok k → k ≡ key ix i
+unfolding svm.sBPF.Prog.accChk
+accChk-inv ix i k h = svm.sBPF.CpiDec.ok-inj _ _ (sym (svm.sBPF.CpiDec.cond-inv _ _ _ k h).1)
+
+-- a data write's result is the put at the account's key
+pub wdata-inv : (e : Env) (d d' : Db) (i w off x : ℕ) → svm.sBPF.Prog.wdata e d i w off x ≡ ok d' → d' ≡ put w d (key e.ix i) off x
+unfolding svm.sBPF.Prog.wdata
+wdata-inv e d d' i w off x h =
+  let b = svm.Account.bind-ok _ _ d' h in
+  let k0 = accChk-inv e.ix i b.0 b.1 in
+  let c1 = svm.sBPF.CpiDec.cond-inv _ _ _ d' b.2 in
+  let c2 = svm.sBPF.CpiDec.cond-inv _ _ _ d' c1.1 in
+  sym (svm.sBPF.CpiDec.ok-inj _ _ c2.1) ∙ ap (λ k. put w d k off x) k0
+
+pub withDb-inv : (L : Loc) (r : Res Db) (s : PS) → svm.sBPF.Prog.withDb L r ≡ ok s → r ≡ ok s.0
+unfolding svm.sBPF.Prog.withDb
+withDb-inv L (ok d) s h = ap ok (ap (λ t. t.0) (svm.sBPF.CpiDec.ok-inj _ _ h))
+withDb-inv L (err c) s h = absurd (svm.sBPF.CpiDec.err-ok c s h)
+
+-- a put keeps account 0's [o, o + w) when it is to another key, or outside the range
+pub keep-put : (p o w n k off x : ℕ) (d : Db) → (k ≡ p → ⊥) ⊎ ((k ≡ p) × ((o + w ≤ off) ⊎ (off + n ≤ o)))
+  → Keep p o w d (put n d k off x)
+keep-put p o w n k off x d (inl h) = ap (λ a. take w (drop o a.bytes)) (svm.Account.put-other n d k off x p (λ z. h (sym z)))
+keep-put p o w n k off x d (inr h) =
+  std.Path.subst (λ q. Keep q o w d (put n d k off x)) h.0
+    (ap (λ b. take w (drop o b)) (svm.Account.put-same n d k off x) ∙ svm.sBPF.CpiSeeds.td-wr w o n (d k).bytes off x (omega h.1))
+
+pub and-l : {a b : Bool} → (a && b) ≡ true → a ≡ true
+and-l {a = true} h = refl
+and-l {a = false} h = absurd (svm.sBPF.CpiSeeds.ffs h)
+
+pub and-r : {a b : Bool} → (a && b) ≡ true → b ≡ true
+and-r {a = true} h = h
+and-r {a = false} h = absurd (svm.sBPF.CpiSeeds.ffs h)
+
+pub or-le : (a b c d : ℕ) → (leb a b || leb c d) ≡ true → (a ≤ b) ⊎ (c ≤ d)
+or-le a b c d h = svm.sBPF.Tail.by-cases (leb a b) (λ q. inl ((leb-eq-true_iff a b).0 q))
+  (λ q. inr ((leb-eq-true_iff c d).0 (std.Path.subst (λ t. (t || leb c d) ≡ true) q h)))
+
+-- a data write allowed by wOk keeps account 0's [o, o + w)
+pub keep-off : (e : Env) (o w w2 : ℕ) (d : Db) (L : Loc) (ov : Val) (off x : ℕ) → offOk o w w2 ov ≡ true → svm.sBPF.Prog.ev e d L ov ≡ ok off
+  → Keep (key e.ix 0) o w d (put w2 d (key e.ix 0) off x)
+unfolding offOk svm.sBPF.Prog.ev
+keep-off e o w w2 d L (lit o2) off x h he =
+  let eo : o2 ≡ off = svm.sBPF.CpiDec.ok-inj _ _ he in
+  keep-put (key e.ix 0) o w w2 (key e.ix 0) off x d (inr (refl, rw (sym eo) (or-le (o + w) o2 (o2 + w2) o h)))
+keep-off e o w w2 d L ov off x h he = absurd (svm.sBPF.CpiSeeds.ffs h)
+
+pub keep-wfld : (e : Env) (o w w2 : ℕ) (d : Db) (L : Loc) (i : ℕ) (ov : Val) (off x : ℕ) → (eqb i 1 || (eqb i 0 && offOk o w w2 ov)) ≡ true
+  → svm.sBPF.Prog.ev e d L ov ≡ ok off → (key e.ix 1 ≡ key e.ix 0 → ⊥) → Keep (key e.ix 0) o w d (put w2 d (key e.ix i) off x)
+keep-wfld e o w w2 d L i ov off x h he n = svm.sBPF.Tail.by-cases (eqb i 1)
+  (λ q. let i1 : i ≡ 1 = (eqb-eq-true_iff i 1).0 q in keep-put (key e.ix 0) o w w2 (key e.ix i) off x d (inl (rw i1 n)))
+  (λ q. let h2 : (eqb i 0 && offOk o w w2 ov) ≡ true = std.Path.subst (λ b. (b || (eqb i 0 && offOk o w w2 ov)) ≡ true) q h in
+    let i0 : i ≡ 0 = (eqb-eq-true_iff i 0).0 (and-l h2) in
+    rw i0 (keep-off e o w w2 d L ov off x (and-r {a = eqb i 0} h2) he))
+
+-- a loop of a keeping body keeps
+pub keep-iter : (e : Env) (o w : ℕ) (b : Prog) (n k : ℕ) → ((d : Db) (L : Loc) (r : PS) → exec e b (d, L) ≡ ok r → Keep (key e.ix 0) o w d r.0)
+  → (f : ℕ) (t r : PS) → svm.sBPF.Prog.iterL (λ u. exec e b u) n k f t ≡ ok r → Keep (key e.ix 0) o w t.0 r.0
+unfolding svm.sBPF.Prog.iterL
+keep-iter e o w b n k kb zero t r x = ap (λ s. take w (drop o (s.0 (key e.ix 0)).bytes)) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+keep-iter e o w b n k kb (suc f) t r x = svm.sBPF.Tail.by-cases (ltb (t.1 k) n)
+  (λ c. let x2 = sym (svm.sBPF.MulDiv.cond-t (ltb (t.1 k) n) _ _ c) ∙ x in
+    let q = svm.Account.bind-ok (exec e b t) (λ u. svm.sBPF.Prog.iterL (λ u. exec e b u) n k f (u.0, svm.sBPF.Prog.setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1))) r x2 in
+    keep-tr (key e.ix 0) o w t.0 q.0.0 r.0 (kb t.0 t.1 q.0 q.1) (keep-iter e o w b n k kb f _ r q.2))
+  (λ c. ap (λ s. take w (drop o (s.0 (key e.ix 0)).bytes)) (sym (svm.sBPF.CpiDec.ok-inj _ _ (sym (svm.sBPF.MulDiv.cond-f (ltb (t.1 k) n) _ _ c) ∙ x))))
+
+-- a run of a program whose writes miss account 0's [o, o + w) keeps it (accounts 0 and 1 distinct)
+pub keep-exec : (e : Env) (o w : ℕ) (p : Prog) (d : Db) (L : Loc) (r : PS) → wOk o w p ≡ true → exec e p (d, L) ≡ ok r
+  → (key e.ix 1 ≡ key e.ix 0 → ⊥) → Keep (key e.ix 0) o w d r.0
+unfolding wOk exec offOk
+keep-exec e o w skip d L r h x n = ap (λ s. take w (drop o (s.0 (key e.ix 0)).bytes)) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+keep-exec e o w (seq a b) d L r h x n =
+  let q = svm.Account.bind-ok (exec e a (d, L)) (λ t. exec e b t) r x in
+  keep-tr (key e.ix 0) o w d q.0.0 r.0 (keep-exec e o w a d L q.0 (and-l h) q.1 n) (keep-exec e o w b q.0.0 q.0.1 r (and-r {a = wOk o w a} h) q.2 n)
+keep-exec e o w (set m v) d L r h x n =
+  let q = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. ok (d, svm.sBPF.Prog.setL L m y)) r x in ap (λ s. take w (drop o (s.0 (key e.ix 0)).bytes)) (sym (svm.sBPF.CpiDec.ok-inj _ _ q.2))
+keep-exec e o w (ite v a b) d L r h x n =
+  let q = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. cond (eqb y 0) (exec e b (d, L)) (exec e a (d, L))) r x in
+  svm.sBPF.Tail.by-cases (eqb q.0 0)
+    (λ c. keep-exec e o w b d L r (and-r {a = wOk o w a} h) (sym (svm.sBPF.MulDiv.cond-t (eqb q.0 0) _ _ c) ∙ q.2) n)
+    (λ c. keep-exec e o w a d L r (and-l h) (sym (svm.sBPF.MulDiv.cond-f (eqb q.0 0) _ _ c) ∙ q.2) n)
+keep-exec e o w (fail c) d L r h x n = absurd (svm.sBPF.CpiDec.err-ok c r x)
+keep-exec e o w (wfld i w2 ov v) d L r h x n =
+  let q1 = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L ov) (λ off. bind (svm.sBPF.Prog.ev e d L v) (λ y. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e d i w2 off y))) r x in
+  let q2 = svm.Account.bind-ok (svm.sBPF.Prog.ev e d L v) (λ y. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e d i w2 q1.0 y)) r q1.2 in
+  let dw : r.0 ≡ put w2 d (key e.ix i) q1.0 q2.0 = wdata-inv e d r.0 i w2 q1.0 q2.0 (withDb-inv L (svm.sBPF.Prog.wdata e d i w2 q1.0 q2.0) r q2.2) in
+  std.Path.subst (λ d'. Keep (key e.ix 0) o w d d') (sym dw) (keep-wfld e o w w2 d L i ov q1.0 q2.0 h q1.1 n)
+keep-exec e o w (wkey i o2 kr) d L r h x n =
+  let q1 = svm.Account.bind-ok (svm.sBPF.Prog.kref e d kr) (λ y. svm.sBPF.Prog.withDb L (svm.sBPF.Prog.wdata e d i 32 o2 y)) r x in
+  let dw : r.0 ≡ put 32 d (key e.ix i) o2 q1.0 = wdata-inv e d r.0 i 32 o2 q1.0 (withDb-inv L (svm.sBPF.Prog.wdata e d i 32 o2 q1.0) r q1.2) in
+  let i1 : i ≡ 1 = (eqb-eq-true_iff i 1).0 h in
+  std.Path.subst (λ d'. Keep (key e.ix 0) o w d d') (sym dw) (keep-put (key e.ix 0) o w 32 (key e.ix i) o2 q1.0 d (inl (rw i1 n)))
+keep-exec e o w (wlam i v) d L r h x n = absurd (svm.sBPF.CpiSeeds.ffs h)
+keep-exec e o w (loop m k b) d L r h x n =
+  keep-iter e o w b m k (λ d1 L1 r1 x1. keep-exec e o w b d1 L1 r1 h x1 n) m (d, svm.sBPF.Prog.setL L k 0) r x
+keep-exec e o w (clock a b) d L r h x n = ap (λ s. take w (drop o (s.0 (key e.ix 0)).bytes)) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+keep-exec e o w (log5 a b c dd f) d L r h x n = ap (λ s. take w (drop o (s.0 (key e.ix 0)).bytes)) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
+keep-exec e o w (invoke pid ms ds sd) d L r h x n = absurd (svm.sBPF.CpiSeeds.ffs h)
+
+-- Withdraw's statements before the payout keep the pool's seed fields
+pub wdPre-wOk : (wOk 4 1 (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) ≡ true) × (wOk 8 8 (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) ≡ true)
+  × (wOk 152 8 (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) ≡ true)
+unfolding wOk offOk svm.sBPF.Examples.seqs svm.sBPF.Opt.MulDivF.mulDivF
+wdPre-wOk = (refl, refl, refl)
+
