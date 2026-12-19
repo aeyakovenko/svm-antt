@@ -187,7 +187,14 @@ struct Vector {
     signers: Vec<Keypair>,
     ixs: Vec<Instruction>,
     report: Vec<Address>,
+    /// extra sBPF programs (key, ELF): loaded into LiteSVM, decoded onto the machine for the model
+    programs: Vec<(Address, PathBuf)>,
+    /// Clock override (slot, unix_timestamp)
+    clock: Option<(u64, i64)>,
 }
+
+/// the harness's default Clock (slot, epoch_start_timestamp, epoch, leader_schedule_epoch, unix_timestamp)
+static CLOCK0: std::sync::OnceLock<[u64; 5]> = std::sync::OnceLock::new();
 
 fn kp(seed: u8) -> Keypair {
     Keypair::new_from_array([seed; 32])
@@ -283,7 +290,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
 
     // ---- System program
     let mk = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, ixs: Vec<Instruction>, report: Vec<Address>| Vector {
-        name: name.into(), accounts, signers, ixs, report, pdas: vec![], hashes: vec![],
+        name: name.into(), accounts, signers, ixs, report, pdas: vec![], hashes: vec![], programs: vec![], clock: None,
     };
     v.push(mk("sys-transfer-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
         vec![sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
@@ -346,7 +353,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
 
     // ---- puppet: the deserialization rules and SIMD-0460 accesses
     let p = |name: &str, accounts: Vec<Acc>, s: Script, metas: Vec<AccountMeta>, report: Vec<Address>| Vector {
-        name: name.into(), accounts, signers: vec![], ixs: vec![puppet_ix(s, metas)], report, pdas: vec![], hashes: vec![],
+        name: name.into(), accounts, signers: vec![], ixs: vec![puppet_ix(s, metas)], report, pdas: vec![], hashes: vec![], programs: vec![], clock: None,
     };
     let own = |k: Address, lam: u64, len: usize| acc(k, lam, PUPPET, vec![0xab; len]);
     let foreign = |k: Address, lam: u64, len: usize| acc(k, lam, other, vec![0xcd; len]);
@@ -430,7 +437,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
     let xfer = |amt: u64| { let mut d = vec![3u8]; d.extend(amt.to_le_bytes()); d };
     let xfer_c = |amt: u64, dec: u8| { let mut d = vec![12u8]; d.extend(amt.to_le_bytes()); d.push(dec); d };
     let t = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, ixs: Vec<Instruction>| Vector {
-        name: name.into(), accounts, signers, ixs, report: vec![c, d], pdas: vec![], hashes: vec![],
+        name: name.into(), accounts, signers, ixs, report: vec![c, d], pdas: vec![], hashes: vec![], programs: vec![], clock: None,
     };
     let base = || vec![acc(ak, sol, SYSTEM, vec![]), mint_acc(mint, 6), tok(c, mint, ak, 100, 1), tok(d, mint, bk, 5, 1)];
     v.push(t("tok-transfer-ok", base(), vec![kp(11)], vec![tix(xfer(30), vec![w(c, false), w(d, false), r(ak, true)])]));
@@ -482,7 +489,7 @@ fn cpi_vectors(lpb: u64) -> Vec<Vector> {
     let mut v = vec![];
     // metas of the outer puppet instruction: index 0 = system program, 1.. = accounts
     let x = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, s: Script, metas: Vec<AccountMeta>, report: Vec<Address>| Vector {
-        name: name.into(), accounts, signers, ixs: vec![puppet_ix(s, metas)], report, pdas: derivs.clone(), hashes: vec![],
+        name: name.into(), accounts, signers, ixs: vec![puppet_ix(s, metas)], report, pdas: derivs.clone(), hashes: vec![], programs: vec![], clock: None,
     };
     let sysm = r(SYSTEM, false);
     v.push(x("cpi-sys-transfer-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
@@ -614,7 +621,7 @@ fn syscall_vectors() -> Vec<Vector> {
     let mut v = vec![];
     let x = |name: &str, s: Script, pdas: Vec<(Vec<Vec<u8>>, Address)>, hashes: Vec<Vec<u8>>| Vector {
         name: name.into(), accounts: vec![acc(c, sol, PUPPET, vec![0; 300])], signers: vec![],
-        ixs: vec![puppet_ix(s, vec![w(c, false)])], report: vec![c], pdas, hashes,
+        ixs: vec![puppet_ix(s, vec![w(c, false)])], report: vec![c], pdas, hashes, programs: vec![], clock: None,
     };
     let out = |s: Script| s.sts(0, 0, 255, 0).sts(0, 255, 1, 255);
     // past the slice entries (scratch 0..32 holds absolute pointers, which the model keeps as offsets)
@@ -663,7 +670,7 @@ fn syscall_vectors() -> Vec<Vector> {
     let other = Address::new_from_array([0x66; 32]);
     let y = |name: &str, s: Script, dacc: Acc, dmeta: AccountMeta, hashes: Vec<Vec<u8>>| Vector {
         name: name.into(), accounts: vec![acc(c, sol, PUPPET, vec![0; 300]), dacc], signers: vec![],
-        ixs: vec![puppet_ix(s, vec![w(c, false), dmeta])], report: vec![c, d], pdas: vec![], hashes,
+        ixs: vec![puppet_ix(s, vec![w(c, false), dmeta])], report: vec![c, d], pdas: vec![], hashes, programs: vec![], clock: None,
     };
     let a1 = |off: u64| (1u64 << 32) | off; // account index 1 (d)
     let src8 = Script::default().sets(0, &[1, 2, 3, 4, 5, 6, 7, 8]);
@@ -722,7 +729,18 @@ fn syscall_vectors() -> Vec<Vector> {
 
 fn run_litesvm(live: &Live, v: &Vector) -> (Vec<String>, u64) {
     let mut svm = new_svm(live);
+    for (k, path) in &v.programs {
+        svm.add_program(*k, &std::fs::read(path).expect("program ELF")).expect("add program");
+    }
+    if let Some((slot, ts)) = v.clock {
+        let mut c: solana_clock::Clock = svm.get_sysvar();
+        c.slot = slot;
+        svm.warp_to_slot(slot);
+        c.unix_timestamp = ts;
+        svm.set_sysvar(&c);
+    }
     for a in &v.accounts {
+        if v.programs.iter().any(|(k, _)| *k == a.key) { continue }
         svm.set_account(a.key, Account { lamports: a.lamports, data: a.data.clone(), owner: a.owner, executable: a.executable, rent_epoch: u64::MAX })
             .expect("set_account");
     }
@@ -811,7 +829,11 @@ fn probe_tail(live: &Live) {
 /// The puppet's ELF as `svm.sBPF.Isa` code: (rodata bytes, instruction list as AnTT terms, entry pc).
 /// Decoding is test tooling (the inverse of `svm.sBPF.Elf.enc`, incl. v3 `callx`).
 fn puppet_code() -> (Vec<u8>, Vec<String>, u64) {
-    let d = std::fs::read(manifest().join("puppet/target/deploy/difftest_puppet.so")).expect("puppet");
+    decode_elf(&manifest().join("puppet/target/deploy/difftest_puppet.so"))
+}
+
+fn decode_elf(path: &std::path::Path) -> (Vec<u8>, Vec<String>, u64) {
+    let d = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let u16_ = |o: usize| u16::from_le_bytes(d[o..o + 2].try_into().unwrap()) as usize;
     let u64_ = |o: usize| u64::from_le_bytes(d[o..o + 8].try_into().unwrap());
     let entry = u64_(24);
@@ -914,12 +936,153 @@ fn model_vector(i: usize, v: &Vector, payer: &Address, out: &mut String) {
     writeln!(out, "abbrev db{i} : Db\ndb{i} = {db}\n").unwrap();
     writeln!(out, "abbrev ixs{i} : List Ix\nixs{i} = {}\n", antt_list(ixs.clone())).unwrap();
     let tx_l = antt_list(keys.iter().map(key_num));
-    let tx_l = antt_list(keys.iter().map(key_num));
     if v.name.starts_with("cu-") {
         writeln!(out, "abbrev fx{i} : Ix\nfx{i} = {}\n", ixs[0]).unwrap();
         writeln!(out, "u{i} : ℕ\nu{i} = difftest.Puppet.cuP SHA CLOCK (runAt {tx_l} 8) {tx_l} fx{i} db{i}\n").unwrap();
     }
+    if !v.programs.is_empty() {
+        // the fixture's programs on the machine (registry), System and SPL Token as models
+        let mut reg = "std.Option.none".to_string();
+        for (k, path) in v.programs.iter().rev() {
+            let n = prog_name(path);
+            reg = format!("cond (eqb p {}) (std.Option.some {n}) ({reg})", key_num(k));
+        }
+        // the Clock LiteSVM shows: its default, with the fixture's slot and unix_timestamp
+        let c0 = *CLOCK0.get().expect("clock");
+        let clk = match v.clock { Some((slot, ts)) => [slot, c0[1], c0[2], c0[3], ts as u64], None => c0 };
+        writeln!(out, "hv{i} : List ℕ → Ix → Db → Res Db\nhv{i} tx ix db = bind (svm.Runtime.Machine.runOn SHA [ {}, {}, {}, {}, {} ] (λ p. {reg}) MODELS 2000000 tx 6 (ix.prog ∷ []) 1400000 ix db) (λ r. ok r.0)\n",
+            clk[0], clk[1], clk[2], clk[3], clk[4]).unwrap();
+        writeln!(out, "v{i} : List ℕ\nv{i} = report {} (run LPB (hv{i} {tx_l}) {ws_l} ixs{i} db{i})\n", antt_list(v.report.iter().map(key_num))).unwrap();
+        return;
+    }
     writeln!(out, "v{i} : List ℕ\nv{i} = report {} (run LPB (handler {tx_l}) {ws_l} ixs{i} db{i})\n", antt_list(v.report.iter().map(key_num))).unwrap();
+}
+
+/// an AnTT name for a program ELF
+fn prog_name(path: &std::path::Path) -> String {
+    let stem: String = path.file_stem().unwrap().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let h = ck(path.to_string_lossy().as_bytes()) % 100000;
+    format!("PROG_{stem}_{h}")
+}
+
+/// harness fixtures (tools/sbpf format: program, programs, accounts, metas, data, clock; keys
+/// seeded by sha256(name), `hex:` raw, `pda:<prog>:<seeds>`) as vectors
+fn fixture_vectors(path: &std::path::Path, prog_override: Option<PathBuf>) -> Vec<Vector> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("fixtures")).expect("json");
+    let base = path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let cases: Vec<serde_json::Value> = match v.get("cases") { Some(c) => c.as_array().unwrap().clone(), None => vec![v.clone()] };
+    let seed_kp = |name: &str| { let d: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(name.as_bytes()).into(); Keypair::new_from_array(d) };
+    let hexb = |s: &str| -> Vec<u8> { let s: String = s.chars().filter(|c| !c.is_whitespace()).collect(); (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() };
+    let mut out = vec![];
+    for fx in cases {
+        let prog = seed_kp("program").pubkey();
+        let ppath = prog_override.clone().unwrap_or_else(|| base.join(fx["program"].as_str().expect("program")));
+        let mut keys: std::collections::HashMap<String, Address> = Default::default();
+        let resolve = |keys: &std::collections::HashMap<String, Address>, s: &str| -> Address {
+            if s == "$prog" { prog } else if s == "system" { Address::default() }
+            else if let Some(h) = s.strip_prefix("hex:") { Address::new_from_array(hexb(h).try_into().unwrap()) }
+            else if let Some(k) = keys.get(s) { *k } else { seed_kp(s).pubkey() }
+        };
+        let key_of = |keys: &std::collections::HashMap<String, Address>, name: &str, spec: Option<&str>| -> Address {
+            match spec {
+                None => seed_kp(name).pubkey(),
+                Some(sp) if sp.starts_with("pda:") => {
+                    let (pn, seeds) = sp[4..].split_once(':').unwrap();
+                    let pk = resolve(keys, pn);
+                    let seeds: Vec<Vec<u8>> = seeds.split(',').filter(|x| !x.is_empty()).map(|x| match x.strip_prefix('@') { Some(n) => resolve(keys, n).to_bytes().to_vec(), None => hexb(x) }).collect();
+                    let refs: Vec<&[u8]> = seeds.iter().map(|v| v.as_slice()).collect();
+                    Address::create_program_address(&refs, &pk).expect("pda")
+                }
+                Some(sp) => resolve(keys, sp),
+            }
+        };
+        let accts = fx["accounts"].as_array().cloned().unwrap_or_default();
+        for a in &accts { let n = a["name"].as_str().unwrap().to_string(); let k = key_of(&keys, &n, a["key"].as_str()); keys.insert(n, k); }
+        let mut programs = vec![(prog, ppath)];
+        for pr in fx["programs"].as_array().cloned().unwrap_or_default() {
+            let n = pr["name"].as_str().unwrap().to_string();
+            let k = key_of(&keys, &n, pr["key"].as_str());
+            keys.insert(n, k);
+            programs.push((k, PathBuf::from(pr["path"].as_str().unwrap())));
+        }
+        let mut accounts = vec![];
+        let mut signers = vec![];
+        let mut flags: std::collections::HashMap<String, (bool, bool)> = Default::default();
+        for a in &accts {
+            let n = a["name"].as_str().unwrap().to_string();
+            let k = keys[&n];
+            let (sg, wr) = (a["signer"].as_bool().unwrap_or(false), a["writable"].as_bool().unwrap_or(false));
+            flags.insert(n.clone(), (sg, wr));
+            if sg { signers.push(seed_kp(&n)); }
+            if a.get("lamports").is_some() || a.get("data").is_some() {
+                accounts.push(Acc { key: k, lamports: a["lamports"].as_u64().unwrap_or(1_000_000_000), owner: resolve(&keys, a["owner"].as_str().unwrap_or("system")),
+                                    data: hexb(a["data"].as_str().unwrap_or("")), executable: a["executable"].as_bool().unwrap_or(false) });
+            }
+        }
+        let metas: Vec<String> = match fx.get("metas") { Some(m) => m.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect(),
+                                                         None => accts.iter().map(|a| a["name"].as_str().unwrap().to_string()).collect() };
+        let ix = Instruction { program_id: prog, data: hexb(fx["data"].as_str().unwrap_or("")),
+            accounts: metas.iter().map(|n| { let (sg, wr) = flags.get(n).copied().unwrap_or((false, false));
+                let k = if n == "$prog" { prog } else { keys.get(n).copied().unwrap_or_else(|| resolve(&keys, n)) };
+                if wr { AccountMeta::new(k, sg) } else { AccountMeta::new_readonly(k, sg) } }).collect() };
+        let clock = fx.get("clock").map(|c| (c["slot"].as_u64().unwrap_or(0), c["unix_timestamp"].as_i64().unwrap_or(0)));
+        let report: Vec<Address> = accounts.iter().map(|a| a.key).filter(|k| !programs.iter().any(|(p, _)| p == k)).collect();
+        let pdas = seed_hints(&accounts, &ix, &programs);
+        out.push(Vector { name: format!("fx-{}", fx["name"].as_str().unwrap_or("case")), accounts, signers, ixs: vec![ix], report,
+                          pdas, hashes: vec![], programs, clock });
+    }
+    out
+}
+
+/// The PDA signer seeds a fixture's programs may sign with, for the model's SHA table (the model
+/// cannot hash). Candidates: a known tag ("ins_pool"/"buf_pool": the InsuranceModule pool;
+/// "dvlt": Core's vault authority; "pvlt": the LP vault), one account key, then up to two u64 words
+/// (8-byte windows of the instruction data, words at offsets 8 and 152 of account data), with the
+/// canonical bump; kept when the address is one of the fixture's accounts.
+fn seed_hints(accounts: &[Acc], ix: &Instruction, programs: &[(Address, PathBuf)]) -> Vec<(Vec<Vec<u8>>, Address)> {
+    let mut keys: Vec<Address> = accounts.iter().map(|a| a.key).collect();
+    keys.extend(ix.accounts.iter().map(|m| m.pubkey));
+    keys.sort();
+    keys.dedup();
+    let mut words: Vec<[u8; 8]> = vec![];
+    for o in 1..ix.data.len().saturating_sub(7) {
+        words.push(ix.data[o..o + 8].try_into().unwrap());
+    }
+    for a in accounts {
+        for o in [8usize, 152] {
+            if a.data.len() >= o + 8 {
+                words.push(a.data[o..o + 8].try_into().unwrap());
+            }
+        }
+    }
+    words.sort();
+    words.dedup();
+    let tags: [&[u8]; 4] = [b"ins_pool", b"buf_pool", b"dvlt", b"pvlt"];
+    let mut out = vec![];
+    for (prog, _) in programs {
+        for tag in tags {
+            for k in &keys {
+                let mut try_seeds = |extra: Vec<&[u8]>| {
+                    let mut seeds: Vec<&[u8]> = vec![tag, k.as_ref()];
+                    seeds.extend(extra);
+                    let (pda, bump) = Address::find_program_address(&seeds, prog);
+                    if keys.contains(&pda) {
+                        let mut v: Vec<Vec<u8>> = seeds.iter().map(|x| x.to_vec()).collect();
+                        v.push(vec![bump]);
+                        out.push((v, *prog));
+                    }
+                };
+                try_seeds(vec![]);
+                for w1 in &words {
+                    try_seeds(vec![w1.as_slice()]);
+                    for w2 in &words {
+                        try_seeds(vec![w1.as_slice(), w2.as_slice()]);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn parse_nf(s: &str) -> Vec<String> {
@@ -932,11 +1095,15 @@ fn main() {
     let mut features = manifest().join("mainnet-features.txt");
     let mut antt = PathBuf::from("../../../rattle-src/rattle/antt/target/release/antt");
     let mut only: Option<String> = None;
+    let mut fixtures: Option<PathBuf> = None;
+    let mut prog_override: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--features" => features = args.next().expect("FILE").into(),
             "--antt" => antt = args.next().expect("PATH").into(),
             "--only" => only = args.next(),
+            "--fixtures" => fixtures = args.next().map(PathBuf::from),
+            "--program" => prog_override = args.next().map(PathBuf::from),
             "--bundled" | "--machine" => {}
             "--probe-tail" => { probe_tail(&load_live(&features)); return; }
             "--compare-bundled" => {
@@ -963,7 +1130,8 @@ fn main() {
         eprintln!("{h}");
     }
     let payer = Keypair::new_from_array([200u8; 32]).pubkey();
-    let vs: Vec<Vector> = vectors(live.lamports_per_byte).into_iter().filter(|v| only.as_ref().is_none_or(|o| v.name.contains(o.as_str()))).collect();
+    let all = match &fixtures { Some(f) => fixture_vectors(f, prog_override.clone()), None => vectors(live.lamports_per_byte) };
+    let vs: Vec<Vector> = all.into_iter().filter(|v| only.as_ref().is_none_or(|o| v.name.contains(o.as_str()))).collect();
 
     let mut src = String::new();
     src.push_str("-- GENERATED by tools/difftest (cargo run --release): the difftest vectors as model inputs.\n");
@@ -1005,6 +1173,7 @@ fn main() {
     let clock: solana_clock::Clock = new_svm(&live).get_sysvar();
     let i64u = |x: i64| (x as u64).to_string();
     writeln!(src, "abbrev CLOCK : List ℕ\nCLOCK = [ {}, {}, {}, {}, {} ]\n", clock.slot, i64u(clock.epoch_start_timestamp), clock.epoch, clock.leader_schedule_epoch, i64u(clock.unix_timestamp)).unwrap();
+    let _ = CLOCK0.set([clock.slot, clock.epoch_start_timestamp as u64, clock.epoch, clock.leader_schedule_epoch, clock.unix_timestamp as u64]);
     src.push_str("-- the programs of the vectors: System, the two puppets, the SPL Token transfers; `f` bounds the CPI depth\n");
     src.push_str("-- an instruction's result: the accounts and the return data it leaves (program id, bytes)\n");
     src.push_str("-- a builtin leaves no return data and charges its fixed cost (System: 150)\n");
@@ -1018,6 +1187,19 @@ fn main() {
     }
     src.push_str("  (noRet cu 0 (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db))))\n\n");
     src.push_str("handler : List ℕ → Ix → Db → Res Db\nhandler tx ix db = bind (runAt tx 8 (ix.prog ∷ []) 1400000 ix db) (λ r. ok r.0)\n\n");
+    // the fixtures' programs as machine code, and the modeled programs
+    let mut done = BTreeSet::new();
+    for v in &vs {
+        for (_, path) in &v.programs {
+            let n = prog_name(path);
+            if !done.insert(n.clone()) { continue }
+            let (ro, code, entry) = decode_elf(path);
+            writeln!(src, "abbrev {n} : svm.Runtime.Machine.Code\n{n} = record {{ code = {}; ro = {}; entry = {entry} }}\n",
+                antt_list(code.into_iter().map(|t| format!("({t})"))), antt_list(ro.iter().map(|b| b.to_string()))).unwrap();
+        }
+    }
+    src.push_str("abbrev MODELS : ℕ → std.Option.Option ((Ix → Db → Res Db) × ℕ)\nMODELS p = cond (eqb p 0) (std.Option.some (svm.Runtime.System.run, 150))\n");
+    src.push_str("  (cond (eqb p TOKEN) (std.Option.some ((λ ix db. cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db)), 0)) std.Option.none)\n\n");
     for (i, v) in vs.iter().enumerate() {
         model_vector(i, v, &payer, &mut src);
     }
