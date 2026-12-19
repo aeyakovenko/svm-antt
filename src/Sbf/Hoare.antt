@@ -356,3 +356,34 @@ spec-pure C o c P Q R F h s e p = go (h s e p.0)
 pub spec-hyp : (C : Cfg) (o : ℕ) (c : List Insn) (P Q R : St → Type 0) (F : Type 0)
   → (F → Spec C o c P Q R) → Spec C o c (λ s. P s × F) (λ t. Q t × F) (λ t. R t × F)
 spec-hyp C o c P Q R F h s e p = spec-pure C o c P Q R F (h p.1) s e p
+
+-- ghost values of any type
+pub spec-exT : (A : Type 0) (C : Cfg) (o : ℕ) (c : List Insn) (P : A → St → Type 0) (Q R : St → Type 0)
+  → ((x : A) → Spec C o c (P x) Q R) → Spec C o c (λ s. (x : A) × P x s) Q R
+spec-exT A C o c P Q R h s e p = h p.0 s e p.1
+
+-- `return c`
+abbrev pub fblk : ℕ → List Insn
+fblk c = svm.Sbf.Isa.lddw 0 c ∷ (svm.Sbf.Isa.lddw2 (c / 4294967296) ∷ (svm.Sbf.Isa.exit ∷ []))
+
+pub spec-fail : (C : Cfg) (o c : ℕ) (P Q R : St → Type 0) → In C o (fblk c)
+  → ((s : St) → s.pc ≡ o → P s → (s.stat ≡ running) × (s.frames ≡ [])
+      × R (record s { pc = o + 2; regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64); stat = halted }))
+  → Spec C o (fblk c) P Q R
+unfolding fetch
+spec-fail C o c P Q R h ob s e p =
+  let r = ob s e p in
+  let f1 : fetch C.code s.pc ≡ some (svm.Sbf.Isa.lddw 0 c) = in-at C o (fblk c) 0 s h (e ∙ omega) omega in
+  let s2 = record s { pc = suc (suc s.pc); regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64) } in
+  let f2 : fetch C.code s2.pc ≡ some svm.Sbf.Isa.exit = in-at C o (fblk c) 2 s2 h (rw e omega) omega in
+  let s3 = record s2 { stat = halted } in
+  let a2 : step C s ≡ s2 = step-exec C s _ r.0 f1 ∙ exec-lddw C s 0 c in
+  let a3 : step C s2 ≡ s3 = step-exec C s2 _ r.0 f2 ∙ exec-exit C s2 r.1 in
+  let e3 : s3 ≡ record s { pc = o + 2; regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64); stat = halted } =
+    ap (λ x. record s { pc = x; regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64); stat = halted }) (let z : suc (suc s.pc) ≡ o + 2 = omega in z) in
+  (s3, (2, unfold run in rw (a2, a3) refl), inr (rw e3 r.2))
+
+pub exec-sys : (C : Cfg) (s : St) (h r : ℕ) (m : svm.Sbf.Isa.Mem) → C.host h s.regs s.mem ≡ svm.Sbf.Isa.sysOk r m
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.syscall h) ≡ record s { pc = suc s.pc; regs = svm.Sbf.Isa.setR s.regs 0 r; mem = m }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.sysRet
+exec-sys C s h r m e = rw e refl
