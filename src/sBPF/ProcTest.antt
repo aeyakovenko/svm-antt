@@ -17,3 +17,8 @@ prog = seqs [ set 1 (ixd 1 (lit 0)), set 2 (lit 6), mark 1 (tb 1), wfld 0 8 (lit
 
 pub progElf : List ℕ
 progElf = elf (compileT 2 tb prog)
+
+-- non-vacuity of compileT-ok: this program passes its check
+pub proc-cert : std.Path.Path _ (svm.sBPF.ProcLay.certT 2 tb prog) std.Bool.true
+unfolding svm.sBPF.ProcLay.allB svm.sBPF.Proc.allP svm.sBPF.Proc.stepOk svm.sBPF.Isa.fetch svm.sBPF.Proc.no10 svm.sBPF.Proc.okS10 svm.sBPF.Proc.noW9 svm.sBPF.Proc.ok9 svm.sBPF.Proc.okS9 svm.sBPF.Proc.okD svm.sBPF.Proc.isSite svm.sBPF.Proc.isMovI native.List.replicate svm.sBPF.Proc.ldV svm.sBPF.Isa.xtgt svm.sBPF.Isa.wsub svm.sBPF.Isa.jtgt svm.sBPF.Proc.isCallx svm.sBPF.Proc.isL2 svm.sBPF.Proc.rn svm.sBPF.Proc.rnS svm.sBPF.ProcC.cpT svm.sBPF.ProcC.markOf svm.sBPF.ProcC.addrs svm.sBPF.ProcC.bodies svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.ProcOk.markOk svm.sBPF.ProcOk.wfT svm.sBPF.CorrectP.wfP svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.CorrectP.assigns svm.sBPF.Correct.isW svm.sBPF.ProgSpec.nzP svm.sBPF.ProgEq.eqP svm.sBPF.ProgEq.eqV svm.sBPF.ProgEq.eqK svm.sBPF.ProgEq.opN svm.sBPF.Examples.seqs tb prog
+proc-cert = std.Path.refl
