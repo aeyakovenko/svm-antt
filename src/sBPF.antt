@@ -33,5 +33,6 @@ pub mod CpiRun
 pub mod CorrectI
 pub mod CorrectS
 pub mod InsS
+pub mod InsBridgeD
 pub mod Core
 pub mod InsCpi

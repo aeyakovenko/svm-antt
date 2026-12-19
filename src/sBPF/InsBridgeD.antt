@@ -1,0 +1,109 @@
+-- THE DEPOSIT BRIDGE: the shipped module's Deposit handler (svm.sBPF.InsFull.depositP) computes
+-- percolator-antt's Deposit model (svm.sBPF.InsSpec.deposit, refl-equal to perc.Ins.Module.deposit).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff, leb-eq-true_iff, leb-eq-false_iff
+from native.List use length, get_or, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, Res, ok, err, bind
+from svm.sBPF.Prog use Prog, Val, KRef, Env, Loc, PS, setL, b2n, binop, ev, kref, exec, runP, lit, loc, bin, keq, kKey, oor, ceq
+from svm.sBPF.InsBridge use resDb, ev-keq, kref-key, b2n-or, ev-not
+
+-- ---- the duplicate checks: the or-chain of key comparisons is the earlier-occurrence test
+unfoldable pub chainV : ℕ → ℕ → ℕ → Val
+chainV i j zero = keq (kKey i) (kKey j)
+chainV i j (suc n) = bin oor (keq (kKey i) (kKey j)) (chainV i (suc j) n)
+
+unfoldable pub anyK : Ix → ℕ → ℕ → ℕ → Bool
+anyK ix i j zero = false
+anyK ix i j (suc n) = eqb (key ix i) (key ix j) || anyK ix i (suc j) n
+
+pub ev-chain : (e : Env) (db : Db) (L : Loc) (i j n : ℕ) → i < nAccs e.ix → j + suc n ≤ nAccs e.ix
+  → ev e db L (chainV i j n) ≡ ok (b2n (anyK e.ix i j (suc n)))
+unfolding chainV anyK
+ev-chain e db L i j zero hi hj = ev-keq e db L _ _ _ _ (kref-key e db i hi) (kref-key e db j (omega hj)) ∙ rw (svm.sBPF.InsBridge.or-false (eqb (key e.ix i) (key e.ix j))) refl
+ev-chain e db L i j (suc n) hi hj =
+  svm.sBPF.InsBridge.ev-bin e db L oor _ _ _ _ (ev-keq e db L _ _ _ _ (kref-key e db i hi) (kref-key e db j (omega hj))) (ev-chain e db L i (suc j) n hi (omega hj))
+  ∙ ap ok (b2n-or (eqb (key e.ix i) (key e.ix j)) (anyK e.ix i (suc j) (suc n)))
+
+pub drop-cons : (l : List ℕ) (j : ℕ) → j < length l → drop j l ≡ get_or l j 0 ∷ drop (suc j) l
+unfolding drop get_or
+drop-cons [] j h = absurd (omega h)
+drop-cons (x ∷ xs) zero h = refl
+drop-cons (x ∷ xs) (suc j) h = drop-cons xs j (omega h)
+
+pub mem-take-drop : (ix : Ix) (i j n : ℕ) → j + n ≤ nAccs ix
+  → svm.Account.mem (key ix i) (take n (drop j ix.accs)) ≡ anyK ix i j n
+unfolding anyK svm.Account.mem key take
+mem-take-drop ix i j zero h = refl
+mem-take-drop ix i j (suc n) h = rw (drop-cons ix.accs j (omega h), mem-take-drop ix i (suc j) n (omega h)) refl
+
+pub isDup-chain : (ix : Ix) (i : ℕ) → i < nAccs ix → isDup ix i ≡ anyK ix i 0 i
+unfolding isDup
+isDup-chain ix i h = mem-take-drop ix i 0 i (omega h)
+
+-- account i's duplicate check in the Prog (i ≥ 1)
+pub ev-dup : (e : Env) (db : Db) (L : Loc) (i : ℕ) → 1 ≤ i → i < nAccs e.ix
+  → ev e db L (svm.sBPF.Ins.vnot (chainV i 0 (i - 1))) ≡ ok (b2n (not (isDup e.ix i)))
+ev-dup e db L i h1 hi = ev-not e db L _ _ (ev-chain e db L i 0 (i - 1) hi (omega (h1, hi)) ∙ ap (λ b. ok (b2n b)) (ap (anyK e.ix i 0) (let z : suc (i - 1) ≡ i = omega h1 in z) ∙ sym (isDup-chain e.ix i hi)))
+
+-- ---- a key compared with a constant word by word (keyIs) is its equality with the constant
+abbrev pub W64 : ℕ
+W64 = 18446744073709551616
+
+pub dec4 : (a : ℕ) → a < W64 * W64 * W64 * W64
+  → a ≡ a % W64 + W64 * (a / W64 % W64 + W64 * (a / W64 / W64 % W64 + W64 * (a / W64 / W64 / W64 % W64)))
+dec4 a h =
+  let l3 : a / W64 / W64 / W64 < W64 = (native.Nat.div-lt_iff_lt-mul {k = W64} {x = a / W64 / W64} {y = W64} omega).1
+    ((native.Nat.div-lt_iff_lt-mul {k = W64} {x = a / W64} {y = W64 * W64} omega).1
+      ((native.Nat.div-lt_iff_lt-mul {k = W64} {x = a} {y = W64 * W64 * W64} omega).1 (omega h))) in
+  let m3 : a / W64 / W64 / W64 % W64 ≡ a / W64 / W64 / W64 = native.Nat.mod-eq_of_lt l3 in
+  let e0 = native.Nat.mod-add-div a W64 in
+  let e1 = native.Nat.mod-add-div (a / W64) W64 in
+  let e2 = native.Nat.mod-add-div (a / W64 / W64) W64 in
+  rw m3 (sym (ap (λ z. a % W64 + W64 * (a / W64 % W64 + W64 * z)) e2 ∙ ap (λ z. a % W64 + W64 * z) e1 ∙ e0))
+
+pub and-l3 : {x y : Bool} → (x && y) ≡ true → x ≡ true
+and-l3 {x = true} h = refl
+and-l3 {x = false} h = h
+
+pub and-r3 : {x y : Bool} → (x && y) ≡ true → y ≡ true
+and-r3 {x = true} h = h
+and-r3 {x = false} h = absurd (std.Path.subst (λ c. cond c ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+
+pub words-eq : (a b : ℕ) → a < W64 * W64 * W64 * W64 → b < W64 * W64 * W64 * W64
+  → ((eqb (a % W64) (b % W64) && eqb (a / W64 % W64) (b / W64 % W64)) && (eqb (a / W64 / W64 % W64) (b / W64 / W64 % W64) && eqb (a / W64 / W64 / W64 % W64) (b / W64 / W64 / W64 % W64)))
+    ≡ eqb a b
+words-eq a b ha hb = svm.sBPF.Tail.by-cases (eqb a b)
+  (λ q. let e = (eqb-eq-true_iff a b).0 q in rw (e, svm.Account.eqb-refl (b % W64), svm.Account.eqb-refl (b / W64 % W64), svm.Account.eqb-refl (b / W64 / W64 % W64), svm.Account.eqb-refl (b / W64 / W64 / W64 % W64), svm.Account.eqb-refl b) refl)
+  (λ q. go _ refl q)
+  where
+    go : (c : Bool) → ((eqb (a % W64) (b % W64) && eqb (a / W64 % W64) (b / W64 % W64)) && (eqb (a / W64 / W64 % W64) (b / W64 / W64 % W64) && eqb (a / W64 / W64 / W64 % W64) (b / W64 / W64 / W64 % W64))) ≡ c
+      → eqb a b ≡ false → c ≡ eqb a b
+    go false e q = sym q
+    go true e q =
+      let x0 : a % W64 ≡ b % W64 = (eqb-eq-true_iff _ _).0 (and-l3 (and-l3 e)) in
+      let x1 : a / W64 % W64 ≡ b / W64 % W64 = (eqb-eq-true_iff _ _).0 (and-r3 {x = eqb (a % W64) (b % W64)} (and-l3 e)) in
+      let x2 : a / W64 / W64 % W64 ≡ b / W64 / W64 % W64 = (eqb-eq-true_iff _ _).0 (and-l3 (and-r3 {x = eqb (a % W64) (b % W64) && eqb (a / W64 % W64) (b / W64 % W64)} e)) in
+      let x3 : a / W64 / W64 / W64 % W64 ≡ b / W64 / W64 / W64 % W64 = (eqb-eq-true_iff _ _).0 (and-r3 {x = eqb (a / W64 / W64 % W64) (b / W64 / W64 % W64)} (and-r3 {x = eqb (a % W64) (b % W64) && eqb (a / W64 % W64) (b / W64 % W64)} e)) in
+      absurd ((eqb-eq-false_iff a b).0 q (dec4 a ha ∙ rw (x0, x1, x2, x3) (sym (dec4 b hb))))
+
+pub ev-kw : (e : Env) (db : Db) (L : Loc) (i k : ℕ) → i < nAccs e.ix
+  → ev e db L (svm.sBPF.Prog.kw i k) ≡ ok (key e.ix i / 2 ^ (64 * k) % W64)
+unfolding ev
+ev-kw e db L i k h = rw (svm.sBPF.InsBridge.accChk-ok e.ix i h) refl
+
+pub ev-keyIs : (e : Env) (db : Db) (L : Loc) (i n : ℕ) → i < nAccs e.ix → key e.ix i < W64 * W64 * W64 * W64 → n < W64 * W64 * W64 * W64
+  → ev e db L (svm.sBPF.InsFull.keyIs i n) ≡ ok (b2n (eqb (key e.ix i) n))
+unfolding binop
+ev-keyIs e db L i n hi hk hn =
+  let a = key e.ix i in
+  let E = λ (k : ℕ) (m : ℕ). svm.sBPF.InsBridge.ev-eqlit e db L (svm.sBPF.Prog.kw i k) _ m (ev-kw e db L i k hi) in
+  let d2 : (x : ℕ) → x / 340282366920938463463374607431768211456 ≡ x / W64 / W64 = λ x. sym (native.Nat.div-div-eq-div-mul x W64 W64) in
+  let d3 : (x : ℕ) → x / 6277101735386680763835789423207666416102355444464034512896 ≡ x / W64 / W64 / W64 = λ x.
+    sym (native.Nat.div-div-eq-div-mul (x / W64) W64 W64 ∙ native.Nat.div-div-eq-div-mul x W64 (W64 * W64)) in
+  svm.sBPF.InsBridge.ev-bin e db L svm.sBPF.Prog.oand _ _ _ _
+    (svm.sBPF.InsBridge.ev-bin e db L svm.sBPF.Prog.oand _ _ _ _ (E 0 (n % W64)) (E 1 (n / W64 % W64)))
+    (svm.sBPF.InsBridge.ev-bin e db L svm.sBPF.Prog.oand _ _ _ _ (E 2 (n / 340282366920938463463374607431768211456 % W64)) (E 3 (n / 6277101735386680763835789423207666416102355444464034512896 % W64)))
+  ∙ rw (svm.sBPF.InsBridge.b2n-and, svm.sBPF.InsBridge.b2n-and, svm.sBPF.InsBridge.b2n-and, native.Nat.div-one a, d2 a, d2 n, d3 a, d3 n, words-eq a n hk hn) refl
