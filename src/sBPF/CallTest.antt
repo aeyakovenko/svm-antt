@@ -4,7 +4,7 @@ from Prim.Native.Nat use ℕ, ◌+◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Account use Account, Db, Ix
 from svm.Serial use image
-from svm.sBPF.Isa use Insn, alu64, ldx, stx, lddw, lddw2, call, callx, exit, amov, aadd, asub, reg, imm, Stat, run, start, step
+from svm.sBPF.Isa use Insn, alu64, ldx, stx, lddw, lddw2, call, callx, exit, jmp, jeq, amov, aadd, asub, reg, imm, Stat, run, start, step
 from svm.sBPF.Load use inOk
 from svm.sBPF.Host use stdHost
 from svm.sBPF.Elf use elf
@@ -42,6 +42,19 @@ abbrev r9frame : List Insn
 r9frame = [ alu64 amov 9 (reg 10), call 5, ldx 8 0 9 65528, alu64 amov 1 (reg 9), alu64 asub 1 (reg 10), alu64 aadd 0 (reg 1), exit
           , alu64 amov 2 (imm 42), stx 8 9 2 65528, alu64 amov 9 (imm 0), exit ]
 
+-- the B2 site, two deep: main (base r10) calls body A at 8 (base r9), A calls body B at 16; B stores 42
+-- through r9 into frame 0 and returns k; a zero return falls through each site (main then reads 42 back from
+-- its frame), a nonzero one propagates through each site's exit (halts with r0 = k)
+abbrev site2 : ℕ → List Insn
+site2 k = [ alu64 amov 9 (reg 10), lddw 1 4294967360, lddw2 1, callx 1, jmp jeq 0 (imm 0) 1, exit, ldx 8 0 10 65528, exit
+          , alu64 amov 9 (reg 9), lddw 1 4294967424, lddw2 1, callx 1, jmp jeq 0 (imm 0) 1, exit, alu64 amov 0 (imm 0), exit
+          , alu64 amov 2 (imm 42), stx 8 9 2 65528, alu64 amov 0 (imm k), exit ]
+
+abbrev site0 : List Insn
+site0 = site2 0
+abbrev site9 : List Insn
+site9 = site2 9
+
 abbrev runSt : List Insn → svm.sBPF.Isa.St
 runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0; tick = λ u. std.Option.some u }) 200000 (start (image ix0 db0))
 
@@ -60,7 +73,7 @@ abbrev cuOf : List Insn → ℕ
 cuOf c = stepsTo (cfg0 c) 200000 (start (image ix0 db0))
 
 pub outs : List (List ℕ)
-outs = (outOf nested ++ (cuOf nested ∷ [])) ∷ (outOf failc ++ (cuOf failc ∷ [])) ∷ (outOf callxc ++ (cuOf callxc ∷ [])) ∷ (outOf r9frame ++ (cuOf r9frame ∷ [])) ∷ []
+outs = (outOf nested ++ (cuOf nested ∷ [])) ∷ (outOf failc ++ (cuOf failc ∷ [])) ∷ (outOf callxc ++ (cuOf callxc ∷ [])) ∷ (outOf r9frame ++ (cuOf r9frame ∷ [])) ∷ (outOf site0 ++ (cuOf site0 ∷ [])) ∷ (outOf site9 ++ (cuOf site9 ∷ [])) ∷ []
 
 pub outLong : List ℕ
 outLong = outOf longc
@@ -75,3 +88,7 @@ pub callxcElf : List ℕ
 callxcElf = elf callxc
 pub r9frameElf : List ℕ
 r9frameElf = elf r9frame
+pub site0Elf : List ℕ
+site0Elf = elf site0
+pub site9Elf : List ℕ
+site9Elf = elf site9

@@ -2,7 +2,8 @@
 """call-test: sBPF internal calls on LiteSVM against the model (src/sBPF/CallTest.antt): nested calls get
 their own frames, exit in a callee returns, r9 is inherited by the callee and restored on return (the
 base-register design: a callee stores into frame 0 through r9), a call spans 40,000 instructions (the v3 verifier accepts it),
-callx. Env: ANTT, HARNESS (tools/sbpf/harness/target/release/sbpf-harness), OUT."""
+callx, the B2 call site (mov r9, r<b>; lddw r1; callx r1; jeq r0, 0, +1; exit) two deep on the zero and the
+nonzero (propagated) return. Env: ANTT, HARNESS (tools/sbpf/harness/target/release/sbpf-harness), OUT."""
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 H = os.environ.get("HARNESS", os.path.join(here, "harness/target/release/sbpf-harness")); out = os.environ.get("OUT", "/tmp")
@@ -13,13 +14,13 @@ def nf(name):
 # the model: (halted, r0, instructions executed) per case, evaluated by antt nf
 toks = nf("outs").replace(" ", "").replace("(", "").replace(")", "").split("∷[]∷")
 rows = [list(map(int, t.replace("∷[]", "").split("∷"))) for t in toks if t.strip("[]")]
-names = ["nested", "failc", "callxc", "r9frame"]
+names = ["nested", "failc", "callxc", "r9frame", "site0", "site9"]
 model = {n: (r[1], r[2]) for n, r in zip(names, rows)}
 long = nf("outLong").replace(" ", "")
 assert long == "0∷0∷[]", long
 model["longc"] = (0, 4)
 bad = 0
-for e in ("nested", "failc", "longc", "callxc", "r9frame"):
+for e in ("nested", "failc", "longc", "callxc", "r9frame", "site0", "site9"):
     so = os.path.join(out, f"ct-{e}.so")
     subprocess.run([os.path.join(here, "emit"), "src/sBPF/CallTest.antt", f"{e}Elf", so], cwd=root, check=True, capture_output=True)
     fx = os.path.join(out, f"ct-{e}.json"); json.dump({"program": so, "features": "mainnet", "data": "", "accounts": []}, open(fx, "w"))
