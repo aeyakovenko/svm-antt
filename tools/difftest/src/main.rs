@@ -1,0 +1,560 @@
+//! Differential tests: the same transactions on LiteSVM 0.18.2 configured with the LIVE mainnet
+//! feature set and Rent sysvar (fetch_features.py), and on the svm-antt runtime model evaluated by
+//! AnTT (`antt nf`). TESTED, NOT PROVED: agreement on these vectors is evidence that
+//! `svm.Runtime` matches Agave, not a proof.
+//!
+//! usage: difftest [--features FILE] [--antt PATH] [--only NAME]
+//! Writes model/src/Vectors.antt, evaluates every vector with `antt nf`, compares, exits 1 on any
+//! mismatch.
+
+use {
+    agave_feature_set::{FeatureSet, FEATURE_NAMES},
+    litesvm::LiteSVM,
+    solana_account::Account,
+    solana_address::Address,
+    solana_instruction::{account_meta::AccountMeta, Instruction},
+    solana_keypair::Keypair,
+    solana_message::Message,
+    solana_signer::Signer,
+    solana_transaction::{InstructionError, Transaction, TransactionError},
+    std::{collections::BTreeSet, fmt::Write as _, path::PathBuf, process::Command, str::FromStr},
+};
+
+const PUPPET: Address = Address::new_from_array([7u8; 32]);
+const SYSTEM: Address = Address::new_from_array([0u8; 32]);
+const TOKEN: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const P61: u64 = (1u64 << 61) - 1;
+
+// ---------------------------------------------------------------- environment
+
+struct Live {
+    features: FeatureSet,
+    rent: solana_rent::Rent,
+    lamports_per_byte: u64,
+    header: Vec<String>,
+}
+
+fn load_live(path: &PathBuf) -> Live {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e} (run fetch_features.py)", path.display()));
+    let mut features = FeatureSet::default();
+    let (mut n, mut unknown) = (0, vec![]);
+    let mut rent_hex = None;
+    let mut header = vec![];
+    for line in text.lines() {
+        if let Some(h) = line.strip_prefix("# rent-sysvar ") {
+            rent_hex = Some(h.trim().to_string());
+        }
+        if line.starts_with('#') {
+            header.push(line.to_string());
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let (Some(id), Some(slot)) = (it.next(), it.next()) else { continue };
+        let id = Address::from_str(id).expect("feature id");
+        if !FEATURE_NAMES.contains_key(&id) {
+            unknown.push(id);
+        }
+        features.activate(&id, slot.parse().expect("slot"));
+        n += 1;
+    }
+    let rent_hex = rent_hex.expect("no `# rent-sysvar` line");
+    let b: Vec<u8> = (0..rent_hex.len()).step_by(2).map(|i| u8::from_str_radix(&rent_hex[i..i + 2], 16).unwrap()).collect();
+    let lamports_per_byte = u64::from_le_bytes(b[0..8].try_into().unwrap());
+    #[allow(deprecated)]
+    let rent = solana_rent::Rent { lamports_per_byte, exemption_threshold: b[8..16].try_into().unwrap(), burn_percent: b[16] };
+    eprintln!("live features: {n} active ({} unknown to agave-feature-set 4.3.2, so they cannot change LiteSVM's behavior)", unknown.len());
+    for u in &unknown {
+        eprintln!("  unknown to 4.3.2: {u}");
+    }
+    Live { features, rent, lamports_per_byte, header }
+}
+
+fn new_svm(live: &Live) -> LiteSVM {
+    // install the live features BEFORE the builtins (LiteSVM::new() would bake in its own list)
+    let mut svm = LiteSVM::default()
+        .with_feature_set(live.features.clone())
+        .with_builtins()
+        .with_lamports(1_000_000_000_000_000)
+        .with_sysvars()
+        .with_feature_accounts()
+        .with_default_programs()
+        .with_sigverify(true)
+        .with_blockhash_check(true);
+    svm.set_sysvar(&live.rent);
+    let elf = std::fs::read(manifest().join("puppet/target/deploy/difftest_puppet.so")).expect("build the puppet: cd puppet && cargo build-sbf");
+    svm.add_program(PUPPET, &elf).expect("add puppet");
+    // the token program mainnet runs (p-token), not LiteSVM's bundled copy
+    let token = std::fs::read(manifest().join("mainnet-elf/token.so")).expect("run fetch_features.py (mainnet-elf/token.so)");
+    svm.add_program(Address::from_str(TOKEN).unwrap(), &token).expect("add mainnet token program");
+    svm
+}
+
+fn manifest() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+// ---------------------------------------------------------------- numbers
+
+/// a key as the little-endian number of its 32 bytes, in decimal
+fn key_num(a: &Address) -> String {
+    le_decimal(a.as_ref())
+}
+
+fn le_decimal(bytes: &[u8]) -> String {
+    let mut digits = vec![0u32]; // base 1e9, little-endian
+    for &b in bytes.iter().rev() {
+        let mut carry = b as u64;
+        for d in digits.iter_mut() {
+            let v = (*d as u64) * 256 + carry;
+            *d = (v % 1_000_000_000) as u32;
+            carry = v / 1_000_000_000;
+        }
+        while carry > 0 {
+            digits.push((carry % 1_000_000_000) as u32);
+            carry /= 1_000_000_000;
+        }
+    }
+    let mut s = format!("{}", digits.last().unwrap());
+    for d in digits.iter().rev().skip(1) {
+        write!(s, "{d:09}").unwrap();
+    }
+    s
+}
+
+fn ck(data: &[u8]) -> u64 {
+    data.iter().fold(0u64, |h, &b| ((h as u128 * 257 + b as u128 + 1) % P61 as u128) as u64)
+}
+
+/// InstructionError -> the model's result code (svm.Runtime.Err)
+fn ie_code(e: &InstructionError) -> String {
+    const ORDER: [&str; 55] = [
+        "GenericError", "InvalidArgument", "InvalidInstructionData", "InvalidAccountData", "AccountDataTooSmall", "InsufficientFunds",
+        "IncorrectProgramId", "MissingRequiredSignature", "AccountAlreadyInitialized", "UninitializedAccount", "UnbalancedInstruction",
+        "ModifiedProgramId", "ExternalAccountLamportSpend", "ExternalAccountDataModified", "ReadonlyLamportChange", "ReadonlyDataModified",
+        "DuplicateAccountIndex", "ExecutableModified", "RentEpochModified", "NotEnoughAccountKeys", "AccountDataSizeChanged",
+        "AccountNotExecutable", "AccountBorrowFailed", "AccountBorrowOutstanding", "DuplicateAccountOutOfSync", "Custom", "InvalidError",
+        "ExecutableDataModified", "ExecutableLamportChange", "ExecutableAccountNotRentExempt", "UnsupportedProgramId", "CallDepth",
+        "MissingAccount", "ReentrancyNotAllowed", "MaxSeedLengthExceeded", "InvalidSeeds", "InvalidRealloc", "ComputationalBudgetExceeded",
+        "PrivilegeEscalation", "ProgramEnvironmentSetupFailure", "ProgramFailedToComplete", "ProgramFailedToCompile", "Immutable",
+        "IncorrectAuthority", "BorshIoError", "AccountNotRentExempt", "InvalidAccountOwner", "ArithmeticOverflow", "UnsupportedSysvar",
+        "IllegalOwner", "MaxAccountsDataAllocationsExceeded", "MaxAccountsExceeded", "MaxInstructionTraceLengthExceeded",
+        "BuiltinProgramsMustConsumeComputeUnits", "BailOut",
+    ];
+    if let InstructionError::Custom(n) = e {
+        return n.to_string();
+    }
+    // a variant a program can return keeps its builtin ProgramError code (to_builtin!(k) = k << 32)
+    let builtin: &[(&str, u64)] = &[
+        ("InvalidArgument", 2), ("InvalidInstructionData", 3), ("InvalidAccountData", 4), ("AccountDataTooSmall", 5),
+        ("InsufficientFunds", 6), ("IncorrectProgramId", 7), ("MissingRequiredSignature", 8), ("AccountAlreadyInitialized", 9),
+        ("UninitializedAccount", 10), ("NotEnoughAccountKeys", 11), ("AccountBorrowFailed", 12), ("MaxSeedLengthExceeded", 13),
+        ("InvalidSeeds", 14), ("BorshIoError", 15), ("AccountNotRentExempt", 16), ("UnsupportedSysvar", 17), ("IllegalOwner", 18),
+        ("MaxAccountsDataAllocationsExceeded", 19), ("InvalidRealloc", 20), ("MaxInstructionTraceLengthExceeded", 21),
+        ("BuiltinProgramsMustConsumeComputeUnits", 22), ("InvalidAccountOwner", 23), ("ArithmeticOverflow", 24), ("Immutable", 25),
+        ("IncorrectAuthority", 26),
+    ];
+    let name = format!("{e:?}");
+    let name = name.split(['(', ' ']).next().unwrap().to_string();
+    if let Some((_, k)) = builtin.iter().find(|(n, _)| *n == name) {
+        return ((*k as u128) << 32).to_string();
+    }
+    let d = ORDER.iter().position(|n| *n == name).unwrap_or_else(|| panic!("unknown InstructionError {name}"));
+    (((64 + d) as u128) << 32).to_string()
+}
+
+// ---------------------------------------------------------------- vectors
+
+struct Acc {
+    key: Address,
+    lamports: u64,
+    owner: Address,
+    data: Vec<u8>,
+    executable: bool,
+}
+
+struct Vector {
+    name: String,
+    accounts: Vec<Acc>,
+    signers: Vec<Keypair>,
+    ixs: Vec<Instruction>,
+    report: Vec<Address>,
+}
+
+fn kp(seed: u8) -> Keypair {
+    Keypair::new_from_array([seed; 32])
+}
+
+fn acc(key: Address, lamports: u64, owner: Address, data: Vec<u8>) -> Acc {
+    Acc { key, lamports, owner, data, executable: false }
+}
+
+fn sys_ix(tag: u32, body: &[u8], metas: Vec<AccountMeta>) -> Instruction {
+    let mut d = tag.to_le_bytes().to_vec();
+    d.extend_from_slice(body);
+    Instruction { program_id: SYSTEM, accounts: metas, data: d }
+}
+
+fn w(k: Address, signer: bool) -> AccountMeta {
+    AccountMeta::new(k, signer)
+}
+fn r(k: Address, signer: bool) -> AccountMeta {
+    AccountMeta::new_readonly(k, signer)
+}
+
+/// puppet script builder
+#[derive(Default, Clone)]
+struct Script(Vec<u8>);
+impl Script {
+    fn setlam(mut self, i: u8, v: u64) -> Self { self.0.push(1); self.0.push(i); self.0.extend(v.to_le_bytes()); self }
+    fn store(mut self, i: u8, off: u32, n: u8, v: u64) -> Self { self.0.push(2); self.0.push(i); self.0.extend(off.to_le_bytes()); self.0.push(n); self.0.extend(v.to_le_bytes()); self }
+    fn load(mut self, i: u8, off: u32, n: u8) -> Self { self.0.push(3); self.0.push(i); self.0.extend(off.to_le_bytes()); self.0.push(n); self }
+    fn owner(mut self, i: u8, o: Address) -> Self { self.0.push(4); self.0.push(i); self.0.extend_from_slice(o.as_ref()); self }
+    fn setlen(mut self, i: u8, v: u64) -> Self { self.0.push(5); self.0.push(i); self.0.extend(v.to_le_bytes()); self }
+    fn fail(mut self, c: u32) -> Self { self.0.push(7); self.0.extend(c.to_le_bytes()); self }
+}
+
+fn puppet_ix(s: Script, metas: Vec<AccountMeta>) -> Instruction {
+    Instruction { program_id: PUPPET, accounts: metas, data: s.0 }
+}
+
+fn vectors(lpb: u64) -> Vec<Vector> {
+    let min = |len: u64| (128 + len) * lpb;
+    let sol = 1_000_000_000u64;
+    let mut v = vec![];
+    let a = kp(11);
+    let b = kp(12);
+    let (ak, bk) = (a.pubkey(), b.pubkey());
+    let c = Address::new_from_array([0x33; 32]);
+    let d = Address::new_from_array([0x44; 32]);
+    let e = Address::new_from_array([0x55; 32]);
+    let other = Address::new_from_array([0x66; 32]);
+
+    // ---- System program
+    let mk = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, ixs: Vec<Instruction>, report: Vec<Address>| Vector {
+        name: name.into(), accounts, signers, ixs, report,
+    };
+    v.push(mk("sys-transfer-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-below-rent", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &(min(0) - 1).to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-exact-rent", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &min(0).to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-insufficient", vec![acc(ak, sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &(2 * sol).to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-unsigned", vec![acc(ak, sol, SYSTEM, vec![]), acc(c, sol, SYSTEM, vec![])], vec![],
+        vec![sys_ix(2, &10u64.to_le_bytes(), vec![w(c, false), w(ak, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-from-data", vec![acc(ak, sol, SYSTEM, vec![1, 2, 3])], vec![kp(11)],
+        vec![sys_ix(2, &10u64.to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-from-foreign-owned", vec![acc(ak, sol, PUPPET, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &10u64.to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-to-readonly", vec![acc(ak, 10 * sol, SYSTEM, vec![]), acc(c, sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &10u64.to_le_bytes(), vec![w(ak, true), r(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-zero-readonly-from", vec![acc(ak, 10 * sol, SYSTEM, vec![]), acc(bk, sol, SYSTEM, vec![])], vec![kp(12)],
+        vec![sys_ix(2, &0u64.to_le_bytes(), vec![r(bk, true), w(ak, false)])], vec![ak, bk]));
+    v.push(mk("sys-transfer-self", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(ak, true)])], vec![ak]));
+    v.push(mk("sys-transfer-short-data", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &[1, 2, 3], vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-transfer-one-account", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &1u64.to_le_bytes(), vec![w(ak, true)])], vec![ak]));
+    let create = |lam: u64, space: u64, owner: Address| {
+        let mut body = lam.to_le_bytes().to_vec();
+        body.extend(space.to_le_bytes());
+        body.extend_from_slice(owner.as_ref());
+        body
+    };
+    v.push(mk("sys-create-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11), kp(12)],
+        vec![sys_ix(0, &create(min(100), 100, PUPPET), vec![w(ak, true), w(bk, true)])], vec![ak, bk]));
+    v.push(mk("sys-create-below-rent", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11), kp(12)],
+        vec![sys_ix(0, &create(min(100) - 1, 100, PUPPET), vec![w(ak, true), w(bk, true)])], vec![ak, bk]));
+    v.push(mk("sys-create-in-use", vec![acc(ak, 10 * sol, SYSTEM, vec![]), acc(bk, 1, SYSTEM, vec![])], vec![kp(11), kp(12)],
+        vec![sys_ix(0, &create(min(100), 100, PUPPET), vec![w(ak, true), w(bk, true)])], vec![ak, bk]));
+    v.push(mk("sys-create-to-unsigned", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(0, &create(min(100), 100, PUPPET), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-create-too-big", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11), kp(12)],
+        vec![sys_ix(0, &create(sol, 10 * 1024 * 1024 + 1, PUPPET), vec![w(ak, true), w(bk, true)])], vec![ak, bk]));
+    v.push(mk("sys-assign-ok", vec![acc(bk, sol, SYSTEM, vec![])], vec![kp(12)],
+        vec![sys_ix(1, PUPPET.as_ref(), vec![w(bk, true)])], vec![bk]));
+    v.push(mk("sys-assign-unsigned", vec![acc(c, sol, SYSTEM, vec![])], vec![],
+        vec![sys_ix(1, PUPPET.as_ref(), vec![w(c, false)])], vec![c]));
+    v.push(mk("sys-assign-same-owner-unsigned", vec![acc(c, sol, SYSTEM, vec![])], vec![],
+        vec![sys_ix(1, SYSTEM.as_ref(), vec![w(c, false)])], vec![c]));
+    v.push(mk("sys-assign-foreign", vec![acc(bk, sol, PUPPET, vec![])], vec![kp(12)],
+        vec![sys_ix(1, other.as_ref(), vec![w(bk, true)])], vec![bk]));
+    v.push(mk("sys-allocate-ok", vec![acc(bk, sol, SYSTEM, vec![])], vec![kp(12)],
+        vec![sys_ix(8, &64u64.to_le_bytes(), vec![w(bk, true)])], vec![bk]));
+    v.push(mk("sys-allocate-readonly", vec![acc(bk, sol, SYSTEM, vec![])], vec![kp(12)],
+        vec![sys_ix(8, &64u64.to_le_bytes(), vec![r(bk, true)])], vec![bk]));
+    v.push(mk("sys-allocate-has-data", vec![acc(bk, sol, SYSTEM, vec![9])], vec![kp(12)],
+        vec![sys_ix(8, &64u64.to_le_bytes(), vec![w(bk, true)])], vec![bk]));
+    v.push(mk("sys-two-ix-second-fails", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(c, false)]), sys_ix(2, &(100 * sol).to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+    v.push(mk("sys-two-ix-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        vec![sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(c, false)]), sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
+
+    // ---- puppet: the deserialization rules and SIMD-0460 accesses
+    let p = |name: &str, accounts: Vec<Acc>, s: Script, metas: Vec<AccountMeta>, report: Vec<Address>| Vector {
+        name: name.into(), accounts, signers: vec![], ixs: vec![puppet_ix(s, metas)], report,
+    };
+    let own = |k: Address, lam: u64, len: usize| acc(k, lam, PUPPET, vec![0xab; len]);
+    let foreign = |k: Address, lam: u64, len: usize| acc(k, lam, other, vec![0xcd; len]);
+    let both = vec![c, d];
+    v.push(p("pup-noop", vec![own(c, sol, 10), own(d, sol, 10)], Script::default(), vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-move-lamports", vec![own(c, sol, 10), own(d, sol, 10)], Script::default().setlam(0, sol - 5000).setlam(1, sol + 5000),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-unbalanced", vec![own(c, sol, 10), own(d, sol, 10)], Script::default().setlam(0, sol + 1),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-spend-foreign", vec![foreign(c, sol, 10), own(d, sol, 10)], Script::default().setlam(0, sol - 7).setlam(1, sol + 7),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-credit-foreign", vec![foreign(c, sol, 10), own(d, sol, 10)], Script::default().setlam(0, sol + 7).setlam(1, sol - 7),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-readonly-lamports", vec![own(c, sol, 10), own(d, sol, 10)], Script::default().setlam(0, sol - 7).setlam(1, sol + 7),
+        vec![r(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-store-owned", vec![own(c, sol, 16)], Script::default().store(0, 3, 4, 0x0102_0304), vec![w(c, false)], vec![c]));
+    v.push(p("pup-store-readonly", vec![own(c, sol, 16)], Script::default().store(0, 3, 4, 0x0102_0304), vec![r(c, false)], vec![c]));
+    v.push(p("pup-store-foreign", vec![foreign(c, sol, 16)], Script::default().store(0, 3, 4, 0x0102_0304), vec![w(c, false)], vec![c]));
+    v.push(p("pup-store-foreign-past-len", vec![foreign(c, sol, 16)], Script::default().store(0, 20, 1, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-load-in-data", vec![own(c, sol, 16)], Script::default().load(0, 8, 8), vec![r(c, false)], vec![c]));
+    v.push(p("pup-load-past-readonly", vec![own(c, sol, 16)], Script::default().load(0, 12, 8), vec![r(c, false)], vec![c]));
+    v.push(p("pup-load-past-foreign", vec![foreign(c, sol, 16)], Script::default().load(0, 16, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-load-past-writable", vec![own(c, sol, 16)], Script::default().load(0, 12, 8), vec![w(c, false)], vec![c]));
+    v.push(p("pup-load-empty-account", vec![], Script::default().load(0, 0, 1), vec![r(e, false)], vec![e]));
+    v.push(p("pup-grow-store-no-len", vec![own(c, sol, 16)], Script::default().store(0, 100, 8, u64::MAX), vec![w(c, false)], vec![c]));
+    v.push(p("pup-grow-store-then-load", vec![own(c, sol, 16)], Script::default().store(0, 100, 1, 9).load(0, 200, 8), vec![w(c, false)], vec![c]));
+    v.push(p("pup-grow-store-setlen", vec![own(c, sol, 16)], Script::default().store(0, 100, 8, 0x1122_3344_5566_7788).setlen(0, 108),
+        vec![w(c, false)], vec![c]));
+    v.push(p("pup-setlen-grow-max", vec![own(c, sol, 16)], Script::default().setlen(0, 16 + 10240), vec![w(c, false)], vec![c]));
+    v.push(p("pup-setlen-grow-too-much", vec![own(c, sol, 16)], Script::default().setlen(0, 16 + 10241), vec![w(c, false)], vec![c]));
+    v.push(p("pup-setlen-shrink", vec![own(c, sol, 16)], Script::default().setlen(0, 5), vec![w(c, false)], vec![c]));
+    v.push(p("pup-setlen-readonly", vec![own(c, sol, 16)], Script::default().setlen(0, 5), vec![r(c, false)], vec![c]));
+    v.push(p("pup-setlen-foreign", vec![foreign(c, sol, 16)], Script::default().setlen(0, 5), vec![w(c, false)], vec![c]));
+    v.push(p("pup-store-past-reserved", vec![own(c, sol, 16)], Script::default().store(0, 16 + 10240 - 4, 4, 1), vec![w(c, false)], vec![c]));
+    v.push(p("pup-assign-zeroed", vec![acc(c, sol, PUPPET, vec![0; 8])], Script::default().owner(0, other), vec![w(c, false)], vec![c]));
+    v.push(p("pup-assign-nonzero", vec![own(c, sol, 8)], Script::default().owner(0, other), vec![w(c, false)], vec![c]));
+    v.push(p("pup-assign-after-zeroing", vec![own(c, sol, 8)], Script::default().store(0, 0, 8, 0).owner(0, other), vec![w(c, false)], vec![c]));
+    v.push(p("pup-assign-after-shrink", vec![own(c, sol, 8)], Script::default().setlen(0, 0).owner(0, other), vec![w(c, false)], vec![c]));
+    v.push(p("pup-assign-readonly", vec![acc(c, sol, PUPPET, vec![0; 8])], Script::default().owner(0, other), vec![r(c, false)], vec![c]));
+    v.push(p("pup-assign-foreign", vec![acc(c, sol, other, vec![0; 8])], Script::default().owner(0, PUPPET), vec![w(c, false)], vec![c]));
+    v.push(p("pup-fail-custom", vec![own(c, sol, 8)], Script::default().store(0, 0, 1, 5).fail(42), vec![w(c, false)], vec![c]));
+    v.push(p("pup-dup-accounts", vec![own(c, sol, 8), own(d, sol, 8)], Script::default().setlam(2, sol - 9).setlam(1, sol + 9).store(2, 0, 1, 7),
+        vec![w(c, false), w(d, false), w(c, false)], both.clone()));
+    v.push(p("pup-rent-below-min", vec![own(c, min(8), 8), own(d, sol, 8)], Script::default().setlam(0, min(8) - 1).setlam(1, sol + 1),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-rent-grandfathered", vec![own(c, min(8) - 100, 8), own(d, sol, 8)], Script::default().setlam(0, min(8) - 50).setlam(1, sol - 50),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-rent-paying-lowered", vec![own(c, min(8) - 100, 8), own(d, sol, 8)], Script::default().setlam(0, min(8) - 150).setlam(1, sol + 50),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-close-account", vec![own(c, min(8), 8), own(d, sol, 8)], Script::default().setlam(0, 0).setlam(1, sol + min(8)),
+        vec![w(c, false), w(d, false)], both.clone()));
+    v.push(p("pup-grow-needs-rent", vec![own(c, min(16), 16)], Script::default().setlen(0, 32), vec![w(c, false)], vec![c]));
+    v.push(p("pup-bad-op", vec![own(c, sol, 8)], Script(vec![9]), vec![w(c, false)], vec![c]));
+
+    // ---- SPL Token (the program LiteSVM ships) against svm.Spl
+    let token = Address::from_str(TOKEN).unwrap();
+    let mint = Address::new_from_array([0x77; 32]);
+    let mint2 = Address::new_from_array([0x78; 32]);
+    let mint_acc = |k: Address, decimals: u8| {
+        let mut d = vec![0u8; 82];
+        d[0] = 1; // mint authority Some(a)
+        d[4..36].copy_from_slice(ak.as_ref());
+        d[36..44].copy_from_slice(&1_000_000u64.to_le_bytes());
+        d[44] = decimals;
+        d[45] = 1;
+        acc(k, sol, token, d)
+    };
+    let tok = |k: Address, m: Address, owner: Address, amount: u64, state: u8| {
+        let mut d = vec![0u8; 165];
+        d[0..32].copy_from_slice(m.as_ref());
+        d[32..64].copy_from_slice(owner.as_ref());
+        d[64..72].copy_from_slice(&amount.to_le_bytes());
+        d[108] = state;
+        acc(k, min(165), token, d)
+    };
+    let tix = |data: Vec<u8>, metas: Vec<AccountMeta>| Instruction { program_id: token, accounts: metas, data };
+    let xfer = |amt: u64| { let mut d = vec![3u8]; d.extend(amt.to_le_bytes()); d };
+    let xfer_c = |amt: u64, dec: u8| { let mut d = vec![12u8]; d.extend(amt.to_le_bytes()); d.push(dec); d };
+    let t = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, ixs: Vec<Instruction>| Vector {
+        name: name.into(), accounts, signers, ixs, report: vec![c, d],
+    };
+    let base = || vec![acc(ak, sol, SYSTEM, vec![]), mint_acc(mint, 6), tok(c, mint, ak, 100, 1), tok(d, mint, bk, 5, 1)];
+    v.push(t("tok-transfer-ok", base(), vec![kp(11)], vec![tix(xfer(30), vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-all", base(), vec![kp(11)], vec![tix(xfer(100), vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-insufficient", base(), vec![kp(11)], vec![tix(xfer(101), vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-wrong-owner", base(), vec![kp(12)], vec![tix(xfer(1), vec![w(c, false), w(d, false), r(bk, true)])]));
+    v.push(t("tok-transfer-unsigned", base(), vec![], vec![tix(xfer(1), vec![w(c, false), w(d, false), r(ak, false)])]));
+    v.push(t("tok-transfer-self", base(), vec![kp(11)], vec![tix(xfer(7), vec![w(c, false), w(c, false), r(ak, true)])]));
+    v.push(t("tok-transfer-mint-mismatch", vec![acc(ak, sol, SYSTEM, vec![]), tok(c, mint, ak, 100, 1), tok(d, mint2, bk, 5, 1)], vec![kp(11)],
+        vec![tix(xfer(1), vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-frozen", vec![acc(ak, sol, SYSTEM, vec![]), tok(c, mint, ak, 100, 2), tok(d, mint, bk, 5, 1)], vec![kp(11)],
+        vec![tix(xfer(1), vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-uninit-dest", vec![acc(ak, sol, SYSTEM, vec![]), tok(c, mint, ak, 100, 1), tok(d, mint, bk, 5, 0)], vec![kp(11)],
+        vec![tix(xfer(1), vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-readonly-src", base(), vec![kp(11)], vec![tix(xfer(1), vec![r(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-short-data", base(), vec![kp(11)], vec![tix(vec![3, 1, 2], vec![w(c, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-transfer-two-accounts", base(), vec![], vec![tix(xfer(1), vec![w(c, false), w(d, false)])]));
+    v.push(t("tok-checked-ok", base(), vec![kp(11)], vec![tix(xfer_c(30, 6), vec![w(c, false), r(mint, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-checked-decimals", base(), vec![kp(11)], vec![tix(xfer_c(30, 5), vec![w(c, false), r(mint, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-checked-wrong-mint", vec![acc(ak, sol, SYSTEM, vec![]), mint_acc(mint, 6), mint_acc(mint2, 6), tok(c, mint, ak, 100, 1), tok(d, mint, bk, 5, 1)], vec![kp(11)],
+        vec![tix(xfer_c(30, 6), vec![w(c, false), r(mint2, false), w(d, false), r(ak, true)])]));
+    v.push(t("tok-checked-insufficient", base(), vec![kp(11)], vec![tix(xfer_c(300, 6), vec![w(c, false), r(mint, false), w(d, false), r(ak, true)])]));
+    v
+}
+
+// ---------------------------------------------------------------- LiteSVM side
+
+fn run_litesvm(live: &Live, v: &Vector) -> Vec<String> {
+    let mut svm = new_svm(live);
+    for a in &v.accounts {
+        svm.set_account(a.key, Account { lamports: a.lamports, data: a.data.clone(), owner: a.owner, executable: a.executable, rent_epoch: u64::MAX })
+            .expect("set_account");
+    }
+    let payer = Keypair::new_from_array([200u8; 32]);
+    svm.airdrop(&payer.pubkey(), 1_000_000_000_000).expect("airdrop");
+    let msg = Message::new(&v.ixs, Some(&payer.pubkey()));
+    let mut signers: Vec<&Keypair> = vec![&payer];
+    signers.extend(v.signers.iter());
+    let tx = Transaction::new(&signers, msg, svm.latest_blockhash());
+    let res = svm.send_transaction(tx);
+    match res {
+        Ok(_) => {
+            let mut out = vec!["0".to_string()];
+            for k in &v.report {
+                let a = svm.get_account(k).filter(|a| a.lamports > 0).unwrap_or_default();
+                out.push(a.lamports.to_string());
+                out.push(key_num(&a.owner));
+                out.push(a.data.len().to_string());
+                out.push(ck(&a.data).to_string());
+            }
+            out
+        }
+        Err(f) => match f.err {
+            TransactionError::InstructionError(i, e) => vec!["1".into(), i.to_string(), ie_code(&e)],
+            TransactionError::InsufficientFundsForRent { account_index } => {
+                let keys = Message::new(&v.ixs, Some(&payer.pubkey())).account_keys;
+                vec!["2".into(), key_num(&keys[account_index as usize])]
+            }
+            other => vec![format!("unexpected:{other:?}")],
+        },
+    }
+}
+
+// ---------------------------------------------------------------- model side
+
+fn antt_list(xs: impl IntoIterator<Item = String>) -> String {
+    let v: Vec<String> = xs.into_iter().collect();
+    if v.is_empty() { "[]".into() } else { format!("[ {} ]", v.join(", ")) }
+}
+
+fn model_vector(i: usize, v: &Vector, payer: &Address, out: &mut String) {
+    // the database: every listed account, the rest empty
+    let mut db = "(λ (k : ℕ). empty)".to_string();
+    for a in &v.accounts {
+        db = format!(
+            "(upd {db} {} (record {{ lamports = {}; owner = {}; executable = {}; bytes = {} }}))",
+            key_num(&a.key), a.lamports, key_num(&a.owner), a.executable, antt_list(a.data.iter().map(|b| b.to_string()))
+        );
+    }
+    // message-level privileges (Agave): writable / signer anywhere in the message
+    let msg = Message::new(&v.ixs, Some(payer));
+    let keys = &msg.account_keys;
+    let mut ws = BTreeSet::new();
+    let mut ss = BTreeSet::new();
+    for (j, k) in keys.iter().enumerate() {
+        if k == payer {
+            continue;
+        }
+        #[allow(deprecated)]
+        let wr = msg.is_maybe_writable(j, None);
+        if wr {
+            ws.insert(key_num(k));
+        }
+        if msg.is_signer(j) {
+            ss.insert(key_num(k));
+        }
+    }
+    let ws_l = antt_list(ws.iter().cloned());
+    let ss_l = antt_list(ss.iter().cloned());
+    let ixs: Vec<String> = v.ixs.iter().map(|ix| {
+        format!(
+            "record {{ prog = {}; accs = {}; signers = {ss_l}; writable = {ws_l}; ixd = {}; slot = 0; slot_ok = omega }}",
+            key_num(&ix.program_id),
+            antt_list(ix.accounts.iter().map(|m| key_num(&m.pubkey))),
+            antt_list(ix.data.iter().map(|b| b.to_string())),
+        )
+    }).collect();
+    writeln!(out, "-- {}", v.name).unwrap();
+    writeln!(out, "abbrev db{i} : Db\ndb{i} = {db}\n").unwrap();
+    writeln!(out, "abbrev ixs{i} : List Ix\nixs{i} = {}\n", antt_list(ixs)).unwrap();
+    writeln!(out, "v{i} : List ℕ\nv{i} = report {} (run LPB handler {ws_l} ixs{i} db{i})\n", antt_list(v.report.iter().map(key_num))).unwrap();
+}
+
+fn parse_nf(s: &str) -> Vec<String> {
+    let body = s.lines().filter(|l| !l.contains("note:")).collect::<Vec<_>>().join(" ");
+    body.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).map(|t| t.to_string()).collect()
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut features = manifest().join("mainnet-features.txt");
+    let mut antt = PathBuf::from("../../../rattle-src/rattle/antt/target/release/antt");
+    let mut only: Option<String> = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--features" => features = args.next().expect("FILE").into(),
+            "--antt" => antt = args.next().expect("PATH").into(),
+            "--only" => only = args.next(),
+            _ => panic!("unknown argument {a}"),
+        }
+    }
+    let antt = if antt.is_relative() { manifest().join(antt) } else { antt };
+    let live = load_live(&features);
+    for h in &live.header {
+        eprintln!("{h}");
+    }
+    let payer = Keypair::new_from_array([200u8; 32]).pubkey();
+    let vs: Vec<Vector> = vectors(live.lamports_per_byte).into_iter().filter(|v| only.as_ref().is_none_or(|o| v.name.contains(o.as_str()))).collect();
+
+    let mut src = String::new();
+    src.push_str("-- GENERATED by tools/difftest (cargo run --release): the difftest vectors as model inputs.\n");
+    src.push_str("from Prim.Native.Nat use ℕ\nfrom native.Bool use eqb\nfrom std.Bool use cond, true, false\nfrom std.List use List, [], ◌∷◌\n");
+    src.push_str("from svm.Account use Db, Ix, Res, upd, empty\nfrom svm.Runtime.Tx use run\nfrom difftest.Report use report\n\n");
+    writeln!(src, "abbrev LPB : ℕ\nLPB = {}\n", live.lamports_per_byte).unwrap();
+    writeln!(src, "abbrev PUPPET : ℕ\nPUPPET = {}\n", key_num(&PUPPET)).unwrap();
+    writeln!(src, "abbrev TOKEN : ℕ\nTOKEN = {}\n", key_num(&Address::from_str(TOKEN).unwrap())).unwrap();
+    src.push_str("-- the programs of the vectors: System, the puppet, the SPL Token transfers\n");
+    src.push_str("handler : Ix → Db → Res Db\nhandler ix db = cond (eqb ix.prog 0) (svm.Runtime.System.run ix db)\n");
+    src.push_str("  (cond (eqb ix.prog PUPPET) (difftest.Puppet.run ix db)\n");
+    src.push_str("  (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db)))\n\n");
+    for (i, v) in vs.iter().enumerate() {
+        model_vector(i, v, &payer, &mut src);
+    }
+    let model_dir = manifest().join("model");
+    std::fs::write(model_dir.join("src/Vectors.antt"), &src).expect("write Vectors.antt");
+    let chk = Command::new(&antt).current_dir(&model_dir).args(["check", "src"]).output().expect("run antt");
+    if !chk.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&chk.stdout));
+        eprintln!("{}", String::from_utf8_lossy(&chk.stderr));
+        panic!("model vectors do not check");
+    }
+
+    let (mut pass, mut fail) = (0, 0);
+    for (i, v) in vs.iter().enumerate() {
+        let lite = run_litesvm(&live, v);
+        let t = std::time::Instant::now();
+        let out = Command::new(&antt).current_dir(&model_dir).args(["nf", "src/Vectors.antt", &format!("v{i}")]).output().expect("antt nf");
+        let ms = t.elapsed().as_millis();
+        let model = parse_nf(&String::from_utf8_lossy(&out.stdout));
+        if model == lite {
+            pass += 1;
+            println!("ok    {:32} {:>5} ms  {}", v.name, ms, lite.join(" "));
+        } else {
+            fail += 1;
+            println!("DIFF  {:32} {:>5} ms\n  litesvm: {}\n  model:   {}", v.name, ms, lite.join(" "), model.join(" "));
+            if model.is_empty() {
+                println!("  antt: {}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+    }
+    println!("{pass} agree, {fail} differ");
+    std::process::exit(if fail == 0 { 0 } else { 1 });
+}

@@ -351,3 +351,20 @@ post-foreignOk w ix n0 o pre live db' nreg L h = record
     go2 : (k : ℕ) → (t : Bool) → eqb (db' k).owner (pre k).owner ≡ t → mem (pre k).owner w.regIds ≡ false → mem (db' k).owner w.regIds ≡ true → eqb (db' k).owner (pre k).owner ≡ false
     go2 k true e a b = absurd (let r = rw ((eqb-eq-true_iff _ _).0 e) at b in let r2 = rw a at r in cc)
     go2 k false e a b = e
+
+-- ---- the BorrowedAccount API as builtins call it (no "only when it differs" guard)
+
+-- `set_lamports` (instruction_accounts.rs:120-143): external spend, then read-only, then no-op
+unfoldable pub setLamU : ℕ → Bool → Account → ℕ → Res Account
+setLamU p w a v = cond (not (eqb a.owner p) && ltb v a.lamports) (err EXTERNAL_ACCOUNT_LAMPORT_SPEND)
+  (cond w (ok (record a { lamports = v })) (err READONLY_LAMPORT_CHANGE))
+
+-- `set_data_length` (instruction_accounts.rs:186-196): `can_data_be_resized` (10 MiB, then
+-- `can_data_be_changed`), then resize when the length differs
+unfoldable pub setLenU : ℕ → Bool → Account → ℕ → Res Account
+setLenU p w a n = cond (ltb MAX_LEN n) (err INVALID_REALLOC)
+  (bind (canChange p w a) (λ b. ok (record b { bytes = resize b.bytes n })))
+
+-- `set_owner` (instruction_accounts.rs:89-111): owner, writable, zeroed, then no-op
+unfoldable pub setOwnU : ℕ → Bool → Account → ℕ → Res Account
+setOwnU p w a o = cond (eqb a.owner p && w && zeros a.bytes) (ok (record a { owner = o })) (err MODIFIED_PROGRAM_ID)

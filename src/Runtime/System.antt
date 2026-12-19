@@ -1,0 +1,81 @@
+-- The System program (solana-system-program 4.3.2 system_processor.rs) for the instructions
+-- programs and clients use: CreateAccount (0), Assign (1), Transfer (2), Allocate (8). Instruction
+-- data is bincode (u32 tag, fixint, trailing bytes allowed: a short buffer is
+-- InvalidInstructionData). Every account change goes through the BorrowedAccount API with program
+-- id = System (0), so the rules of `Runtime.Ixn` apply to it as to any program. Errors:
+-- SystemError::AccountAlreadyInUse = Custom(0), ResultWithNegativeLamports = Custom(1),
+-- InvalidAccountDataLength = Custom(3); too few accounts is MissingAccount
+-- (`check_number_of_instruction_accounts`, solana-transaction-context 4.3.2 instruction.rs:109-118).
+-- Other System instructions are reported as UNMODELED.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use cond, ◌&&◌
+from svm.Bytes use rd
+from svm.Account use Account, Db, Ix, key, isSigner, isWritable, nAccs, ixLen, Res, ok, err, bind, upd
+from svm.Runtime.Err use INVALID_INSTRUCTION_DATA, MISSING_ACCOUNT, MISSING_REQUIRED_SIGNATURE, INVALID_ARGUMENT, ARITHMETIC_OVERFLOW, rt
+from svm.Runtime.Ixn use MAX_LEN, setLamU, setLenU, setOwnU
+
+abbrev pub SYSTEM_PROGRAM : ℕ
+SYSTEM_PROGRAM = 0
+
+abbrev pub E_ALREADY_IN_USE : ℕ
+E_ALREADY_IN_USE = 0
+abbrev pub E_NEGATIVE_LAMPORTS : ℕ
+E_NEGATIVE_LAMPORTS = 1
+abbrev pub E_INVALID_DATA_LENGTH : ℕ
+E_INVALID_DATA_LENGTH = 3
+-- a System instruction this model does not cover
+abbrev pub UNMODELED : ℕ
+UNMODELED = rt 999
+
+abbrev pub U64 : ℕ
+U64 = 18446744073709551616
+
+-- the i-th instruction account, with the System program's privileges
+abbrev pub acc : Ix → Db → ℕ → Account
+acc ix db i = db (key ix i)
+
+-- `allocate` (system_processor.rs:70-108)
+unfoldable pub allocate : Ix → Db → ℕ → ℕ → Res Db
+allocate ix db i space = cond (isSigner ix i)
+  (cond (eqb (length (acc ix db i).bytes) 0 && eqb (acc ix db i).owner SYSTEM_PROGRAM)
+    (cond (ltb MAX_LEN space) (err E_INVALID_DATA_LENGTH)
+      (bind (setLenU SYSTEM_PROGRAM (isWritable ix i) (acc ix db i) space) (λ a. ok (upd db (key ix i) a))))
+    (err E_ALREADY_IN_USE))
+  (err MISSING_REQUIRED_SIGNATURE)
+
+-- `assign` (system_processor.rs:110-127)
+unfoldable pub assign : Ix → Db → ℕ → ℕ → Res Db
+assign ix db i o = cond (eqb (acc ix db i).owner o) (ok db)
+  (cond (isSigner ix i)
+    (bind (setOwnU SYSTEM_PROGRAM (isWritable ix i) (acc ix db i) o) (λ a. ok (upd db (key ix i) a)))
+    (err MISSING_REQUIRED_SIGNATURE))
+
+-- `transfer` (system_processor.rs:204-248): `from` signs, carries no data, has the lamports;
+-- checked_sub then checked_add, each through `set_lamports`
+unfoldable pub transfer : Ix → Db → ℕ → ℕ → ℕ → Res Db
+transfer ix db f t l = cond (isSigner ix f)
+  (cond (eqb (length (acc ix db f).bytes) 0)
+    (cond (ltb (acc ix db f).lamports l) (err E_NEGATIVE_LAMPORTS)
+      (bind (setLamU SYSTEM_PROGRAM (isWritable ix f) (acc ix db f) ((acc ix db f).lamports - l)) (λ a.
+        let db1 = upd db (key ix f) a in
+        cond (ltb (acc ix db1 t).lamports (U64 - l))
+          (bind (setLamU SYSTEM_PROGRAM (isWritable ix t) (acc ix db1 t) ((acc ix db1 t).lamports + l)) (λ b. ok (upd db1 (key ix t) b)))
+          (err ARITHMETIC_OVERFLOW))))
+    (err INVALID_ARGUMENT))
+  (err MISSING_REQUIRED_SIGNATURE)
+
+-- `create_account` (system_processor.rs:142-174)
+unfoldable pub createAccount : Ix → Db → ℕ → ℕ → ℕ → Res Db
+createAccount ix db l space o = cond (leb 1 (acc ix db 1).lamports) (err E_ALREADY_IN_USE)
+  (bind (allocate ix db 1 space) (λ db1. bind (assign ix db1 1 o) (λ db2. transfer ix db2 0 1 l)))
+
+-- the instruction: decode, count accounts, dispatch
+unfoldable pub run : Ix → Db → Res Db
+run ix db = let d = ix.ixd in let tag = rd 4 d 0 in
+  cond (eqb tag 0) (cond (leb 52 (ixLen ix)) (cond (leb 2 (nAccs ix)) (createAccount ix db (rd 8 d 4) (rd 8 d 12) (rd 32 d 20)) (err MISSING_ACCOUNT)) (err INVALID_INSTRUCTION_DATA))
+  (cond (eqb tag 1) (cond (leb 36 (ixLen ix)) (cond (leb 1 (nAccs ix)) (assign ix db 0 (rd 32 d 4)) (err MISSING_ACCOUNT)) (err INVALID_INSTRUCTION_DATA))
+  (cond (eqb tag 2) (cond (leb 12 (ixLen ix)) (cond (leb 2 (nAccs ix)) (transfer ix db 0 1 (rd 8 d 4)) (err MISSING_ACCOUNT)) (err INVALID_INSTRUCTION_DATA))
+  (cond (eqb tag 8) (cond (leb 12 (ixLen ix)) (cond (leb 1 (nAccs ix)) (allocate ix db 0 (rd 8 d 4)) (err MISSING_ACCOUNT)) (err INVALID_INSTRUCTION_DATA))
+  (cond (leb 4 (ixLen ix) && ltb tag 13) (err UNMODELED) (err INVALID_INSTRUCTION_DATA)))))

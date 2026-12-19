@@ -1,0 +1,17 @@
+[package]
+name = "difftest-puppet"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# A scripted test program: its instruction data is a list of raw operations on the serialized
+# input (set lamports / owner / data_len, store or load at any data offset, CPI, return data),
+# so each Agave runtime rule can be exercised directly, without a deserialization library.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+solana-define-syscall = "=5.4.0"
+
+[workspace]

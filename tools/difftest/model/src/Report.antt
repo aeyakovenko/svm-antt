@@ -1,0 +1,25 @@
+-- What a difftest vector reports, as a list of numbers the harness compares with LiteSVM:
+--   ok:        [0, then per listed key: lamports, owner, data length, data checksum]
+--   ixErr i e: [1, i, e]        rentErr k: [2, k]
+-- The checksum is Horner's rule over the bytes, h := (h * 257 + b + 1) mod (2^61 - 1).
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌
+from native.List use length
+from std.List use List, [], ◌∷◌
+from svm.Account use Db
+from svm.Runtime.Tx use TxR, txOk, ixErr, rentErr
+
+abbrev pub P61 : ℕ
+P61 = 2305843009213693951
+
+unfoldable pub ck : ℕ → List ℕ → ℕ
+ck h [] = h
+ck h (b ∷ bs) = ck ((h * 257 + b + 1) % P61) bs
+
+unfoldable pub accs : Db → List ℕ → List ℕ
+accs db [] = []
+accs db (k ∷ ks) = (db k).lamports ∷ (db k).owner ∷ length (db k).bytes ∷ ck 0 (db k).bytes ∷ accs db ks
+
+unfoldable pub report : List ℕ → TxR → List ℕ
+report ks (txOk db) = 0 ∷ accs db ks
+report ks (ixErr i e) = 1 ∷ i ∷ e ∷ []
+report ks (rentErr k) = 2 ∷ k ∷ []

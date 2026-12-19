@@ -1,0 +1,25 @@
+[package]
+name = "difftest"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Differential tests: LiteSVM on the live mainnet feature set vs the svm-antt model"
+
+[dependencies]
+litesvm = "=0.18.2"
+agave-feature-set = "=4.3.2"
+solana-account = "4"
+solana-address = "~2.7.0"
+solana-instruction = "3"
+solana-keypair = "3"
+solana-message = "4"
+solana-signer = "3"
+solana-transaction = "4"
+solana-rent = "*"
+solana-clock = "3"
+solana-system-interface = { version = "*", features = ["bincode"] }
+solana-program-pack = "*"
+spl-token-interface = "*"
+
+[workspace]

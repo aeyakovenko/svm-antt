@@ -1,0 +1,55 @@
+-- A transaction's instructions and its end-of-transaction checks (LiteSVM 0.18.2 lib.rs
+-- `check_accounts_rent`, utils/rent.rs; Agave svm rent_state.rs), with the LIVE mainnet Rent
+-- sysvar (SIMD-0194 threshold 1.0: rent-exempt minimum = (128 + data_len) * lamports_per_byte;
+-- lamports_per_byte is 2575 on mainnet at slot 483213532, so it is a parameter here) and SIMD-0392
+-- (`relax_post_exec_min_balance_check`, ACTIVE):
+--   every writable account of the message must end Uninitialized (0 lamports) or rent-exempt, or
+--   be "grandfathered": funded before, same owner, data not grown, lamports not lowered;
+--   otherwise the transaction fails with InsufficientFundsForRent (incinerator excepted).
+-- Instructions run in order on uncommitted state; the first failing one fails the transaction and
+-- nothing is committed; on success the writable accounts are committed and an account left with 0
+-- lamports is deleted (`svm.Account.commit`).
+-- Instruction account privileges are MESSAGE-level in Agave (a compiled instruction lists indexes
+-- only): an account writable or signing anywhere in the message is so in every instruction. The
+-- caller of `run` builds each `Ix` with the message's signer and writable sets.
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use leb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, commit
+
+-- the incinerator 1nc1nerator11111111111111111111111111111111 as a little-endian number
+abbrev pub INCINERATOR : ℕ
+INCINERATOR = 23718304105661097054677382330135557319262764150487819577341290492672
+
+abbrev pub rentMin : ℕ → ℕ → ℕ
+rentMin lpb len = (128 + len) * lpb
+
+-- the allowed rent-state transition of a writable account, pre `a`, post `b`
+unfoldable pub rentOk : ℕ → Account → Account → Bool
+rentOk lpb a b = eqb b.lamports 0 || leb (rentMin lpb (length b.bytes)) b.lamports
+  || (not (eqb a.lamports 0) && eqb a.owner b.owner && leb (length b.bytes) (length a.bytes) && leb a.lamports b.lamports)
+
+-- the first writable key whose transition is not allowed
+unfoldable pub rentBad : ℕ → Db → Db → List ℕ → List ℕ
+rentBad lpb pre post [] = []
+rentBad lpb pre post (k ∷ ks) = cond (rentOk lpb (pre k) (post k) || eqb k INCINERATOR) (rentBad lpb pre post ks) (k ∷ [])
+
+pub data TxR : Type 0 where
+  txOk : Db → TxR
+  -- instruction `i` failed with code `e`
+  ixErr : ℕ → ℕ → TxR
+  -- InsufficientFundsForRent at key `k`
+  rentErr : ℕ → TxR
+
+-- run the instructions from index `i` on uncommitted state
+unfoldable pub runIxs : (Ix → Db → Res Db) → ℕ → List Ix → Db → Res Db
+runIxs h i [] db = ok db
+runIxs h i (ix ∷ ixs) db = elim (h ix db) [ ok d ↦ runIxs h (suc i) ixs d | err e ↦ err (i * 18446744073709551616 + e) ]
+
+-- the transaction: instructions, rent check over the message's writable keys `ws`, commit
+unfoldable pub run : ℕ → (Ix → Db → Res Db) → List ℕ → List Ix → Db → TxR
+run lpb h ws ixs db = elim (runIxs h 0 ixs db)
+  [ ok post ↦ elim (rentBad lpb db post ws) [ [] ↦ txOk (commit ws db post) | k ∷ r ↦ rentErr k ]
+  | err c ↦ ixErr (c / 18446744073709551616) (c % 18446744073709551616) ]
