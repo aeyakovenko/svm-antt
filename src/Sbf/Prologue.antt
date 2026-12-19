@@ -1,0 +1,249 @@
+-- M4: the prologue (the walk over the serialized accounts that fills the account table) and the
+-- theorem for the whole compiled program.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use add_assoc, add-zero, zero-add
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, leb-eq-true_iff
+from native.List use length, length-append, replicate, length-replicate
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr, le, length-le, rd-le, rd-app-l
+from svm.Account use Account, Db, Ix, key, isDup, nAccs, ixLen, Res, ok, err, bind
+from svm.Serial use image, slotAddr, slotAt, slots, firstIdx, fullSlot, slotHdr, slotTail
+from svm.Sbf.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, st, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
+
+-- ---- layout of the walk
+pub rd-count : (ix : Ix) (db : Db) → nAccs ix < 18446744073709551616 → rd 8 (image ix db) 0 ≡ nAccs ix
+unfolding image
+rd-count ix db h = rd-app-l 8 (le 8 (nAccs ix)) _ 0 (rw (length-le 8 (nAccs ix)) omega) ∙ rd-le 8 (nAccs ix) h
+
+pub slotAddr-suc : (ix : Ix) (db : Db) (j : ℕ) → slotAddr ix db (suc j) ≡ slotAddr ix db j + length (slotAt ix db j)
+unfolding slotAddr
+slotAddr-suc ix db j =
+  rw (let e : suc j ≡ j + 1 = omega in e, svm.Serial.slots-split ix db 0 j 1, length-append (slots ix db 0 j) _, zero-add j)
+    (unfold slots in rw (length-append (slotAt ix db j) []) omega)
+
+pub len-full : (ix : Ix) (db : Db) (j : ℕ) → isDup ix j ≡ false
+  → length (slotAt ix db j) ≡ 10336 + (length (db (key ix j)).bytes + 7) / 8 * 8
+unfolding fullSlot slotTail
+len-full ix db j d =
+  let a = db (key ix j) in
+  rw (svm.Serial.slotAt-full ix db j d, length-append (slotHdr _ _ _ a) _, svm.Serial.length-slotHdr _ _ _ a, length-append a.bytes _,
+      length-append {A = ℕ} (replicate (svm.Serial.maxPermittedDataIncrease + ((length a.bytes + 7) / 8 * 8 - length a.bytes)) zero) _, length-replicate {A = ℕ} _ zero, length-le 8 0) omega
+
+pub len-dup : (ix : Ix) (db : Db) (j : ℕ) → isDup ix j ≡ true → length (slotAt ix db j) ≡ 8
+unfolding slotAt
+len-dup ix db j d = rw (d, length-le 8 _) refl
+
+-- a duplicate's first occurrence comes earlier, and has the same key
+pub firstIdx-lt : (l : List ℕ) (k j : ℕ) → svm.Account.mem k (native.List.take j l) ≡ true → firstIdx k l < j
+unfolding firstIdx svm.Account.mem native.List.take
+firstIdx-lt [] k j h = absurd (go j h)
+  where
+    go : (j : ℕ) → svm.Account.mem k (native.List.take j []) ≡ true → ⊥
+    go zero h = absurd cc
+    go (suc j) h = absurd cc
+firstIdx-lt (x ∷ xs) k zero h = absurd cc
+firstIdx-lt (x ∷ xs) k (suc j) h = go (eqb k x) refl (λ hh. firstIdx-lt xs k j hh)
+  where
+    go : (t : Bool) → eqb k x ≡ t → (svm.Account.mem k (native.List.take j xs) ≡ true → firstIdx k xs < j) → cond t 0 (suc (firstIdx k xs)) < suc j
+    go true e ih = omega
+    go false e ih = let q : svm.Account.mem k (native.List.take j xs) ≡ true = rw e at h in omega (ih q)
+
+-- ---- the walk invariant at account j (input = the pre-state's image)
+abbrev pub Wk : svm.Sbf.Sim.Ctx → ℕ → St → Type 0
+Wk X j s = (s.stat ≡ running) × (s.frames ≡ []) × (s.regs 10 ≡ svm.Sbf.Sim.TOP) × (s.mem.input ≡ image X.ix X.db0)
+  × (length s.mem.stack ≡ svm.Sbf.Isa.STACK_SIZE)
+  × ((m : ℕ) → m < 192 → rd 8 s.mem.stack (8 * m) ≡ 0)
+  × (rd 8 s.mem.stack svm.Sbf.Compile.NACCB ≡ nAccs X.ix)
+  × ((i : ℕ) → i < 64 → i < j → rd 8 s.mem.stack (svm.Sbf.Compile.TBLB + 8 * i) ≡ svm.Sbf.Sim.tblv X i)
+  × (s.regs 2 ≡ nAccs X.ix)
+
+abbrev pub sa : svm.Sbf.Sim.Ctx → ℕ → ℕ
+sa X j = slotAddr X.ix X.db0 j
+
+-- the pc moves, a register other than r2 / r10 changes: Wk stays
+pub wk-reg : (X : svm.Sbf.Sim.Ctx) (j : ℕ) (s : St) (p r v : ℕ) → (r ≡ 2 → ⊥) → (r ≡ 10 → ⊥) → Wk X j s
+  → Wk X j (record s { pc = p; regs = setR s.regs r v })
+wk-reg X j s p r v n2 n10 w =
+  (w.0, w.1, svm.Sbf.Sim.setR-other s.regs r v 10 (λ e. n10 (sym e)) ∙ w.2, w.3, w.4, w.5, w.6, w.7,
+   svm.Sbf.Sim.setR-other s.regs r v 2 (λ e. n2 (sym e)) ∙ w.8)
+
+-- writing table entry j (j < 64) keeps Wk and extends the table by one
+pub wk-tbl : (X : svm.Sbf.Sim.Ctx) (j : ℕ) (s : St) (p v : ℕ) → j < 64 → v ≡ svm.Sbf.Sim.tblv X j → v < U64 → Wk X j s
+  → Wk X (suc j) (record s { pc = p; mem = record s.mem { stack = wr 8 s.mem.stack (svm.Sbf.Compile.TBLB + 8 * j) v } })
+wk-tbl X j s p v jl ve vl w =
+  (w.0, w.1, w.2, w.3, svm.Bytes.length-wr 8 s.mem.stack _ v ∙ w.4,
+   (λ m ml. svm.Bytes.rd-wr_other 8 8 s.mem.stack _ v (8 * m) (inl omega) ∙ w.5 m ml),
+   svm.Bytes.rd-wr_other 8 8 s.mem.stack _ v svm.Sbf.Compile.NACCB (inr omega) ∙ w.6,
+   (λ i il ij. go i il ij (eqb i j) refl), w.8)
+  where
+    go : (i : ℕ) → i < 64 → i < suc j → (t : Bool) → eqb i j ≡ t
+      → rd 8 (wr 8 s.mem.stack (svm.Sbf.Compile.TBLB + 8 * j) v) (svm.Sbf.Compile.TBLB + 8 * i) ≡ svm.Sbf.Sim.tblv X i
+    go i il ij true e = rw ((eqb-eq-true_iff i j).0 e) (svm.Bytes.rd-wr_same 8 s.mem.stack _ v (rw w.4 omega) vl ∙ ve)
+    go i il ij false e = let ne = (eqb-eq-false_iff i j).0 e in
+      svm.Bytes.rd-wr_other 8 8 s.mem.stack _ v _ (omega ne) ∙ w.7 i il (omega ne)
+
+pub wk-grow : (X : svm.Sbf.Sim.Ctx) (j : ℕ) (s : St) → 64 ≤ j → Wk X j s → Wk X (suc j) s
+wk-grow X j s h w = (w.0, w.1, w.2, w.3, w.4, w.5, w.6, (λ i il ij. w.7 i il omega), w.8)
+
+-- the table address of entry j from r10 + 8 j
+pub tbl-addr : (j : ℕ) → j < 64 → svm.Sbf.Isa.wadd (8589938688 + 8 * j) (svm.Sbf.Isa.sext16 (61440 + svm.Sbf.Compile.TBLB)) ≡ 8589934592 + (svm.Sbf.Compile.TBLB + 8 * j)
+unfolding svm.Sbf.Isa.wadd
+tbl-addr j h = rw (svm.Sbf.Hoare.sext16-neg svm.Sbf.Compile.TBLB omega) omega
+
+-- ---- generic one-instruction rules on raw loads and stores
+pub spec-ldg : (C : Cfg) (o w d b off : ℕ) (P Q R : St → Type 0) → svm.Sbf.Hoare.In C o [ ldx w d b off ]
+  → ((s : St) → P s → (s.stat ≡ running) × (v : ℕ) × (svm.Sbf.Isa.load C s.mem w (svm.Sbf.Isa.wadd (s.regs b) (svm.Sbf.Isa.sext16 off)) ≡ some v)
+       × Q (record s { pc = suc s.pc; regs = setR s.regs d v }))
+  → svm.Sbf.Hoare.Spec C o [ ldx w d b off ] P Q R
+unfolding svm.Sbf.Isa.fetch
+spec-ldg C o w d b off P Q R h k =
+  svm.Sbf.Hoare.spec-one C o [ ldx w d b off ] (ldx w d b off) _ _ _ h omega refl (λ s e p.
+    let q = k s p in let ex = svm.Sbf.Hoare.exec-ldx C s w d b off q.1 q.2 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.3))
+
+pub spec-stg : (C : Cfg) (o w b r off : ℕ) (P Q R : St → Type 0) → svm.Sbf.Hoare.In C o [ stx w b r off ]
+  → ((s : St) → P s → (s.stat ≡ running) × (m : Mem) × (svm.Sbf.Isa.store C s.mem w (svm.Sbf.Isa.wadd (s.regs b) (svm.Sbf.Isa.sext16 off)) (s.regs r) ≡ some m)
+       × Q (record s { pc = suc s.pc; mem = m }))
+  → svm.Sbf.Hoare.Spec C o [ stx w b r off ] P Q R
+unfolding svm.Sbf.Isa.fetch
+spec-stg C o w b r off P Q R h k =
+  svm.Sbf.Hoare.spec-one C o [ stx w b r off ] (stx w b r off) _ _ _ h omega refl (λ s e p.
+    let q = k s p in let ex = svm.Sbf.Hoare.exec-stx C s w b r off q.1 q.2 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.3))
+
+-- an ALU step that keeps Wk (not r2, not r10)
+pub spec-wk-alu : (X : svm.Sbf.Sim.Ctx) (C : Cfg) (j o : ℕ) (op : svm.Sbf.Isa.Alu) (r : ℕ) (src : svm.Sbf.Isa.Src) (G H R : St → Type 0)
+  → (r ≡ 2 → ⊥) → (r ≡ 10 → ⊥) → svm.Sbf.Hoare.In C o [ alu64 op r src ]
+  → ((s : St) → Wk X j s → G s → (v : ℕ) × (svm.Sbf.Isa.alu op (s.regs r) (svm.Sbf.Isa.operand s.regs src) ≡ some v)
+       × H (record s { pc = suc s.pc; regs = setR s.regs r v }))
+  → svm.Sbf.Hoare.Spec C o [ alu64 op r src ] (λ s. Wk X j s × G s) (λ t. Wk X j t × H t) R
+spec-wk-alu X C j o op r src G H R n2 n10 h k =
+  svm.Sbf.Correct.spec-alu C o op r src _ _ R h (λ s z. let q = k s z.0 z.1 in (z.0.0, q.0, q.1, (wk-reg X j s (suc s.pc) r q.0 n2 n10 z.0, q.2)))
+
+-- ---- a full slot: table entry (if j < 64), then step over the slot
+abbrev pub Fp : svm.Sbf.Sim.Ctx → ℕ → St → Type 0
+Fp X j s = (s.regs 3 ≡ svm.Sbf.Sim.MMI + sa X j) × (s.regs 4 ≡ j) × (j < nAccs X.ix) × (isDup X.ix j ≡ false)
+
+pub tblv-nodup : (X : svm.Sbf.Sim.Ctx) (j : ℕ) → j < nAccs X.ix → isDup X.ix j ≡ false → svm.Sbf.Sim.tblv X j ≡ svm.Sbf.Sim.MMI + sa X j
+tblv-nodup X j h d = rw (svm.Serial.firstIdx-nodup X.ix j d h) refl
+
+pub w4-ok : (X : svm.Sbf.Sim.Ctx) (C : Cfg) (j o : ℕ) (R : St → Type 0) → svm.Sbf.Correct.WfX X → j < 64
+  → svm.Sbf.Hoare.In C o [ alu64 amov 0 (reg 4), alu64 svm.Sbf.Isa.alsh 0 (imm 3), alu64 aadd 0 (reg 10), stx 8 0 3 (61440 + svm.Sbf.Compile.TBLB) ]
+  → svm.Sbf.Hoare.Spec C o [ alu64 amov 0 (reg 4), alu64 svm.Sbf.Isa.alsh 0 (imm 3), alu64 aadd 0 (reg 10), stx 8 0 3 (61440 + svm.Sbf.Compile.TBLB) ]
+      (λ s. Wk X j s × Fp X j s) (λ t. Wk X (suc j) t × Fp X j t) R
+unfolding setR
+w4-ok X C j o R wx jl h =
+  let c0 : List Insn = [ alu64 amov 0 (reg 4) ] in let c1 : List Insn = [ alu64 svm.Sbf.Isa.alsh 0 (imm 3) ] in
+  let c2 : List Insn = [ alu64 aadd 0 (reg 10) ] in let c3 : List Insn = [ stx 8 0 3 (61440 + svm.Sbf.Compile.TBLB) ] in
+  let r2 : List Insn = c2 ++ c3 in let r1 : List Insn = c1 ++ r2 in
+  let h1 = svm.Sbf.Hoare.in-r C o c0 r1 h in let h2 = svm.Sbf.Hoare.in-r C (o + 1) c1 r2 h1 in
+  svm.Sbf.Hoare.spec-seq C o c0 r1 _ (λ t. Wk X j t × (Fp X j t × (t.regs 0 ≡ j))) _ _
+    (spec-wk-alu X C j o amov 0 (reg 4) (Fp X j) _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C o c0 r1 h) (λ s w f.
+       (j, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in rw f.1 (ap some (native.Nat.mod-eq_of_lt (omega jl))), (f, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1) c1 r2 _ (λ t. Wk X j t × (Fp X j t × (t.regs 0 ≡ 8 * j))) _ _
+    (spec-wk-alu X C j (o + 1) svm.Sbf.Isa.alsh 0 (imm 3) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1) c1 r2 h1) (λ s w f.
+       (8 * j, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.wmul in rw f.1 (ap some omega), (f.0, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1) c2 c3 _ (λ t. Wk X j t × (Fp X j t × (t.regs 0 ≡ svm.Sbf.Sim.TOP + 8 * j))) _ _
+    (spec-wk-alu X C j (o + 1 + 1) aadd 0 (reg 10) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1) c2 c3 h2) (λ s w f.
+       (svm.Sbf.Sim.TOP + 8 * j, unfold svm.Sbf.Isa.operand in rw (f.1, w.2) (svm.Sbf.Correct.alu-add-lt (8 * j) svm.Sbf.Sim.TOP omega ∙ ap some omega), (f.0, refl))))
+    (spec-stg C (o + 1 + 1 + 1) 8 0 3 (61440 + svm.Sbf.Compile.TBLB) _ _ R (svm.Sbf.Hoare.in-r C (o + 1 + 1) c2 c3 h2) (λ s z.
+       let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 j z.1.0.2 z.1.0.3 in
+       (z.0.0, record s.mem { stack = wr 8 s.mem.stack (svm.Sbf.Compile.TBLB + 8 * j) (s.regs 3) },
+        rw (z.1.1, tbl-addr j jl) (svm.Sbf.Hoare.store-stack C s.mem 8 (svm.Sbf.Compile.TBLB + 8 * j) (s.regs 3) (rw z.0.4 omega) omega),
+        (wk-tbl X j s (suc s.pc) (s.regs 3) jl (z.1.0.0 ∙ sym (tblv-nodup X j z.1.0.2 z.1.0.3)) (rw z.1.0.0 (omega (li, wx.1, si))) z.0, z.1.0))))))
+
+abbrev pub LNc : List Insn
+LNc = [ ldx 8 0 3 80, alu64 aadd 0 (imm 7), alu64 svm.Sbf.Isa.adiv 0 (imm 8), alu64 svm.Sbf.Isa.amul 0 (imm 8), alu64 aadd 3 (reg 0), alu64 aadd 3 (imm 10336) ]
+
+abbrev pub Fq : svm.Sbf.Sim.Ctx → ℕ → St → Type 0
+Fq X j s = (s.regs 3 ≡ svm.Sbf.Sim.MMI + sa X (suc j)) × (s.regs 4 ≡ j) × (j < nAccs X.ix)
+
+pub ln-ok : (X : svm.Sbf.Sim.Ctx) (C : Cfg) (j o : ℕ) (R : St → Type 0) → svm.Sbf.Correct.WfX X → svm.Sbf.Correct.CfgOk X C
+  → svm.Sbf.Hoare.In C o LNc
+  → svm.Sbf.Hoare.Spec C o LNc (λ s. Wk X (suc j) s × Fp X j s) (λ t. Wk X (suc j) t × Fq X j t) R
+unfolding setR
+ln-ok X C j o R wx co h =
+  let c0 : List Insn = [ ldx 8 0 3 80 ] in let c1 : List Insn = [ alu64 aadd 0 (imm 7) ] in
+  let c2 : List Insn = [ alu64 svm.Sbf.Isa.adiv 0 (imm 8) ] in let c3 : List Insn = [ alu64 svm.Sbf.Isa.amul 0 (imm 8) ] in
+  let c4 : List Insn = [ alu64 aadd 3 (reg 0) ] in let c5 : List Insn = [ alu64 aadd 3 (imm 10336) ] in
+  let r4 : List Insn = c4 ++ c5 in let r3 : List Insn = c3 ++ r4 in let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = c1 ++ r2 in
+  let h1 = svm.Sbf.Hoare.in-r C o c0 r1 h in let h2 = svm.Sbf.Hoare.in-r C (o + 1) c1 r2 h1 in
+  let h3 = svm.Sbf.Hoare.in-r C (o + 1 + 1) c2 r3 h2 in let h4 = svm.Sbf.Hoare.in-r C (o + 1 + 1 + 1) c3 r4 h3 in
+  let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+  let len : ℕ = length (X.db0 (key X.ix j)).bytes in
+  let G : ℕ → St → Type 0 = λ v t. Fp X j t × (t.regs 0 ≡ v) in
+  svm.Sbf.Hoare.spec-seq C o c0 r1 _ (λ t. Wk X (suc j) t × G len t) _ _
+    (svm.Sbf.Correct.spec-ldin C o 8 0 3 80 _ _ _ (svm.Sbf.Hoare.in-l C o c0 r1 h) (λ s z.
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 j z.1.2 z.1.3 in
+       (z.0.0, sa X j, z.1.0, omega, omega (si, li, wx.1), rw z.0.3 (omega (si, li)),
+        co _ 8 false ∙ svm.Sbf.Layout.inOk-hdr X.ix X.db0 X.ix.prog j 80 8 false z.1.2 z.1.3 omega,
+        (wk-reg X (suc j) s (suc s.pc) 0 (rd 8 s.mem.input (sa X j + 80)) (λ q. absurd omega) (λ q. absurd omega) z.0, (z.1,
+          rw z.0.3 (svm.Serial.rd-datalen X.ix X.db0 j z.1.2 z.1.3 (omega (si, li, wx.1))))))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1) c1 r2 _ (λ t. Wk X (suc j) t × G (len + 7) t) _ _
+    (spec-wk-alu X C (suc j) (o + 1) aadd 0 (imm 7) (G len) _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1) c1 r2 h1) (λ s w g.
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 j g.0.2 g.0.3 in
+       (len + 7, unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw g.1 (svm.Sbf.Correct.alu-add-lt len 7 (omega (si, li, wx.1))), (g.0, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1) c2 r3 _ (λ t. Wk X (suc j) t × G ((len + 7) / 8) t) _ _
+    (spec-wk-alu X C (suc j) (o + 1 + 1) svm.Sbf.Isa.adiv 0 (imm 8) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1) c2 r3 h2) (λ s w g.
+       ((len + 7) / 8, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw g.1 refl, (g.0, refl))))
+  (svm.Sbf.Hoare.spec-seq C (o + 1 + 1 + 1) c3 r4 _ (λ t. Wk X (suc j) t × G ((len + 7) / 8 * 8) t) _ _
+    (spec-wk-alu X C (suc j) (o + 1 + 1 + 1) svm.Sbf.Isa.amul 0 (imm 8) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1 + 1) c3 r4 h3) (λ s w g.
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 j g.0.2 g.0.3 in
+       ((len + 7) / 8 * 8, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 svm.Sbf.Isa.wmul in rw g.1 (ap some (omega (si, li, wx.1))), (g.0, refl))))
+  (let F4 : St → Type 0 = λ t. (t.regs 3 ≡ svm.Sbf.Sim.MMI + sa X j + (len + 7) / 8 * 8) × (t.regs 4 ≡ j) × (j < nAccs X.ix) × (isDup X.ix j ≡ false) in
+   svm.Sbf.Hoare.spec-seq C (o + 1 + 1 + 1 + 1) c4 c5 _ (λ t. Wk X (suc j) t × F4 t) _ _
+    (spec-wk-alu X C (suc j) (o + 1 + 1 + 1 + 1) aadd 3 (reg 0) _ _ R (λ q. absurd omega) (λ q. absurd omega) (svm.Sbf.Hoare.in-l C (o + 1 + 1 + 1 + 1) c4 c5 h4) (λ s w g.
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 j g.0.2 g.0.3 in
+       (svm.Sbf.Sim.MMI + sa X j + (len + 7) / 8 * 8, unfold svm.Sbf.Isa.operand in rw (g.0.0, g.1) (svm.Sbf.Correct.alu-add-lt _ _ (omega (si, li, wx.1))),
+        (refl, g.0.1, g.0.2, g.0.3))))
+    (spec-wk-alu X C (suc j) (o + 1 + 1 + 1 + 1 + 1) aadd 3 (imm 10336) F4 (Fq X j) R (λ q. absurd omega) (λ q. absurd omega)
+       (svm.Sbf.Hoare.in-r C (o + 1 + 1 + 1 + 1) c4 c5 h4) (λ s w g.
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 j g.2 g.3 in
+       let nx : sa X (suc j) ≡ sa X j + (10336 + (len + 7) / 8 * 8) = slotAddr-suc X.ix X.db0 j ∙ ap (λ z. sa X j + z) (len-full X.ix X.db0 j g.3) in
+       (svm.Sbf.Sim.MMI + sa X (suc j), unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw g.0 (svm.Sbf.Correct.alu-add-lt _ _ (omega (si, li, wx.1)) ∙ ap some (rw nx omega)),
+        (refl, g.1, g.2))))))))
+
+abbrev pub W4c : List Insn
+W4c = [ alu64 amov 0 (reg 4), alu64 svm.Sbf.Isa.alsh 0 (imm 3), alu64 aadd 0 (reg 10), stx 8 0 3 (61440 + svm.Sbf.Compile.TBLB) ]
+
+abbrev pub Pfull : List Insn
+Pfull = (jmp svm.Sbf.Isa.jge 4 (imm 64) 4 ∷ W4c) ++ LNc
+
+pub full-ok : (X : svm.Sbf.Sim.Ctx) (C : Cfg) (j o : ℕ) (R : St → Type 0) → svm.Sbf.Correct.WfX X → svm.Sbf.Correct.CfgOk X C
+  → svm.Sbf.Hoare.In C o Pfull
+  → svm.Sbf.Hoare.Spec C o Pfull (λ s. Wk X j s × Fp X j s) (λ t. Wk X (suc j) t × Fq X j t) R
+unfolding setR
+full-ok X C j o R wx co h =
+  let SK : List Insn = jmp svm.Sbf.Isa.jge 4 (imm 64) 4 ∷ W4c in
+  svm.Sbf.Hoare.spec-seq C o SK LNc _ (λ t. Wk X (suc j) t × Fp X j t) _ _
+    (svm.Sbf.Hoare.spec-skip C o svm.Sbf.Isa.jge 4 (imm 64) W4c _ (λ s. (Wk X j s × Fp X j s) × (j < 64)) _ R omega (svm.Sbf.Hoare.in-l C o SK LNc h)
+      (svm.Sbf.Hoare.spec-mono C (suc o) W4c _ _ _ _ _ _ (λ s z. z) (λ t z. z.0) (λ t z. z.0)
+         (svm.Sbf.Hoare.spec-hyp C (suc o) W4c _ _ _ (j < 64) (λ jl. w4-ok X C j (suc o) R wx jl
+            (svm.Sbf.Hoare.in-eq C _ (suc o) W4c (svm.Sbf.Hoare.in-r C o [ jmp svm.Sbf.Isa.jge 4 (imm 64) 4 ] W4c (svm.Sbf.Hoare.in-l C o SK LNc h)) omega))))
+      (λ s e z.
+         let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jge (s.regs 4) (svm.Sbf.Isa.operand s.regs (imm 64)) ≡ leb 64 j =
+           unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw z.1.1 (svm.Sbf.Correct.cnd-jge _ _) in
+         (z.0.0, (λ c. (wk-grow X j (record s { pc = suc o + length W4c }) (svm.Sbf.Correct.leb-t (sym ci ∙ c)) z.0, z.1)), (λ c. (z, omega (svm.Sbf.Correct.leb-f (sym ci ∙ c)))))))
+    (ln-ok X C j (o + length SK) R wx co (svm.Sbf.Hoare.in-r C o SK LNc h))
+
+-- ---- a duplicate stub: copy its first occurrence's table entry (if j < 64), step 8 bytes
+abbrev pub Dp : svm.Sbf.Sim.Ctx → ℕ → St → Type 0
+Dp X j s = (s.regs 3 ≡ svm.Sbf.Sim.MMI + sa X j) × (s.regs 4 ≡ j) × (j < nAccs X.ix) × (isDup X.ix j ≡ true)
+  × (s.regs 5 ≡ firstIdx (key X.ix j) X.ix.accs)
+
+abbrev pub W8c : List Insn
+W8c = [ alu64 amov 0 (reg 5), alu64 svm.Sbf.Isa.alsh 0 (imm 3), alu64 aadd 0 (reg 10), ldx 8 0 0 (61440 + svm.Sbf.Compile.TBLB)
+      , alu64 amov 5 (reg 4), alu64 svm.Sbf.Isa.alsh 5 (imm 3), alu64 aadd 5 (reg 10), stx 8 5 0 (61440 + svm.Sbf.Compile.TBLB) ]
+
+abbrev pub Qdup : List Insn
+Qdup = (jmp svm.Sbf.Isa.jge 4 (imm 64) 8 ∷ W8c) ++ [ alu64 aadd 3 (imm 8) ]
+
+pub dup-first : (X : svm.Sbf.Sim.Ctx) (j : ℕ) → isDup X.ix j ≡ true → j < nAccs X.ix
+  → (firstIdx (key X.ix j) X.ix.accs < j) × (svm.Sbf.Sim.tblv X (firstIdx (key X.ix j) X.ix.accs) ≡ svm.Sbf.Sim.tblv X j)
+dup-first X j d h =
+  let lt = firstIdx-lt X.ix.accs (key X.ix j) j (unfold isDup in d) in
+  let fk = svm.Serial.firstIdx-key X.ix (key X.ix j) (unfold key in svm.Serial.mem-get X.ix.accs j h) in
+  (lt, rw fk.1 refl)
