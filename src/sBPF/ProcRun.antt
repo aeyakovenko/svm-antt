@@ -937,7 +937,7 @@ mod _ {H : Type 0} where
     → (u : svm.sBPF.Isa.StH H) → NH u → (isRun u.stat ≡ true → Inv cref a N (a N + length c) B u) → (m : ℕ)
     → (svm.sBPF.Isa.run (C0 Cr cref) m u).stat ≡ svm.sBPF.Isa.running → (svm.sBPF.Isa.run (C0 Cr cref) m u).pc ≡ a N + length c
     → (svm.sBPF.Isa.run (C0 Cr cref) m u).frames ≡ []
-    → (k : ℕ) × (svm.sBPF.Isa.run Cr k (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.run (C0 Cr cref) m u))
+    → (k : ℕ) × (k ≤ m) × (svm.sBPF.Isa.run Cr k (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.run (C0 Cr cref) m u))
   out-norm Cr cs cref c a N B D G V u nh I m r pe fm =
     let E = a N + length c in
     let R = reach Cr cs cref c a N B D G V u nh I m (stop-e cref E (svm.sBPF.Isa.run (C0 Cr cref) m u) fm pe) in
@@ -949,7 +949,7 @@ mod _ {H : Type 0} where
           (λ q. let wm : svm.sBPF.Isa.run (C0 Cr cref) (m - R.0) w ≡ w =
                   svm.sBPF.Proc.run-fix (C0 Cr cref) w (step-loop (C0 Cr cref) w V.nt (isRun-run w.stat rw0)
                     (ap (fetch cref) ((native.Bool.eqb-eq-true_iff _ _).0 q) ∙ V.L.loop)) (m - R.0) in
-            (R.0, R.4 ∙ ap (svm.sBPF.Proc.TR B D G) (sym (R.2 ∙ wm))))
+            (R.0, R.1, R.4 ∙ ap (svm.sBPF.Proc.TR B D G) (sym (R.2 ∙ wm))))
           (λ q. let fx = isExit-of (fetch cref w.pc) (std.Path.subst (λ z. (z || svm.sBPF.Proc.isO isExit (fetch cref w.pc)) ≡ true) q K.1) in
             svm.sBPF.CorrectI.ff (exit-after (C0 Cr cref) w E V.nt (isRun-run w.stat rw0) K.0 fx q (m - R.0)
               (ap (λ z. isRun z.stat) (sym R.2) ∙ rm) (ap (λ z. z.pc) (sym R.2) ∙ pe))))
@@ -988,7 +988,7 @@ mod _ {H : Type 0} where
   pub out-fail : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) → NH u → (isRun u.stat ≡ true → Inv cref a N (a N + length c) B u) → (m : ℕ)
     → (svm.sBPF.Isa.run (C0 Cr cref) m u).stat ≡ svm.sBPF.Isa.halted
-    → (w : svm.sBPF.Isa.StH H) × (k : ℕ) × (svm.sBPF.Isa.run (C0 Cr cref) m u ≡ record w { stat = svm.sBPF.Isa.halted })
+    → (w : svm.sBPF.Isa.StH H) × (k : ℕ) × (k ≤ m) × (w.stat ≡ svm.sBPF.Isa.running) × (svm.sBPF.Isa.run (C0 Cr cref) m u ≡ record w { stat = svm.sBPF.Isa.halted })
       × (svm.sBPF.Isa.run Cr (suc k) (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Isa.ret (svm.sBPF.Proc.TR B D G w) G)
   unfolding Pos svm.sBPF.Proc.rn
   out-fail Cr cs cref c a N B D G V u nh I m hm =
@@ -1003,7 +1003,7 @@ mod _ {H : Type 0} where
         let P = std.Path.subst (λ z. Pos cref a N E B w.regs w.pc z) f Iw.3 in
         let lt : w.pc < E = omega (P.2, (native.Bool.eqb-eq-false_iff _ _).0 ne) in
         let fb : fetch Cr.code w.pc ≡ some exit = V.ag w.pc lt ∙ V.L.ren w.pc exit P.1 lt fx in
-        (w, R.0, R.2 ∙ e,
+        (w, R.0, (let ne : R.0 ≡ m → ⊥ = λ q. svm.sBPF.CorrectI.ff (sym (sym (ap isRun r) ∙ ap (λ z. isRun z.stat) (ap (λ n. svm.sBPF.Isa.run (C0 Cr cref) n u) q) ∙ ap isRun hm)) in omega (R.1, ne)), r, R.2 ∙ e,
           run-snoc Cr R.0 (svm.sBPF.Proc.TR B D G u) ∙ ap (svm.sBPF.Isa.step Cr) R.4
             ∙ svm.sBPF.Hoare.step-exec Cr (svm.sBPF.Proc.TR B D G w) exit V.nt r fb ∙ ret-G Cr B D G w f))
 
@@ -1011,14 +1011,14 @@ mod _ {H : Type 0} where
   pub out-fault : (Cr : svm.sBPF.Isa.CfgH H) (cs cref c : List Insn) (a : ℕ → ℕ) (N B D : ℕ) (G : List Frame) → Env H Cr cs cref c a N B D G
     → (u : svm.sBPF.Isa.StH H) → NH u → (isRun u.stat ≡ true → Inv cref a N (a N + length c) B u) → (m : ℕ)
     → (svm.sBPF.Isa.run (C0 Cr cref) m u).stat ≡ svm.sBPF.Isa.faulted
-    → (k : ℕ) × (svm.sBPF.Isa.run Cr k (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.run (C0 Cr cref) m u))
+    → (k : ℕ) × (k ≤ m) × (svm.sBPF.Isa.run Cr k (svm.sBPF.Proc.TR B D G u) ≡ svm.sBPF.Proc.TR B D G (svm.sBPF.Isa.run (C0 Cr cref) m u))
   out-fault Cr cs cref c a N B D G V u nh I m hm =
     let E = a N + length c in
     let st : stop cref E (svm.sBPF.Isa.run (C0 Cr cref) m u) ≡ true = rw hm refl in
     let R = reach Cr cs cref c a N B D G V u nh I m st in
     let w = svm.sBPF.Isa.run (C0 Cr cref) R.0 u in
     at-stop Cr cs cref c a N B D G V w (m - R.0) R.3 (ap (λ z. isRun z.stat) (sym R.2) ∙ ap isRun hm)
-      (λ nr e. (R.0, R.4 ∙ ap (svm.sBPF.Proc.TR B D G) (sym (R.2 ∙ e))))
+      (λ nr e. (R.0, R.1, R.4 ∙ ap (svm.sBPF.Proc.TR B D G) (sym (R.2 ∙ e))))
       (λ r f fx ne e. svm.sBPF.CorrectI.ff (sym (ap (λ z. isHalt z.stat) (sym e ∙ sym R.2) ∙ ap isHalt hm)))
 
 -- ---- the layout from the append shape: the bytes P ++ map rn c ++ R2 (body j at |P|), the reference
