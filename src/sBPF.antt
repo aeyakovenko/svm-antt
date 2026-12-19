@@ -6,6 +6,7 @@ pub mod Host
 pub mod Compile
 pub mod Elf
 pub mod ElfRt
+pub mod ProgSpec
 pub mod Examples
 pub mod Diff
 pub mod Hoare

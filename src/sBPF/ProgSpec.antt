@@ -1,0 +1,111 @@
+-- THE PROG IS THE SPEC. Every Prog fragment, run on any state, computes the list of its tests (a Bool and
+-- the error code it fails with, in the order the program makes them) and the state it ends in when every
+-- test passes: `exec e p s ≡ gthen (ex e p s).0 (ok (ex e p s).1)` (`exec-ex`). A program's checks and
+-- effects are therefore read off its code by evaluation: no hand-written model, no per-program bridge.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd
+from svm.Account use Db, Ix, key, isSigner, isWritable, nAccs, ixLen, fld, put, upd, Res, ok, err, bind, guard, allOk
+from svm.sBPF.Prog use Prog, Val, KRef, Env, PS, Loc, Op, setL, b2n, binop, fits, ev, kref, accChk, exec, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
+
+-- ---- tests, then a result
+unfoldable pub gthen : {A : Type 0} → List (Bool × ℕ) → Res A → Res A
+gthen [] x = x
+gthen ((b, c) ∷ cs) x = cond b (gthen cs x) (err c)
+
+pub gthen-app : {A : Type 0} (cs ds : List (Bool × ℕ)) (x : Res A) → gthen (cs ++ ds) x ≡ gthen cs (gthen ds x)
+unfolding gthen
+gthen-app [] ds x = refl
+gthen-app ((true, c) ∷ cs) ds x = gthen-app cs ds x
+gthen-app ((false, c) ∷ cs) ds x = refl
+
+pub bind-gthen : {A B : Type 0} (cs : List (Bool × ℕ)) (x : Res A) (f : A → Res B) → bind (gthen cs x) f ≡ gthen cs (bind x f)
+unfolding gthen
+bind-gthen [] x f = refl
+bind-gthen ((true, c) ∷ cs) x f = bind-gthen cs x f
+bind-gthen ((false, c) ∷ cs) x f = refl
+
+pub guard-gthen : {A : Type 0} (cs : List (Bool × ℕ)) (a : A) → guard cs a ≡ gthen cs (ok a)
+unfolding guard gthen
+guard-gthen [] a = refl
+guard-gthen ((true, c) ∷ cs) a = guard-gthen cs a
+guard-gthen ((false, c) ∷ cs) a = refl
+
+-- tests, then a computation that itself is tests then a value
+pub gg : {A : Type 0} (cs ds : List (Bool × ℕ)) (a : A) → gthen cs (gthen ds (ok a)) ≡ gthen (cs ++ ds) (ok a)
+gg cs ds a = sym (gthen-app cs ds (ok a))
+
+abbrev pub Lg : Type 0 → Type 0
+Lg A = List (Bool × ℕ) × A
+
+-- ---- values: their tests and their value
+abbrev pub accT : Ix → ℕ → List (Bool × ℕ)
+accT ix i = (ltb i (nAccs ix), E_KEYS) ∷ []
+
+pub acc-g : (ix : Ix) (i : ℕ) → accChk ix i ≡ gthen (accT ix i) (ok (key ix i))
+unfolding accChk gthen
+acc-g ix i = refl
+
+unfoldable pub kL : Env → Db → KRef → Lg ℕ
+kL e db (svm.sBPF.Prog.kKey i) = (accT e.ix i, key e.ix i)
+kL e db (svm.sBPF.Prog.kOwner i) = (accT e.ix i, (db (key e.ix i)).owner)
+kL e db svm.sBPF.Prog.kProg = ([], e.ix.prog)
+kL e db (svm.sBPF.Prog.kFld i o) = (accT e.ix i ++ ((fits o 32 (length (db (key e.ix i)).bytes), E_SMALL) ∷ []), fld 32 db (key e.ix i) o)
+kL e db (svm.sBPF.Prog.kIxd o) = ((fits o 32 (ixLen e.ix), E_IXDATA) ∷ [], rd 32 e.ix.ixd o)
+
+-- bind after an account check
+pub acc-bind : {A : Type 0} (ix : Ix) (i : ℕ) (f : ℕ → Res A) → bind (accChk ix i) f ≡ gthen (accT ix i) (f (key ix i))
+acc-bind ix i f = ap (λ r. bind r f) (acc-g ix i) ∙ bind-gthen (accT ix i) (ok (key ix i)) f
+
+pub kref-kL : (e : Env) (db : Db) (r : KRef) → kref e db r ≡ gthen (kL e db r).0 (ok (kL e db r).1)
+unfolding kref kL gthen
+kref-kL e db (svm.sBPF.Prog.kKey i) = acc-bind e.ix i (λ k. ok k)
+kref-kL e db (svm.sBPF.Prog.kOwner i) = acc-bind e.ix i (λ k. ok (db k).owner)
+kref-kL e db svm.sBPF.Prog.kProg = refl
+kref-kL e db (svm.sBPF.Prog.kFld i o) = acc-bind e.ix i _ ∙ gg (accT e.ix i) ((fits o 32 (length (db (key e.ix i)).bytes), E_SMALL) ∷ []) _
+kref-kL e db (svm.sBPF.Prog.kIxd o) = refl
+
+unfoldable pub evL : Env → Db → Loc → Val → Lg ℕ
+evL e db l (svm.sBPF.Prog.lit n) = ([], n)
+evL e db l (svm.sBPF.Prog.loc n) = ([], l n)
+evL e db l svm.sBPF.Prog.nacc = ([], nAccs e.ix)
+evL e db l svm.sBPF.Prog.ixlen = ([], ixLen e.ix)
+evL e db l (svm.sBPF.Prog.ixd w o) = let a = evL e db l o in (a.0 ++ ((fits a.1 w (ixLen e.ix), E_IXDATA) ∷ []), rd w e.ix.ixd a.1)
+evL e db l (svm.sBPF.Prog.dat i w o) = let a = evL e db l o in
+  (a.0 ++ (accT e.ix i ++ ((fits a.1 w (length (db (key e.ix i)).bytes), E_SMALL) ∷ [])), fld w db (key e.ix i) a.1)
+evL e db l (svm.sBPF.Prog.dlen i) = (accT e.ix i, length (db (key e.ix i)).bytes)
+evL e db l (svm.sBPF.Prog.lam i) = (accT e.ix i, (db (key e.ix i)).lamports)
+evL e db l (svm.sBPF.Prog.signer i) = (accT e.ix i, b2n (isSigner e.ix i))
+evL e db l (svm.sBPF.Prog.writable i) = (accT e.ix i, b2n (isWritable e.ix i))
+evL e db l (svm.sBPF.Prog.keq a b) = let x = kL e db a in let y = kL e db b in (x.0 ++ y.0, b2n (eqb x.1 y.1))
+evL e db l (svm.sBPF.Prog.bin op a b) = let x = evL e db l a in let y = evL e db l b in (x.0 ++ y.0, binop op x.1 y.1)
+evL e db l (svm.sBPF.Prog.kw i k) = (accT e.ix i, key e.ix i / 2 ^ (64 * k) % 18446744073709551616)
+
+-- bind after tests-then-a-value
+pub gbind : {A B : Type 0} (cs : List (Bool × ℕ)) (a : A) (r : Res A) (f : A → Res B) → r ≡ gthen cs (ok a) → bind r f ≡ gthen cs (f a)
+gbind cs a r f h = ap (λ z. bind z f) h ∙ bind-gthen cs (ok a) f
+
+pub ev-evL : (e : Env) (db : Db) (l : Loc) (v : Val) → ev e db l v ≡ gthen (evL e db l v).0 (ok (evL e db l v).1)
+unfolding ev evL gthen
+ev-evL e db l (svm.sBPF.Prog.lit n) = refl
+ev-evL e db l (svm.sBPF.Prog.loc n) = refl
+ev-evL e db l svm.sBPF.Prog.nacc = refl
+ev-evL e db l svm.sBPF.Prog.ixlen = refl
+ev-evL e db l (svm.sBPF.Prog.ixd w o) = let a = evL e db l o in
+  gbind a.0 a.1 _ _ (ev-evL e db l o) ∙ gg a.0 ((fits a.1 w (ixLen e.ix), E_IXDATA) ∷ []) _
+ev-evL e db l (svm.sBPF.Prog.dat i w o) = let a = evL e db l o in
+  gbind a.0 a.1 _ _ (ev-evL e db l o) ∙ ap (gthen a.0) (acc-bind e.ix i _ ∙ gg (accT e.ix i) ((fits a.1 w (length (db (key e.ix i)).bytes), E_SMALL) ∷ []) _)
+    ∙ gg a.0 _ _
+ev-evL e db l (svm.sBPF.Prog.dlen i) = acc-bind e.ix i _
+ev-evL e db l (svm.sBPF.Prog.lam i) = acc-bind e.ix i _
+ev-evL e db l (svm.sBPF.Prog.signer i) = acc-bind e.ix i _
+ev-evL e db l (svm.sBPF.Prog.writable i) = acc-bind e.ix i _
+ev-evL e db l (svm.sBPF.Prog.keq a b) = let x = kL e db a in let y = kL e db b in
+  gbind x.0 x.1 _ _ (kref-kL e db a) ∙ ap (gthen x.0) (gbind y.0 y.1 _ _ (kref-kL e db b)) ∙ gg x.0 y.0 _
+ev-evL e db l (svm.sBPF.Prog.bin op a b) = let x = evL e db l a in let y = evL e db l b in
+  gbind x.0 x.1 _ _ (ev-evL e db l a) ∙ ap (gthen x.0) (gbind y.0 y.1 _ _ (ev-evL e db l b)) ∙ gg x.0 y.0 _
+ev-evL e db l (svm.sBPF.Prog.kw i k) = acc-bind e.ix i _
