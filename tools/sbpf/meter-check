@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""meter-check: the instruction meter (svm.Runtime.Machine.runCodeM) against LiteSVM. Evaluates
+svm.sBPF.Meter.meterClose with `antt nf` and compares with the harness's outcome for close-ok at the same
+three budgets (1192: ok, 0 left; 1191: ProgramFailedToComplete; 1092: ComputationalBudgetExceeded).
+Codes: PFC = (40 + 64) << 32, CBE = (37 + 64) << 32."""
+import os, subprocess, sys
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+antt = os.environ.get("ANTT", "/home/ubuntu/build-tree/rattle-src/rattle/antt/target/release/antt")
+r = subprocess.run([antt, "nf", "--whole", "src/sBPF/Meter.antt", "meterClose"], cwd=root, capture_output=True, text=True)
+out = r.stdout.strip().splitlines()[-1]
+want = "(0 ∷ 0 ∷ []) ∷ (1 ∷ 446676598784 ∷ []) ∷ (1 ∷ 433791696896 ∷ []) ∷ []"
+print("model:", out)
+sys.exit(0 if out.replace(" ", "") == want.replace(" ", "") else 1)

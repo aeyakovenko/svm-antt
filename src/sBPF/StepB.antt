@@ -1,0 +1,176 @@
+-- STEP BOUNDS: code with only forward jumps (no calls) runs through a segment within its length: every
+-- step either stops the machine or moves the pc forward. With the code truncated after the segment,
+-- leaving it faults, so a run that ends running at the segment's end, or halted, is the first such.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, ltb-eq-true_iff
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, CfgH, StH, Stat, running, halted, faulted, step, run, fetch, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit
+
+-- an instruction that cannot move the pc backward (nor call)
+unfoldable pub fwdI : Insn → Bool
+fwdI (ja off) = ltb off 32768
+fwdI (jmp k d src off) = ltb off 32768
+fwdI (jmp32 k d src off) = ltb off 32768
+fwdI (call i) = false
+fwdI (callx d) = false
+fwdI i = true
+
+unfoldable pub fwdC : List Insn → Bool
+fwdC [] = true
+fwdC (i ∷ is) = fwdI i && fwdC is
+
+unfoldable pub isRunS : Stat → Bool
+isRunS running = true
+isRunS halted = false
+isRunS faulted = false
+
+mod _ {H : Type 0} where
+  -- after a step from a running state at a forward instruction (frames empty): stopped, or the pc moved forward
+  abbrev pub Fw : StH H → StH H → Type 0
+  Fw s s' = (isRunS s'.stat ≡ true) → (s.pc < s'.pc) × (s'.frames ≡ s.frames)
+
+  pub ffb : {A : Type 0} → false ≡ true → A
+  ffb h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+
+  pub setOpt-fw : (s : StH H) (d : ℕ) (x : Option ℕ) → Fw s (svm.sBPF.Isa.setOpt s d x)
+  unfolding svm.sBPF.Isa.setOpt isRunS
+  setOpt-fw s d (some v) = λ h. (omega, refl)
+  setOpt-fw s d none = λ h. ffb h
+
+  pub setOptE-fw : (s : StH H) (d e : ℕ) (x : Option ℕ) → Fw s (svm.sBPF.Isa.setOptE s d e x)
+  unfolding svm.sBPF.Isa.setOptE isRunS
+  setOptE-fw s d e (some v) = λ h. (omega, refl)
+  setOptE-fw s d e none = λ h. ffb h
+
+  pub memOptE-fw : (s : StH H) (e : ℕ) (x : Option svm.sBPF.Isa.Mem) → Fw s (svm.sBPF.Isa.memOptE s e x)
+  unfolding svm.sBPF.Isa.memOptE isRunS
+  memOptE-fw s e (some m) = λ h. (omega, refl)
+  memOptE-fw s e none = λ h. ffb h
+
+  pub goto-fw : (s : StH H) (off : ℕ) → off < 32768 → Fw s (svm.sBPF.Isa.goto s (svm.sBPF.Isa.jtgt s.pc off))
+  unfolding svm.sBPF.Isa.goto isRunS
+  goto-fw s off h = rw (svm.sBPF.Hoare.jtgt-fwd s.pc off h) (λ r. (omega, refl))
+
+  pub branch-fw : (s : StH H) (b : Bool) (off : ℕ) → off < 32768 → Fw s (svm.sBPF.Isa.branch s b off)
+  unfolding svm.sBPF.Isa.branch isRunS
+  branch-fw s true off h = goto-fw s off h
+  branch-fw s false off h = λ r. (omega, refl)
+
+  pub sysRet-fw : (s : StH H) (r : svm.sBPF.Isa.SysRes H) → Fw s (svm.sBPF.Isa.sysRet s r)
+  unfolding svm.sBPF.Isa.sysRet isRunS
+  sysRet-fw s (svm.sBPF.Isa.sysOk r0 m h2) = λ h. (omega, refl)
+  sysRet-fw s (svm.sBPF.Isa.sysErr e) = λ h. ffb h
+
+  pub exec-fw : (C : CfgH H) (s : StH H) (i : Insn) → fwdI i ≡ true → s.frames ≡ [] → Fw s (svm.sBPF.Isa.exec C s i)
+  unfolding fwdI svm.sBPF.Isa.exec isRunS svm.sBPF.Isa.fault svm.sBPF.Isa.ret
+  exec-fw C s (alu64 op d src) h f = setOpt-fw s d _
+  exec-fw C s (alu32 op d src) h f = setOpt-fw s d _
+  exec-fw C s (lddw d v) h f = λ r. (omega, refl)
+  exec-fw C s (lddw2 v) h f = λ r. ffb r
+  exec-fw C s (ldx w d b off) h f = setOptE-fw s d _ _
+  exec-fw C s (stx w b r off) h f = memOptE-fw s _ _
+  exec-fw C s (st w b off i) h f = memOptE-fw s _ _
+  exec-fw C s (ja off) h f = goto-fw s off ((ltb-eq-true_iff _ _).0 h)
+  exec-fw C s (jmp k d src off) h f = branch-fw s _ off ((ltb-eq-true_iff _ _).0 h)
+  exec-fw C s (jmp32 k d src off) h f = branch-fw s _ off ((ltb-eq-true_iff _ _).0 h)
+  exec-fw C s (call i) h f = ffb h
+  exec-fw C s (syscall n) h f = sysRet-fw s _
+  exec-fw C s (callx d) h f = ffb h
+  exec-fw C s exit h f = rw f (λ r. ffb r)
+
+  -- a forward instruction runs the same on any code (only calls read the code's length)
+  pub exec-code : (C : CfgH H) (cs : List Insn) (s : StH H) (i : Insn) → fwdI i ≡ true → svm.sBPF.Isa.exec (record C { code = cs }) s i ≡ svm.sBPF.Isa.exec C s i
+  unfolding fwdI svm.sBPF.Isa.exec svm.sBPF.Isa.load svm.sBPF.Isa.store
+  exec-code C cs s (call j) h = ffb h
+  exec-code C cs s (callx d) h = ffb h
+  exec-code C cs s i h = refl
+
+pub ffs : {A : Type 0} → false ≡ true → A
+ffs h = absurd (std.Path.subst (λ b. cond b ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+
+pub andL : {a b : Bool} → (a && b) ≡ true → a ≡ true
+andL {a = true} h = refl
+andL {a = false} h = ffs h
+
+pub andR : {a b : Bool} → (a && b) ≡ true → b ≡ true
+andR {a = true} h = h
+andR {a = false} h = ffs h
+
+unfoldable pub someOr : Insn → Option Insn → Insn
+someOr d (some x) = x
+someOr d none = d
+
+unfoldable pub isSome : Option Insn → Bool
+isSome (some x) = true
+isSome none = false
+
+pub fetch-fwdC : (l : List Insn) (j : ℕ) (i : Insn) → fwdC l ≡ true → fetch l j ≡ some i → fwdI i ≡ true
+unfolding fwdC fetch isSome someOr
+fetch-fwdC [] j i h e = ffs (ap isSome e)
+fetch-fwdC (x ∷ xs) zero i h e = rw (ap (someOr x) (sym e)) (andL h)
+fetch-fwdC (x ∷ xs) (suc j) i h e = fetch-fwdC xs j i (andR {a = fwdI x} h) e
+
+pub fetch-drop : (cs : List Insn) (o p : ℕ) → o ≤ p → fetch cs p ≡ fetch (drop o cs) (p - o)
+unfolding fetch drop
+fetch-drop cs zero p h = ap (fetch cs) (let z : p ≡ p - 0 = omega in z)
+fetch-drop [] (suc o) p h = refl
+fetch-drop (x ∷ xs) (suc o) zero h = absurd (omega h)
+fetch-drop (x ∷ xs) (suc o) (suc p) h = fetch-drop xs o p (omega h) ∙ ap (fetch (drop o xs)) (let z : p - o ≡ suc p - suc o = omega in z)
+
+pub fetch-len : (cs : List Insn) (p : ℕ) (i : Insn) → fetch cs p ≡ some i → p < length cs
+unfolding fetch isSome
+fetch-len [] p i e = ffs (ap isSome e)
+fetch-len (x ∷ xs) zero i e = omega
+fetch-len (x ∷ xs) (suc p) i e = omega (fetch-len xs p i e)
+
+pub fetch-fwd : (cs : List Insn) (o p : ℕ) (i : Insn) → fwdC (drop o cs) ≡ true → o ≤ p → fetch cs p ≡ some i → fwdI i ≡ true
+fetch-fwd cs o p i h hp e = fetch-fwdC (drop o cs) (p - o) i h (sym (fetch-drop cs o p hp) ∙ e)
+
+mod _ {H : Type 0} where
+  pub step-fw : (C : CfgH H) (o : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → fwdC (drop o C.code) ≡ true → Fw s (step C s)
+  unfolding step isRunS
+  step-fw C o s r f hp hc = go (fetch C.code s.pc) refl
+    where
+      go : (x : Option Insn) → fetch C.code s.pc ≡ x → Fw s (step C s)
+      go (some i) e = rw (svm.sBPF.Hoare.step-exec C s i r e) (exec-fw C s i (fetch-fwd C.code o s.pc i hc hp e) f)
+      go none e = rw (r, e) (λ z. ffs z)
+
+pub isRunS-t : (x : Stat) → isRunS x ≡ true → x ≡ running
+unfolding isRunS
+isRunS-t running h = refl
+isRunS-t halted h = ffs h
+isRunS-t faulted h = ffs h
+
+mod _ {H : Type 0} where
+  pub step-still : (C : CfgH H) (s : StH H) → isRunS s.stat ≡ false → step C s ≡ s
+  unfolding step isRunS
+  step-still C s h = go s.stat refl h
+    where
+      go : (x : Stat) → s.stat ≡ x → isRunS x ≡ false → step C s ≡ s
+      go running e hx = ffs (sym hx)
+      go halted e hx = rw e refl
+      go faulted e hx = rw e refl
+
+  pub run-still : (C : CfgH H) (n : ℕ) (s : StH H) → isRunS s.stat ≡ false → run C n s ≡ s
+  unfolding run step isRunS
+  run-still C zero s h = refl
+  run-still C (suc n) s h = ap (run C n) (step-still C s h) ∙ run-still C n s h
+
+
+  -- a run through forward code that is still running moved the pc at least one per step
+  pub run-pc : (C : CfgH H) (o n : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → fwdC (drop o C.code) ≡ true
+    → isRunS (run C n s).stat ≡ true → (s.pc + n ≤ (run C n s).pc) × ((run C n s).frames ≡ [])
+  unfolding run
+  run-pc C o zero s r f hp hc h = (omega, f)
+  run-pc C o (suc n) s r f hp hc h =
+    let s1 = step C s in
+    let fw = step-fw C o s r f hp hc in
+    svm.sBPF.Tail.by-cases (isRunS s1.stat)
+      (λ q. let w = fw q in
+        let ih = run-pc C o n s1 (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h in
+        (omega (w.0, ih.0), ih.1))
+      (λ q. ffs (sym q ∙ sym (ap (λ t. isRunS t.stat) (run-still C n s1 q)) ∙ h))

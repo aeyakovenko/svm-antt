@@ -94,3 +94,4 @@ runOn S clock reg models fuel tx (suc dep) stack cu ix db = elim (reg ix.prog)
 -- the System program as a model (150 CU)
 abbrev pub systemModel : ℕ → Option ((Ix → Db → Res Db) × ℕ)
 systemModel p = cond (eqb p 0) (some (svm.Runtime.System.run, 150)) none
+

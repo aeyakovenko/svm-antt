@@ -1,0 +1,19 @@
+-- THE INSTRUCTION METER (RUNTIME.md D15) on the shipped module: svm.Runtime.Machine.runCodeM charges 1 CU
+-- per executed instruction on the same meter as the syscalls.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from svm.Account use Db, Ix, Res, ok, err
+
+abbrev pub cuOf : Res (Db × ℕ × List ℕ × ℕ) → List ℕ
+cuOf r = elim r [ ok v ↦ 0 ∷ v.3 ∷ [] | err c ↦ 1 ∷ c ∷ [] ]
+
+abbrev pub closeRun : ℕ → Res (Db × ℕ × List ℕ × ℕ)
+closeRun cu = svm.Runtime.Machine.runCodeM svm.Runtime.Pda.sha-inhabited (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) 3000
+  (λ st c cix d. err 0) [] [] cu svm.sBPF.CorrectS.wIx3 svm.sBPF.CorrectS.wDb
+
+-- the model's outcome at three budgets, evaluated by tools/sbpf/meter-check (antt nf) against LiteSVM
+-- (close-ok on the shipped InsuranceModule, the same instruction path): 1192 CU consumed (1092
+-- instructions + the event's 100); a budget of 1191 fails ProgramFailedToComplete (the meter), 1092
+-- ComputationalBudgetExceeded (the event's charge)
+pub meterClose : List (List ℕ)
+meterClose = cuOf (closeRun 1192) ∷ cuOf (closeRun 1191) ∷ cuOf (closeRun 1092) ∷ []
