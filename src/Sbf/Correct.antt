@@ -18,6 +18,10 @@ from svm.Sbf.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-sam
 from svm.Sbf.Prog use Val, Loc, ev, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin
 from svm.Sbf.Compile use cv, NACCB, IXLENB
 
+-- well-formed widths
+unfoldable pub isW : ℕ → Bool
+isW w = eqb w 1 || eqb w 2 || eqb w 4 || eqb w 8
+
 -- well-formed values: literals are u64, locals and accounts in their tables, temporaries in theirs
 unfoldable pub wfV : Val → ℕ → Bool
 wfV (lit n) d = ltb n U64
@@ -28,6 +32,8 @@ wfV (dlen i) d = ltb i 64
 wfV (lam i) d = ltb i 64
 wfV (signer i) d = ltb i 64
 wfV (writable i) d = ltb i 64
+wfV (ixd w o) d = isW w && wfV o d
+wfV (dat i w o) d = ltb i 64 && (isW w && wfV o d)
 wfV v d = false
 
 pub lt-of : {a b : ℕ} → ltb a b ≡ true → a < b
@@ -126,10 +132,6 @@ leb-t {a} {b} h = (leb-eq-true_iff a b).0 h
 
 pub leb-f : {a b : ℕ} → leb a b ≡ false → b < a
 leb-f {a} {b} h = (native.Bool.leb-eq-false_iff a b).0 h
-
--- well-formed widths
-unfoldable pub isW : ℕ → Bool
-isW w = eqb w 1 || eqb w 2 || eqb w 4 || eqb w 8
 
 pub isW-le : (w : ℕ) → isW w ≡ true → (0 < w) × (w ≤ 8)
 unfolding isW
@@ -472,6 +474,9 @@ dat-tail X C db L T i w o d q wx co ww il h =
     go true q = refl
     go false q = absurd cc
 
+pub ev-bind-err : (X : Ctx) (db : Db) (L : Loc) (o : Val) (f : ℕ → Res ℕ) (c : ℕ) → ev (envOf X) db L o ≡ err c → bind (ev (envOf X) db L o) f ≡ err c
+ev-bind-err X db L o f c h = rw h refl
+
 pub cv-ok : (X : Ctx) (C : Cfg) (v : Val) (d o : ℕ) → WfX X → CfgOk X C → wfV v d ≡ true → In C o (cv v d)
   → (db : Db) (L : Loc) (T : ℕ → ℕ) → Spec C o (cv v d) (Pre X db L T d) (PostV X db L T d v) (FailV X db L v)
 unfolding cv wfV svm.Sbf.Isa.fetch
@@ -499,4 +504,15 @@ cv-ok X C (writable i) d o wx co wf h db L T = spec-hdr X C db L T d o i 1 2 (wr
   (λ c e. unfold ev in bind-err _ _ c e)
   (λ hi sm. let f = svm.Sbf.Layout.first-of X.ix i hi in
      unfold ev in bind-ok _ _ _ (accChk-ok X.ix i hi) ∙ ap ok (sym (svm.Sbf.Layout.rd-writable X.ix db (fi X i) f.0 f.2 ∙ rw (isWritable-first X.ix i hi) (unfold svm.Sbf.Prog.b2n in refl))))
+cv-ok X C (ixd w v) d o wx co wf h db L T =
+  spec-seq C o (cv v d) (ixdT w) _ (PostV X db L T d v) _ _
+    (spec-mono C o (cv v d) _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0, unfold ev in ev-bind-err X db L v _ (t.regs 0) p.1))
+      (cv-ok X C v d o wx co (and-r wf) (in-l C o (cv v d) (ixdT w) h) db L T))
+    (ixd-tail X C db L T w v d (o + length (cv v d)) wx co (and-l wf) (in-r C o (cv v d) (ixdT w) h))
+cv-ok X C (dat i w v) d o wx co wf h db L T =
+  let A : List Insn = svm.Sbf.Compile.accAddr i ++ datT w in
+  spec-seq C o (cv v d) A _ (PostV X db L T d v) _ _
+    (spec-mono C o (cv v d) _ _ _ _ _ _ (λ s p. p) (λ t p. p) (λ t p. (p.0, unfold ev in ev-bind-err X db L v _ (t.regs 0) p.1))
+      (cv-ok X C v d o wx co (and-r (and-r wf)) (in-l C o (cv v d) A h) db L T))
+    (dat-tail X C db L T i w v d (o + length (cv v d)) wx co (and-l (and-r wf)) (lt-of (and-l wf)) (in-r C o (cv v d) A h))
 cv-ok X C v d o wx co wf h db L T = absurd cc
