@@ -1,0 +1,201 @@
+-- LINK 3b, THE ELF WRITER: the loaded segment of `elf c`, decoded by the loader rule (`decText`), is exactly c,
+-- for every c whose fields fit their slots (`encOk`, true of the compiler's output); the entry is pc 0.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from svm.sBPF.StepB use bcase
+from svm.sBPF.Correct use and-l
+from svm.sBPF.CorrectS use and-r2
+from native.List use length, take, drop
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit
+from svm.sBPF.Elf use raw, enc, text, elf, decS, decT, fixL, decText, textOf, entryOf
+
+-- ---- the fields of one slot come back
+pub f-reg : (d s : ℕ) → d < 16 → ((s * 16 + d) % 16 ≡ d) × ((s * 16 + d) / 16 ≡ s)
+f-reg d s h = (omega, omega)
+
+pub f-off : (off : ℕ) → off < 65536 → off % 256 + 256 * (off / 256 % 256) ≡ off
+f-off off h = omega
+
+pub f-imm : (im : ℕ) → im < 4294967296 → im % 256 + 256 * (im / 256 % 256 + 256 * (im / 256 / 256 % 256 + 256 * (im / 256 / 256 / 256 % 256))) ≡ im
+f-imm im h = omega
+
+pub le0 : (v : ℕ) → svm.Bytes.le 0 v ≡ []
+unfolding svm.Bytes.le svm.Bytes.wr native.List.replicate
+le0 v = refl
+
+pub raw-bytes : (opc d s off im : ℕ) → raw opc d s off im ≡ opc ∷ (s * 16 + d) ∷ (off % 256) ∷ (off / 256 % 256) ∷ (im % 256) ∷ (im / 256 % 256)
+  ∷ (im / 256 / 256 % 256) ∷ (im / 256 / 256 / 256 % 256) ∷ []
+raw-bytes opc d s off im = rw (svm.sBPF.CpiDec.le-suc 1 off, svm.sBPF.CpiDec.le-suc 0 (off / 256), le0 (off / 256 / 256),
+  svm.sBPF.CpiDec.le-suc 3 im, svm.sBPF.CpiDec.le-suc 2 (im / 256), svm.sBPF.CpiDec.le-suc 1 (im / 256 / 256), svm.sBPF.CpiDec.le-suc 0 (im / 256 / 256 / 256), le0 (im / 256 / 256 / 256 / 256)) refl
+
+-- one slot decodes to its fields
+pub dec-raw : (opc d s off im : ℕ) (r : List ℕ) → d < 16 → off < 65536 → im < 4294967296
+  → decT (raw opc d s off im ++ r) ≡ std.Option.bind (decS opc d s off im) (λ i. std.Option.map (λ is. i ∷ is) (decT r))
+unfolding decT
+dec-raw opc d s off im r hd ho hi =
+  let K = λ (i : Insn). std.Option.map (λ is. i ∷ is) (decT r) in
+  let X = off % 256 + 256 * (off / 256 % 256) in
+  let Y = im % 256 + 256 * (im / 256 % 256 + 256 * (im / 256 / 256 % 256 + 256 * (im / 256 / 256 / 256 % 256))) in
+  ap (λ z. decT (z ++ r)) (raw-bytes opc d s off im)
+    ∙ ap (λ a. std.Option.bind (decS opc a ((s * 16 + d) / 16) X Y) K) (f-reg d s hd).0
+    ∙ ap (λ b. std.Option.bind (decS opc d b X Y) K) (f-reg d s hd).1
+    ∙ ap (λ c. std.Option.bind (decS opc d s c Y) K) (f-off off ho)
+    ∙ ap (λ e. std.Option.bind (decS opc d s off e) K) (f-imm im hi)
+
+unfoldable pub negOk : svm.sBPF.Isa.Alu → Src → Bool
+negOk svm.sBPF.Isa.aneg s = elim s [ reg r ↦ false | imm i ↦ eqb i 0 ]
+negOk op s = true
+
+-- ---- each instruction's slot decodes to it (a lddw to its low half, a lddw2 to its 32-bit pattern)
+unfoldable pub pre : Insn → Insn
+pre (lddw d v) = lddw d (v % 4294967296)
+pre (lddw2 h) = lddw2 (h % 4294967296)
+pre i = i
+
+abbrev pub srcOk : Src → Bool
+srcOk s = elim s [ reg r ↦ true | imm i ↦ ltb i 4294967296 ]
+
+abbrev pub wOk : ℕ → Bool
+wOk w = eqb w 1 || eqb w 2 || eqb w 4 || eqb w 8
+
+-- the fields fit their slots: registers < 16, offsets < 2^16, immediates < 2^32, widths 1 / 2 / 4 / 8, a negation
+-- with no operand
+unfoldable pub okI : Insn → Bool
+okI (alu64 op d s) = ltb d 16 && srcOk s && negOk op s
+okI (alu32 op d s) = ltb d 16 && srcOk s && negOk op s
+okI (lddw d v) = ltb d 16
+okI (lddw2 h) = true
+okI (ldx w d s off) = ltb d 16 && ltb off 65536 && wOk w
+okI (stx w d s off) = ltb d 16 && ltb off 65536 && wOk w
+okI (st w d off i) = ltb d 16 && ltb off 65536 && ltb i 4294967296 && wOk w
+okI (ja off) = ltb off 65536
+okI (jmp k d s off) = ltb d 16 && srcOk s && ltb off 65536
+okI (jmp32 k d s off) = ltb d 16 && srcOk s && ltb off 65536
+okI (call i) = ltb i 4294967296
+okI (syscall h) = ltb h 4294967296
+okI (callx d) = ltb d 16
+okI exit = true
+
+pub w-cases : (w : ℕ) → wOk w ≡ true → (P : ℕ → Type 0) → P 1 → P 2 → P 4 → P 8 → P w
+w-cases w h P p1 p2 p4 p8 = bcase (eqb w 1) (λ e. rw ((native.Bool.eqb-eq-true_iff w 1).0 e) p1) (λ e1. bcase (eqb w 2)
+  (λ e. rw ((native.Bool.eqb-eq-true_iff w 2).0 e) p2) (λ e2. bcase (eqb w 4) (λ e. rw ((native.Bool.eqb-eq-true_iff w 4).0 e) p4)
+  (λ e4. rw ((native.Bool.eqb-eq-true_iff w 8).0 (rw (e1, e2, e4) at h)) p8)))
+
+abbrev pub DE : Insn → List ℕ → Type 0
+DE i r = decT (enc i ++ r) ≡ std.Option.map (λ is. pre i ∷ is) (decT r)
+
+pub lt : (x n : ℕ) → ltb x n ≡ true → x < n
+lt x n h = (native.Bool.ltb-eq-true_iff x n).0 h
+
+pub dec-enc : (i : Insn) (r : List ℕ) → okI i ≡ true → DE i r
+unfolding okI negOk enc pre decS svm.sBPF.Elf.aluBase svm.sBPF.Elf.jmpBase svm.sBPF.Elf.szBits svm.sBPF.Elf.srcReg svm.sBPF.Elf.srcImm svm.sBPF.Elf.isReg svm.sBPF.Elf.aluOf svm.sBPF.Elf.cndOf svm.sBPF.Elf.wOf std.Option.bind
+dec-enc (alu64 svm.sBPF.Isa.aadd d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.aadd d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.asub d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.asub d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.amul d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.amul d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.adiv d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.adiv d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.aor d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.aor d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.aand d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.aand d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.alsh d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.alsh d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.ashr d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.ashr d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.aneg d (reg q)) r h = svm.sBPF.CorrectI.ff (and-r2 h)
+dec-enc (alu64 svm.sBPF.Isa.aneg d (imm q)) r h = rw ((native.Bool.eqb-eq-true_iff q 0).0 (and-r2 h)) (dec-raw _ d 0 0 0 r (lt d 16 (and-l (and-l h))) omega omega)
+dec-enc (alu64 svm.sBPF.Isa.amod d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.amod d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.axor d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.axor d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.amov d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.amov d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu64 svm.sBPF.Isa.asar d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu64 svm.sBPF.Isa.asar d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.aadd d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.aadd d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.asub d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.asub d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.amul d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.amul d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.adiv d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.adiv d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.aor d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.aor d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.aand d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.aand d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.alsh d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.alsh d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.ashr d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.ashr d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.aneg d (reg q)) r h = svm.sBPF.CorrectI.ff (and-r2 h)
+dec-enc (alu32 svm.sBPF.Isa.aneg d (imm q)) r h = rw ((native.Bool.eqb-eq-true_iff q 0).0 (and-r2 h)) (dec-raw _ d 0 0 0 r (lt d 16 (and-l (and-l h))) omega omega)
+dec-enc (alu32 svm.sBPF.Isa.amod d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.amod d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.axor d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.axor d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.amov d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.amov d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (alu32 svm.sBPF.Isa.asar d (reg q)) r h = dec-raw _ d q 0 0 r (lt d 16 (and-l (and-l h))) omega omega
+dec-enc (alu32 svm.sBPF.Isa.asar d (imm q)) r h = dec-raw _ d 0 0 q r (lt d 16 (and-l (and-l h))) omega (lt q _ (and-r2 (and-l h)))
+dec-enc (lddw d v) r h = dec-raw _ d 0 0 _ r (lt d 16 h) omega omega
+dec-enc (lddw2 v) r h = dec-raw _ 0 0 0 _ r omega omega omega
+dec-enc (ldx w d q off) r h = w-cases w (and-r2 h) (λ w. DE (ldx w d q off) r) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega)
+dec-enc (stx w d q off) r h = w-cases w (and-r2 h) (λ w. DE (stx w d q off) r) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega) (dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 (and-l h))) omega)
+dec-enc (st w d off i) r h = w-cases w (and-r2 h) (λ w. DE (st w d off i) r) (dec-raw _ d 0 off i r (lt d 16 (and-l (and-l (and-l h)))) (lt off _ (and-r2 (and-l (and-l h)))) (lt i _ (and-r2 (and-l h)))) (dec-raw _ d 0 off i r (lt d 16 (and-l (and-l (and-l h)))) (lt off _ (and-r2 (and-l (and-l h)))) (lt i _ (and-r2 (and-l h)))) (dec-raw _ d 0 off i r (lt d 16 (and-l (and-l (and-l h)))) (lt off _ (and-r2 (and-l (and-l h)))) (lt i _ (and-r2 (and-l h)))) (dec-raw _ d 0 off i r (lt d 16 (and-l (and-l (and-l h)))) (lt off _ (and-r2 (and-l (and-l h)))) (lt i _ (and-r2 (and-l h))))
+dec-enc (ja off) r h = dec-raw _ 0 0 off 0 r omega (lt off _ h) omega
+dec-enc (jmp svm.sBPF.Isa.jeq d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jeq d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jgt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jgt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jge d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jge d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jset d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jset d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jne d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jne d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jsgt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jsgt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jsge d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jsge d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jlt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jlt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jle d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jle d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jslt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jslt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp svm.sBPF.Isa.jsle d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp svm.sBPF.Isa.jsle d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jeq d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jeq d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jgt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jgt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jge d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jge d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jset d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jset d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jne d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jne d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jsgt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jsgt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jsge d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jsge d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jlt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jlt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jle d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jle d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jslt d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jslt d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (jmp32 svm.sBPF.Isa.jsle d (reg q) off) r h = dec-raw _ d q off 0 r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) omega
+dec-enc (jmp32 svm.sBPF.Isa.jsle d (imm q) off) r h = dec-raw _ d 0 off q r (lt d 16 (and-l (and-l h))) (lt off _ (and-r2 h)) (lt q _ (and-r2 (and-l h)))
+dec-enc (call q) r h = dec-raw _ 0 1 0 q r omega omega (lt q _ h)
+dec-enc (syscall q) r h = dec-raw _ 0 0 0 q r omega omega (lt q _ h)
+dec-enc (callx d) r h = dec-raw _ d 0 0 0 r (lt d 16 h) omega omega
+dec-enc exit r h = dec-raw _ 0 0 0 0 r omega omega omega

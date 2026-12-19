@@ -4,7 +4,10 @@
 -- immediately after the headers; no dynamic table, no relocations, no symbols (static syscalls);
 -- section headers (null, .text, .shstrtab) for tools only. Programs here have no rodata.
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
-from native.List use length, replicate
+from native.List use length, replicate, take, drop
+from native.Bool use eqb
+from std.Bool use cond
+from std.Option use Option, some, none
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Bytes use le
 from svm.sBPF.Isa use Insn, Alu, Cnd, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit, aadd, asub, amul, adiv, aor, aand, alsh, ashr, aneg, amod, axor, amov, asar, jeq, jgt, jge, jset, jne, jsgt, jsge, jlt, jle, jslt, jsle
@@ -108,3 +111,61 @@ elf code =
   let shoff = pad8 (stoff + 17) in
   ehdr shoff ++ (phdr tlen ++ (t ++ (replicate (stoff - (120 + tlen)) 0 ++ (shstrtab ++ (replicate (shoff - (stoff + 17)) 0
     ++ (replicate 64 0 ++ (shdr 1 1 6 4294967296 120 tlen 8 ++ shdr 7 3 0 0 stoff 17 1)))))))
+
+-- ---- THE DECODER (the loader rule, trusted: Agave runs the 8-byte slots of `.text`, `ebpf.rs` opcode
+-- tables, as this instruction stream; a lddw's value is its slot's immediate plus the next slot's << 32)
+unfoldable pub aluOf : ℕ → Option Alu
+aluOf k = cond (eqb k 0) (some aadd) (cond (eqb k 1) (some asub) (cond (eqb k 2) (some amul) (cond (eqb k 3) (some adiv)
+  (cond (eqb k 4) (some aor) (cond (eqb k 5) (some aand) (cond (eqb k 6) (some alsh) (cond (eqb k 7) (some ashr)
+  (cond (eqb k 8) (some aneg) (cond (eqb k 9) (some amod) (cond (eqb k 10) (some axor) (cond (eqb k 11) (some amov)
+  (cond (eqb k 12) (some asar) none))))))))))))
+
+unfoldable pub cndOf : ℕ → Option Cnd
+cndOf k = cond (eqb k 1) (some jeq) (cond (eqb k 2) (some jgt) (cond (eqb k 3) (some jge) (cond (eqb k 4) (some jset)
+  (cond (eqb k 5) (some jne) (cond (eqb k 6) (some jsgt) (cond (eqb k 7) (some jsge) (cond (eqb k 10) (some jlt)
+  (cond (eqb k 11) (some jle) (cond (eqb k 12) (some jslt) (cond (eqb k 13) (some jsle) none))))))))))
+
+-- the width of a load / store opcode with class offset b (97 ldx, 98 st, 99 stx)
+unfoldable pub wOf : ℕ → ℕ → Option ℕ
+wOf b opc = cond (eqb opc b) (some 4) (cond (eqb opc (b + 8)) (some 2) (cond (eqb opc (b + 16)) (some 1) (cond (eqb opc (b + 24)) (some 8) none)))
+
+-- one slot from its fields: opcode, dst, src, offset, immediate
+unfoldable pub decS : ℕ → ℕ → ℕ → ℕ → ℕ → Option Insn
+decS opc d s off im =
+  let sv = cond (eqb (opc / 8 % 2) 1) (reg s) (imm im) in
+  cond (eqb opc 135) (some (alu64 aneg d (imm 0))) (cond (eqb opc 132) (some (alu32 aneg d (imm 0)))
+  (cond (eqb opc 24) (some (lddw d im)) (cond (eqb opc 0) (some (lddw2 im)) (cond (eqb opc 5) (some (ja off))
+  (cond (eqb opc 133) (cond (eqb s 1) (some (call im)) (some (syscall im))) (cond (eqb opc 149) (some exit)
+  (cond (eqb opc 141) (some (callx d))
+  (cond (eqb (opc % 8) 7) (std.Option.map (λ op. alu64 op d sv) (aluOf (opc / 16)))
+  (cond (eqb (opc % 8) 4) (std.Option.map (λ op. alu32 op d sv) (aluOf (opc / 16)))
+  (cond (eqb (opc % 8) 5) (std.Option.map (λ k. jmp k d sv off) (cndOf (opc / 16)))
+  (cond (eqb (opc % 8) 6) (std.Option.map (λ k. jmp32 k d sv off) (cndOf (opc / 16)))
+  (cond (eqb (opc % 8) 1) (std.Option.map (λ w. ldx w d s off) (wOf 97 opc))
+  (cond (eqb (opc % 8) 3) (std.Option.map (λ w. stx w d s off) (wOf 99 opc))
+  (cond (eqb (opc % 8) 2) (std.Option.map (λ w. st w d off im) (wOf 98 opc)) none))))))))))))))
+
+-- the slots, little-endian fields
+unfoldable pub decT : List ℕ → Option (List Insn)
+decT [] = some []
+decT (b0 ∷ b1 ∷ b2 ∷ b3 ∷ b4 ∷ b5 ∷ b6 ∷ b7 ∷ r) =
+  std.Option.bind (decS b0 (b1 % 16) (b1 / 16) (b2 + 256 * b3) (b4 + 256 * (b5 + 256 * (b6 + 256 * b7))))
+    (λ i. std.Option.map (λ is. i ∷ is) (decT r))
+decT l = none
+
+-- a lddw takes the next slot's immediate as its high half
+unfoldable pub fixL : List Insn → List Insn
+fixL (lddw d lo ∷ lddw2 hi ∷ r) = lddw d (lo + hi * 4294967296) ∷ lddw2 hi ∷ fixL r
+fixL (i ∷ r) = i ∷ fixL r
+fixL [] = []
+
+abbrev pub decText : List ℕ → Option (List Insn)
+decText t = std.Option.map fixL (decT t)
+
+-- the loaded segment of the file: the PT_LOAD header's p_filesz bytes at p_offset (offsets 96 and 72); it is
+-- mapped at p_vaddr (offset 80), and the entry e_entry (offset 24) is a vaddr in it: pc (e_entry - p_vaddr) / 8
+abbrev pub textOf : List ℕ → List ℕ
+textOf f = take (svm.Bytes.rd 8 f 96) (drop (svm.Bytes.rd 8 f 72) f)
+
+abbrev pub entryOf : List ℕ → ℕ
+entryOf f = (svm.Bytes.rd 8 f 24 - svm.Bytes.rd 8 f 80) / 8
