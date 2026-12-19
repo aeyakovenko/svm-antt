@@ -266,3 +266,96 @@ holds-apply F e (svm.Contract.wzero k ∷ es) db h = holds-apply F e es _ (holds
 
 pub holds-run : (F : Fs) (e : Env) (p : Prog) (s t : PS) → svm.sBPF.ProgSpec.noCpi p ≡ true → exec e p s ≡ ok t → Holds F e s.0 → Holds F e t.0
 holds-run F e p s t nc r h = rw (sym (svm.sBPF.ProgSpec.ex-ok e p s t r).1) (rw (svm.sBPF.ProgSpec.db-ex e p s nc) (holds-apply F e _ s.0 h))
+
+pub gthen-pass : {A : Type 0} (cs : List (Bool × ℕ)) (x : Res A) → allOk cs ≡ true → gthen cs x ≡ x
+unfolding gthen allOk
+gthen-pass [] x h = refl
+gthen-pass ((true, c) ∷ cs) x h = gthen-pass cs x h
+gthen-pass ((false, c) ∷ cs) x h = svm.sBPF.CorrectI.ff h
+
+-- the facts after alike lists: from the normalised list passing
+pub eqt-ok : (F F' : Fs) (e : Env) (db : Db) (A A' : List (Bool × ℕ)) → EqT F e db A A' F' → Holds F e db → allOk A' ≡ true → Holds F' e db
+eqt-ok F F' e db A A' q h pa = let r = q h in
+  r.1 (svm.sBPF.ProgSpec.gthen-ok A (ok (db, λ j. 0)) (db, λ j. 0) (r.0 _ ∙ gthen-pass A' _ pa)).0
+
+-- ---- statements
+abbrev pub reset : Fs → Fs
+reset F = record F { lo = λ i. 0; cc = λ i. false }
+
+pub holds-reset : (F : Fs) (e : Env) (db db' : Db) → Holds F e db → Holds (reset F) e db'
+holds-reset F e db db' h = (h.0, h.1, λ i. omega, λ i c. svm.sBPF.CorrectI.ff c)
+
+abbrev pub keepF : Prog → Fs → Fs
+keepF p F = cond (svm.sBPF.ProgSpec.noCpi p) F (reset F)
+
+-- what a passing require establishes
+abbrev pub maxN : ℕ → ℕ → ℕ
+maxN a b = cond (leb a b) b a
+
+unfoldable pub learnC : Fs → Val → Fs
+learnC F (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (svm.sBPF.Prog.lit n) svm.sBPF.Prog.nacc) = record F { na = maxN F.na n }
+learnC F (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (svm.sBPF.Prog.lit n) svm.sBPF.Prog.ixlen) = record F { il = maxN F.il n }
+learnC F (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (svm.sBPF.Prog.lit n) (svm.sBPF.Prog.dlen i)) = loUp F i (maxN (F.lo i) n)
+learnC F (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq (svm.sBPF.Prog.dlen i) (svm.sBPF.Prog.lit n)) = loUp F i (maxN (F.lo i) n)
+learnC F (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a b) = cond (isB a && isB b) (learnC (learnC F a) b) F
+learnC F v = F
+
+-- a data write's guards: account, permission (once per account), bounds
+abbrev pub wdataN : Fs → Env → Db → ℕ → ℕ → Option ℕ → ℕ → Lg Fs
+wdataN F e db i w oo off =
+  let a = accN F e.ix i in
+  let c = cond {A = Lg Fs} (a.1.cc i) ([], a.1) ((svm.sBPF.Prog.canChange e db i (key e.ix i), svm.sBPF.Prog.E_IMMUTABLE) ∷ [], record a.1 { cc = λ j. cond (eqb j i) true (a.1.cc j) }) in
+  let f = fitsN c.1 e.ix db i w oo off in
+  (a.0 ++ (c.0 ++ f.0), f.1)
+
+-- statements writing no account
+unfoldable pub noWrite : Prog → Bool
+noWrite (svm.sBPF.Prog.seq p q) = noWrite p && noWrite q
+noWrite (svm.sBPF.Prog.ite v p q) = noWrite p && noWrite q
+noWrite (svm.sBPF.Prog.loop n k b) = noWrite b
+noWrite (svm.sBPF.Prog.wfld i w o v) = false
+noWrite (svm.sBPF.Prog.wkey i o r) = false
+noWrite (svm.sBPF.Prog.wlam i v) = false
+noWrite (svm.sBPF.Prog.invoke pid ms ds sd) = false
+noWrite p = true
+
+pub maxN-le : (a b c : ℕ) → a ≤ c → b ≤ c → maxN a b ≤ c
+maxN-le a b c x y = svm.sBPF.StepB.bcase (leb a b) (λ q. rw q y) (λ q. rw q x)
+
+pub lo-up : (F : Fs) (e : Env) (db : Db) (i m : ℕ) → Holds F e db → m ≤ length (db (key e.ix i)).bytes → Holds (loUp F i m) e db
+lo-up F e db i m h l = (h.0, h.1, λ j. svm.sBPF.StepB.bcase (eqb j i)
+  (λ q. let jq : j ≡ i = (native.Bool.eqb-eq-true_iff j i).0 q in rw (q, jq) l) (λ q. rw q (h.2 j)), h.3)
+
+-- a passing require's facts
+pub learn-ok : (F : Fs) (e : Env) (db : Db) (l : Loc) (v : Val) → Holds F e db → bval e db l v ≡ true → Holds (learnC F v) e db
+unfolding learnC bval evL isB isLit0
+learn-ok F e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (svm.sBPF.Prog.lit n) svm.sBPF.Prog.nacc) h b =
+  (maxN-le F.na n _ h.0 ((native.Bool.leb-eq-true_iff _ _).0 b), h.1, h.2, h.3)
+learn-ok F e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (svm.sBPF.Prog.lit n) svm.sBPF.Prog.ixlen) h b =
+  (h.0, maxN-le F.il n _ h.1 ((native.Bool.leb-eq-true_iff _ _).0 b), h.2, h.3)
+learn-ok F e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.cle (svm.sBPF.Prog.lit n) (svm.sBPF.Prog.dlen i)) h b =
+  lo-up F e db i _ h (maxN-le (F.lo i) n _ (h.2 i) ((native.Bool.leb-eq-true_iff _ _).0 b))
+learn-ok F e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq (svm.sBPF.Prog.dlen i) (svm.sBPF.Prog.lit n)) h b =
+  lo-up F e db i _ h (maxN-le (F.lo i) n _ (h.2 i) (omega ((native.Bool.eqb-eq-true_iff _ _).0 b)))
+learn-ok F e db l (svm.sBPF.Prog.bin svm.sBPF.Prog.oand a c) h b = svm.sBPF.StepB.bcase (isB a && isB c)
+  (λ q. let bb : (bval e db l a && bval e db l c) ≡ true = rw q at b in
+    rw q (learn-ok (learnC F a) e db l c (learn-ok F e db l a h (svm.sBPF.Correct.and-l bb)) (svm.sBPF.CorrectS.and-r2 bb)))
+  (λ q. rw q h)
+learn-ok F e db l v h b = h
+
+abbrev pub ccN : Fs → Env → Db → ℕ → Lg Fs
+ccN F e db i = cond {A = Lg Fs} (F.cc i) ([], F) ((svm.sBPF.Prog.canChange e db i (key e.ix i), svm.sBPF.Prog.E_IMMUTABLE) ∷ [], record F { cc = λ j. cond (eqb j i) true (F.cc j) })
+
+pub cc-eqt : (F : Fs) (e : Env) (db : Db) (i : ℕ) → EqT F e db ((svm.sBPF.Prog.canChange e db i (key e.ix i), svm.sBPF.Prog.E_IMMUTABLE) ∷ []) (ccN F e db i).0 (ccN F e db i).1
+unfolding gthen allOk
+cc-eqt F e db i h = svm.sBPF.StepB.bcase (F.cc i)
+  (λ q. rw (q, h.3 i q) (λ y. refl, λ pa. h))
+  (λ q. rw q (λ y. refl, λ pa. (h.0, h.1, h.2, λ j c. svm.sBPF.StepB.bcase (eqb j i)
+     (λ ej. let jq : j ≡ i = (native.Bool.eqb-eq-true_iff j i).0 ej in rw jq (svm.sBPF.Correct.and-l pa))
+     (λ ej. h.3 j (rw ej at c)))))
+
+pub wdataN-eqt : (F : Fs) (e : Env) (db : Db) (i w : ℕ) (oo : Option ℕ) (off x : ℕ) → ((n : ℕ) → oo ≡ some n → off ≡ n)
+  → EqT F e db (svm.sBPF.ProgSpec.wdataL e db i w off x).0 (wdataN F e db i w oo off).0 (wdataN F e db i w oo off).1
+unfolding svm.sBPF.ProgSpec.wdataL
+wdataN-eqt F e db i w oo off x ho = eqt-app F _ _ e db _ _ _ _ (acc-eqt F e db i)
+  (eqt-app _ _ _ e db _ _ _ _ (cc-eqt (accN F e.ix i).1 e db i) (fits-eqt (ccN (accN F e.ix i).1 e db i).1 e db i w oo off ho))
