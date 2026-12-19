@@ -1,0 +1,3 @@
+-- Verified optimizations of the Prog → sBPF compiler (docs/sBPF-opt.md)
+pub mod Unroll
+pub mod Pilot

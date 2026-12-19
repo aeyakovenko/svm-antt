@@ -23,6 +23,7 @@ from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
 from svm.Runtime.Exec use syncIn
+from svm.Runtime.CpiStep use cpiStep
 
 pub record PS : Type 0 where
   pub live : Db
@@ -129,36 +130,27 @@ unfoldable pub uniq : List ℕ → List ℕ → List ℕ
 uniq seen [] = []
 uniq seen (k ∷ ks) = cond (mem k seen) (uniq seen ks) (k ∷ uniq (k ∷ seen) ks)
 
--- ---- the account sync around the callee
+-- ---- the CPI: `svm.Runtime.CpiStep.cpiStep`, every distinct account passed as an info except the
+-- skipped ones, each info's data_len = the header's unless overridden
+unfoldable pub cpi : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → List ℕ → (ℕ → ℕ)
+  → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
+cpi S call tx stack ix n0 s infos ilen cid ms dat seeds =
+  bind (cpiStep S call tx stack ix n0 infos (record { live = s.live; hdr = s.hdr; ilen = ilen; retProg = s.hs.retProg; ret = s.hs.ret }) cid ms dat seeds)
+    (λ v. ok (record s { live = v.live; hdr = v.hdr; hs = record s.hs { retProg = v.retProg; ret = v.ret } }))
 
--- translation: the header data_len of every callee account within original + 10240
-unfoldable pub translate : (ℕ → ℕ) → (ℕ → Out) → List ℕ → Res ℕ
-translate n0 h [] = ok 0
-translate n0 h (k ∷ ks) = cond (leb (h k).len (n0 k + MAX_INCREASE)) (translate n0 h ks) (err INVALID_REALLOC)
+-- op 17's info list: the instruction's accounts minus the skipped indexes
+unfoldable pub skipped : Ix → List ℕ → ℕ → ℕ → List ℕ
+skipped ix d pos zero = []
+skipped ix d pos (suc n) = key ix (rd 1 d pos) ∷ skipped ix d (pos + 1) n
 
--- update_callee_account: `svm.Runtime.Exec.syncIn` (the one `chain-foreignOk` is proved over)
+unfoldable pub minusL : List ℕ → List ℕ → List ℕ
+minusL [] r = []
+minusL (k ∷ ks) r = cond (mem k r) (minusL ks r) (k ∷ minusL ks r)
 
--- update_caller_account for the accounts the callee got writable
-unfoldable pub syncOut : (ℕ → ℕ) → List ℕ → Db → (ℕ → Out) → List ℕ → Res (ℕ → Out)
-syncOut n0 ws db h [] = ok h
-syncOut n0 ws db h (k ∷ ks) = cond (mem k ws)
-  (cond (leb (length (db k).bytes) (n0 k + MAX_INCREASE))
-    (syncOut n0 ws db (setH h k (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner })) ks)
-    (err INVALID_REALLOC))
-  (syncOut n0 ws db h ks)
-
--- one CPI from the instruction `ix` (stack `stack`, transaction accounts `tx`)
-unfoldable pub cpi : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → PS → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res PS
-cpi S call tx stack ix n0 s cid ms dat seeds =
-  let cix : Ix = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
-  let ks = uniq [] (keysOf ms) in
-  bind (cpiChecks S tx ix cid ms seeds) (λ pdas.
-  bind (translate n0 s.hdr ks) (λ y.
-  bind (syncIn ix.prog ix.writable s.hdr ks s.live) (λ db1.
-  bind (push stack cid (eqb (lsum db1 [] ks) (lsum s.live [] ks))) (λ z.
-  bind (call (cid ∷ stack) cix db1) (λ r2.
-  bind (syncOut n0 (wKeys ms) r2.0 s.hdr ks) (λ h2.
-  ok (record s { live = r2.0; hdr = h2; hs = record s.hs { retProg = r2.1; ret = r2.2 } })))))))
+-- op 17's data_len overrides (index, u64), applied over the header lengths
+unfoldable pub overrides : Ix → List ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+overrides ix d pos zero f = f
+overrides ix d pos (suc n) f = overrides ix d (pos + 9) n (svm.Runtime.CpiStep.setN f (key ix (rd 1 d pos)) (rd 8 d (pos + 1)))
 
 -- ---- the script interpreter (fuel: one op per step)
 unfoldable pub exec : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
@@ -175,7 +167,14 @@ exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
    (cond (eqb op 6)
      (let m = rd 1 d (pos + 2) in let p1 = pos + 3 + 2 * m in let dl = rd 2 d p1 in
       let sg = signerSeeds d (p1 + 2 + dl + 1) (rd 1 d (p1 + 2 + dl)) in
-      bind (cpi S call tx stack ix n0 s (key ix (rd 1 d (pos + 1))) (metas ix d (pos + 3) m) (slice d (p1 + 2) dl) sg.0)
+      bind (cpi S call tx stack ix n0 s ix.accs (λ k. (s.hdr k).len) (key ix (rd 1 d (pos + 1))) (metas ix d (pos + 3) m) (slice d (p1 + 2) dl) sg.0)
+        (λ s2. exec S call tx stack f ix n0 d sg.1 s2))
+   (cond (eqb op 17)
+     (let ns = rd 1 d (pos + 1) in let q0 = pos + 2 + ns in let nl = rd 1 d q0 in let q = q0 + 1 + 9 * nl in
+      let m = rd 1 d (q + 1) in let p1 = q + 2 + 2 * m in let dl = rd 2 d p1 in
+      let sg = signerSeeds d (p1 + 2 + dl + 1) (rd 1 d (p1 + 2 + dl)) in
+      bind (cpi S call tx stack ix n0 s (minusL ix.accs (skipped ix d (pos + 2) ns)) (overrides ix d (q0 + 1) nl (λ k. (s.hdr k).len))
+              (key ix (rd 1 d q)) (metas ix d (q + 2) m) (slice d (p1 + 2) dl) sg.0)
         (λ s2. exec S call tx stack f ix n0 d sg.1 s2))
    (cond (eqb op 7) (err (rd 4 d (pos + 1)))
    (cond (eqb op 10) (bind (loadBytes (rd 1 d (pos + 6)) ix n0 s.live k (rd 4 d (pos + 2)))
@@ -189,7 +188,7 @@ exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
    (cond (eqb op 13) (exec S call tx stack f ix n0 d (pos + 3) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (le 8 (rd 1 d (pos + 2))) }))
    (cond (eqb op 14) (exec S call tx stack f ix n0 d (pos + 3 + rd 1 d (pos + 2)) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (take (rd 1 d (pos + 2)) (drop (pos + 3) d)) }))
    (cond (eqb op 15) (exec S call tx stack f ix n0 d (pos + 7) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (le 8 ((rd 1 d (pos + 2) + 4) * 4294967296 + rd 4 d (pos + 3))) }))
-   (err INVALID_ARGUMENT))))))))))))))
+   (err INVALID_ARGUMENT)))))))))))))))
 
 -- the puppet as an instruction handler at stack `stack`: the accounts and the return data it leaves
 -- (reset to (its id, []) when it starts)

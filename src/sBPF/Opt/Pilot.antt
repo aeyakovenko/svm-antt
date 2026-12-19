@@ -1,0 +1,23 @@
+-- The InsuranceModule pilot (`sBPF.Ins`) through the verified optimizations.
+from Prim.Native.Nat use ℕ
+from std.Bool use true
+from std.List use List
+from std.Path use refl, ◌≡◌
+from svm.sBPF.Prog use Prog
+from svm.sBPF.Compile use compile
+from svm.sBPF.Elf use elf
+from svm.sBPF.CorrectP use wfP
+from svm.sBPF.Ins use insProg
+from svm.sBPF.Opt.Unroll use unrollP
+
+pub insU : Prog
+unfolding unrollP svm.sBPF.Opt.Unroll.unr svm.sBPF.Opt.Unroll.sbP svm.sBPF.Opt.Unroll.sbV svm.sBPF.Opt.Unroll.mkBin svm.sBPF.Prog.binop insProg svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Ins.mulDivP svm.sBPF.Ins.subD svm.sBPF.Ins.divStep svm.sBPF.Examples.seqs
+insU = unrollP insProg
+
+pub insU-wf : wfP insU ≡ true
+unfolding insU unrollP svm.sBPF.Opt.Unroll.unr svm.sBPF.Opt.Unroll.sbP svm.sBPF.Opt.Unroll.sbV svm.sBPF.Opt.Unroll.mkBin svm.sBPF.Prog.binop insProg svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Ins.mulDivP svm.sBPF.Ins.subD svm.sBPF.Ins.divStep svm.sBPF.Examples.seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
+insU-wf = refl
+
+pub insUElf : List ℕ
+unfolding insU unrollP svm.sBPF.Opt.Unroll.unr svm.sBPF.Opt.Unroll.sbP svm.sBPF.Opt.Unroll.sbV svm.sBPF.Opt.Unroll.mkBin svm.sBPF.Prog.binop insProg svm.sBPF.Ins.closeP svm.sBPF.Ins.cancelP svm.sBPF.Ins.requestP svm.sBPF.Ins.mulDivP svm.sBPF.Ins.subD svm.sBPF.Ins.divStep svm.sBPF.Examples.seqs compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc
+insUElf = elf (compile insU)

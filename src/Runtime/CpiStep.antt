@@ -1,0 +1,81 @@
+-- ONE CPI at the account level (solana-program-runtime 4.3.2 cpi.rs `cpi_common`, live gates
+-- SIMD-0459/0460 and direct mapping), after the instruction, metas, data, seeds and account infos
+-- have been read from memory (`Runtime.CpiDecode`):
+--   1. the checks of `Runtime.Invoke` (signer seeds, duplicate merge, privileges, program id);
+--   2. account-info translation, per callee account in order (cpi.rs 990-1095): an executable
+--      account needs no info; otherwise the FIRST info with its key is used (none: MissingAccount),
+--      and its `data_len` field — the info's, not the serialized header's (SIMD-0459
+--      `ref_to_len_in_vm`) — must not exceed the original length + 10240 (InvalidRealloc);
+--   3. update_callee_account with the CALLER's privileges (`Runtime.Exec.syncIn`), lamports and
+--      owner from the serialized header, length from the info;
+--   4. push: reentrancy, the synced lamports balance, depth (`Runtime.Invoke.push`);
+--   5. the callee (`call`, at stack cid ∷ stack), which leaves accounts and return data;
+--   6. update_caller_account (cpi.rs 1235-1327) for the accounts the callee got writable: header
+--      lamports and owner become the callee's; a length over original + 10240 is InvalidRealloc;
+--      the header length and the info length are rewritten ONLY when the callee's length differs
+--      from the INFO's (so a caller that announced a new length in the info, but not in the
+--      header, gets its header length back at its own deserialization: tested, cpi-info-len-*).
+-- Tested against LiteSVM through the difftest puppet (tools/difftest), which calls this function.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from native.Bool use leb, eqb
+from native.List use length
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind
+from svm.Runtime.Err use INVALID_REALLOC, MISSING_ACCOUNT
+from svm.Runtime.Ixn use Out, lsum, MAX_INCREASE
+from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
+from svm.Runtime.Pda use Sha
+from svm.Runtime.Exec use syncIn
+
+abbrev pub setO : (ℕ → Out) → ℕ → Out → ℕ → Out
+setO h k o j = cond (eqb j k) o (h j)
+
+abbrev pub setN : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+setN f k v j = cond (eqb j k) v (f j)
+
+-- the distinct keys of a list, in order
+unfoldable pub uniq : List ℕ → List ℕ → List ℕ
+uniq seen [] = []
+uniq seen (k ∷ ks) = cond (mem k seen) (uniq seen ks) (k ∷ uniq (k ∷ seen) ks)
+
+-- step 2
+unfoldable pub translate : Db → (ℕ → ℕ) → List ℕ → (ℕ → ℕ) → List ℕ → Res ℕ
+translate live n0 infos ilen [] = ok 0
+translate live n0 infos ilen (k ∷ ks) = cond (live k).executable (translate live n0 infos ilen ks)
+  (cond (mem k infos)
+    (cond (leb (ilen k) (n0 k + MAX_INCREASE)) (translate live n0 infos ilen ks) (err INVALID_REALLOC))
+    (err MISSING_ACCOUNT))
+
+pub record View : Type 0 where
+  pub live : Db
+  pub hdr : ℕ → Out
+  pub ilen : ℕ → ℕ
+  pub retProg : ℕ
+  pub ret : List ℕ
+
+-- step 6
+unfoldable pub syncOut : (ℕ → ℕ) → List ℕ → Db → View → List ℕ → Res View
+syncOut n0 ws db v [] = ok v
+syncOut n0 ws db v (k ∷ ks) = cond (mem k ws)
+  (cond (leb (length (db k).bytes) (n0 k + MAX_INCREASE))
+    (syncOut n0 ws db (cond (eqb (length (db k).bytes) (v.ilen k))
+        (record v { hdr = setO v.hdr k (record (v.hdr k) { lam = (db k).lamports; own = (db k).owner }) })
+        (record v { hdr = setO v.hdr k (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner })
+                  ; ilen = setN v.ilen k (length (db k).bytes) })) ks)
+    (err INVALID_REALLOC))
+  (syncOut n0 ws db v ks)
+
+-- the CPI of instruction `ix` (stack `stack`, transaction accounts `tx`, lengths at serialization
+-- `n0`, account infos `infos`) into `cid` with metas `ms`, data `dat`, signer seeds `seeds`
+unfoldable pub cpiStep : Sha → (List ℕ → Ix → Db → Res (Db × ℕ × List ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → List ℕ → View
+  → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res View
+cpiStep S call tx stack ix n0 infos v cid ms dat seeds =
+  let cix : Ix = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
+  let ks = uniq [] (keysOf ms) in
+  bind (cpiChecks S tx ix cid ms seeds) (λ pdas.
+  bind (translate v.live n0 infos v.ilen ks) (λ y.
+  bind (syncIn ix.prog ix.writable (λ k. record (v.hdr k) { len = v.ilen k }) ks v.live) (λ db1.
+  bind (push stack cid (eqb (lsum db1 [] ks) (lsum v.live [] ks))) (λ z.
+  bind (call (cid ∷ stack) cix db1) (λ r2.
+  syncOut n0 (wKeys ms) r2.0 (record v { live = r2.0; retProg = r2.1; ret = r2.2 }) ks)))))

@@ -17,3 +17,4 @@ pub mod Prologue
 pub mod Oracle
 pub mod MulDiv
 pub mod Ins
+pub mod Opt

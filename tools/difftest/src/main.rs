@@ -231,6 +231,17 @@ impl Script {
     fn sets(mut self, sc: u8, b: &[u8]) -> Self { self.0.extend([14, sc, b.len() as u8]); self.0.extend_from_slice(b); self }
     /// a VmSlice {ptr, len} at scratch `at`, pointing at scratch `to`
     fn slice(self, at: u8, to: u8, len: u64) -> Self { self.ptr(at, to).sets(at + 8, &len.to_le_bytes()) }
+    /// op 17: a CPI passing no info for the `skip` indexes and overriding info data_len
+    fn cpi2(mut self, skip: &[u8], lens: &[(u8, u64)], p: u8, metas: &[(u8, u8)], data: &[u8], seeds: &[&[&[u8]]]) -> Self {
+        self.0.push(17);
+        self.0.push(skip.len() as u8);
+        self.0.extend_from_slice(skip);
+        self.0.push(lens.len() as u8);
+        for (i, l) in lens { self.0.push(*i); self.0.extend(l.to_le_bytes()); }
+        let body = Script::default().cpi(p, metas, data, seeds);
+        self.0.extend_from_slice(&body.0[1..]);
+        self
+    }
     /// CPI into the program at instruction-account index `p`; metas (index, flags: 1 signer, 2 writable)
     fn cpi(mut self, p: u8, metas: &[(u8, u8)], data: &[u8], seeds: &[&[&[u8]]]) -> Self {
         self.0.push(6);
@@ -557,6 +568,25 @@ fn cpi_vectors(lpb: u64) -> Vec<Vector> {
         vec![sysm.clone(), w(ak, true), w(c, false)], vec![c]));
     v.push(x("cpi-return-nested", vec![own(c, sol, 64)], vec![],
         get(Script::default().cpi(0, &[(0, 0)], &Script::default().cpi(0, &[(0, 0)], &Script::default().sets(0, &[4, 5]).sys(6, 1, [0, 2, 0, 0, 0]).0, &[]).0, &[])),
+        vec![pupm.clone(), w(c, false)], vec![c]));
+    // account infos: missing info (MissingAccount), data_len taken from the INFO (SIMD-0459)
+    v.push(x("cpi-info-missing-writable", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
+        Script::default().cpi2(&[2], &[], 0, &[(1, 3), (2, 2)], &transfer(sol), &[]),
+        vec![sysm.clone(), w(ak, true), w(c, false)], vec![ak, c]));
+    v.push(x("cpi-info-missing-readonly", vec![acc(ak, 10 * sol, SYSTEM, vec![]), own(d, sol, 8)], vec![kp(11)],
+        Script::default().cpi2(&[3], &[], 0, &[(1, 3), (2, 2), (3, 0)], &transfer(sol), &[]),
+        vec![sysm.clone(), w(ak, true), w(c, false), w(d, false)], vec![ak, c, d]));
+    v.push(x("cpi-info-len-grow", vec![own(c, sol, 16)], vec![],
+        Script::default().cpi2(&[], &[(1, 116)], 0, &[(0, 0), (1, 2)], &Script::default().0, &[]),
+        vec![pupm.clone(), w(c, false)], vec![c]));
+    v.push(x("cpi-info-len-too-big", vec![own(c, sol, 16)], vec![],
+        Script::default().cpi2(&[], &[(1, 16 + 10241)], 0, &[(0, 0), (1, 2)], &Script::default().0, &[]),
+        vec![pupm.clone(), w(c, false)], vec![c]));
+    v.push(x("cpi-info-len-readonly-callee", vec![own(c, sol, 16)], vec![],
+        Script::default().cpi2(&[], &[(1, 116)], 0, &[(0, 0), (1, 0)], &Script::default().0, &[]),
+        vec![pupm.clone(), w(c, false)], vec![c]));
+    v.push(x("cpi-info-len-shrink", vec![own(c, sol, 16)], vec![],
+        Script::default().cpi2(&[], &[(1, 4)], 0, &[(0, 0), (1, 2)], &Script::default().load(1, 0, 4).0, &[]),
         vec![pupm.clone(), w(c, false)], vec![c]));
     v.push(x("cpi-pending-owner-then-callee", vec![acc(c, sol, PUPPET, vec![0; 8])], vec![],
         Script::default().owner(1, other).cpi(0, &[(0, 0), (1, 2)], &Script::default().0, &[]),

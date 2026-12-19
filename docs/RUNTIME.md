@@ -57,7 +57,12 @@ to a newer LiteSVM.
 | `Runtime.Pda` | `create_program_address` and `try_find_program_address` (bumps 255 down to 1; 0 is never tried). | Unless SHA-256 collides on the two preimages, a PDA determines its program (`pda-prog`). |
 | `Runtime.Invoke` | CPI checks (cpi.rs:773-891, invoke_context.rs:275-304 and 349-496). Signer seeds are derived with the caller's id. Pass 1: every meta must be a transaction account. Pass 2: in meta order, with duplicate flags OR-ed, the key must be a caller account and no writable or signer escalation is allowed. Then the program id must be a caller account. `push` checks reentrancy, then balance, then depth 5. | No privilege escalation (`cpi-writable`, `cpi-signer`). Reentrancy only as direct self-recursion; depth below 5 (`push-ok`). A CPI never signs for another program's PDA unless SHA-256 collides with one of this CPI's seed lists (`signPdas-foreign`). Every checked CPI satisfies `svm.Trace.sigOk` for a `World` that classifies this CPI's PDAs as the caller's (`cpi-sigOk`). |
 
-The CPI pre-sync `syncIn` is in `src/Runtime/Exec.antt`, where it is proved over, and the
+`Runtime.CpiStep.cpiStep` is the whole account-level CPI. It runs the checks, translates the
+account infos (first match by key; the INFO's data_len, SIMD-0459), syncs, pushes, runs the
+callee and copies back. The copy-back rewrites the header length only when the callee's length
+differs from the info's; the harness found that rule, and it was a model bug. The difftest
+puppet calls `cpiStep`. Decoding the C-ABI structures from memory is the remaining piece. The
+CPI pre-sync `syncIn` is in `src/Runtime/Exec.antt`, where it is proved over, and the
 difftest puppet model calls it. The copy-back (`syncOut`, which only touches the caller's
 header) and the translation check live in `tools/difftest/model/src/Puppet.antt`; both are tested
 against LiteSVM. A CPI from a non-registry program into a REGISTRY program is not a `Chain` step:
@@ -141,7 +146,7 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **169 vectors. All 169 agree** (the 5 `svm.Spl` error codes of D10 were fixed by antt-port in 055cf48);
+Latest run: **175 vectors. All 175 agree** (the 5 `svm.Spl` error codes of D10 were fixed by antt-port in 055cf48);
 7 CU pairs agree.** A CU pair is two vectors that run the same sBPF instructions and differ
 only in a size. LiteSVM's `compute_units_consumed` difference equals the model's syscall-charge
 difference for memcpy (n/250), memset, memcmp, sha256 (len/2 per slice), set_return_data,
@@ -152,7 +157,7 @@ not compared, because the per-sBPF-instruction cost belongs to the machine.
 |---|---|---|
 | System | 26 | signatures, rent, insufficient funds, data on `from`, foreign-owned `from`, read-only, self-transfer, short data, too few accounts, create (in use, unsigned, too big, below rent), assign, allocate, multi-instruction atomicity |
 | deserialization and SIMD-0460 | 42 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space, wholly past it into the serialized metadata, which does not fault); loads (in, past for read-only, foreign, writable, empty, past the reserved space); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
-| CPI | 24 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI; return data across a CPI (callee sets → caller gets; reset by an sBPF callee and by System; nested) |
+| CPI | 30 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI; return data across a CPI (callee sets → caller gets; reset by an sBPF callee and by System; nested); account infos (missing info for a writable / read-only callee account → MissingAccount; info data_len grown, too big, shrunk, with a read-only callee) |
 | syscalls (`Runtime.Sys` via the puppet's scratch buffer) | 27 | `sol_get_clock_sysvar` (bytes, misaligned pointer); memcpy (copy, overlap → fault, adjacent ok); memmove overlapping; memset (byte of c); memcmp (<, >, =, misaligned result); return data (set+get, short buffer, zero length, unset, > 1024, overwrite, overlapping outputs → CopyOverlapping); sha256 (two slices, no slices, too many, misaligned vals); create_program_address (ok, curve point → 1, 17 seeds, 33-byte seed); try_find_program_address (bump search, overlapping address/bump outputs → CopyOverlapping); log_64. CU consumption is not compared |
 | syscalls on account data | 18 (+14 in CU pairs) | memcpy into owned / read-only / foreign data, past data_len (grow; with and without setting the length), from data, from past data_len (read-only → AccountDataTooSmall, writable → InvalidRealloc), overlapping inside one account; memmove inside an account; memset (owned, read-only); memcmp against data; return data from and into data; sha256 of a data slice and past data_len; a Clock pointer into the input region (SIMD-0459). This confirms that vm.rs maps a syscall's AccessViolation like a direct access |
 | SPL Token | 16 | Transfer and TransferChecked: ok, all, insufficient, wrong owner, unsigned, self, mint mismatch, frozen, uninitialized, read-only source, short data, too few accounts, decimals, wrong mint |
@@ -162,7 +167,9 @@ first version of `Runtime.Mem.store` encoded the stored bytes as one little-endi
 wrote them back by repeated division, which is quadratic. A 10000-byte memmove then hit AnTT's
 50M-step limit after 44 s. `store` now splices a byte list, and the theorems are unchanged.
 
-Bugs found by the harness and fixed: System's "too few accounts" is `MissingAccount`
+Bugs found by the harness and fixed: the CPI copy-back rewrote the caller's header length
+unconditionally, where Agave does so only when the callee's length differs from the account
+info's data_len (cpi.rs 1235-1327); System's "too few accounts" is `MissingAccount`
 (instruction.rs:109-118), not `NotEnoughAccountKeys`; `Runtime.Mem` reported an access wholly
 past the reserved space as a fault, but on mainnet it reaches the serialized metadata that
 follows and succeeds.

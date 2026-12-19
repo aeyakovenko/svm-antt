@@ -14,6 +14,9 @@
 //!                 and s signer-seed lists; all non-duplicate accounts are passed as infos
 //!   0x07 FAIL    c:u32                  return Custom(c)
 //!   0x08 SETRET  n:u16 b*n              sol_set_return_data
+//!   0x11 CPI2    ns:u8 skip*ns nl:u8 (i:u8 len:u64)*nl, then op 6's operands: a CPI that passes no
+//!                                          info for the skipped account indexes and overrides the
+//!                                          info data_len of the listed ones
 //!   A 256-byte, 8-aligned stack scratch buffer serves the syscall ops:
 //!   0x0A LDS     i:u8 off:u32 n:u8 s:u8   scratch[s..s+n] := data(i)[off..off+n] (byte loads)
 //!   0x0B STS     i:u8 off:u32 n:u8 s:u8   data(i)[off..off+n] := scratch[s..s+n] (byte stores)
@@ -121,7 +124,18 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
             }
             4 => { let a = accs[*d as usize]; for j in 0..32 { *a.owner().add(j) = *d.add(1 + j); } d = d.add(33); }
             5 => { let a = accs[*d as usize]; *a.data_len() = rd_u64(d.add(1)); d = d.add(9); }
-            6 => {
+            6 | 17 => {
+                // op 17: ns:u8 skip*ns nl:u8 (idx:u8 len:u64)*nl, then op 6's body
+                let mut skip = [false; MAX_ACCTS];
+                let mut ovr: [Option<u64>; MAX_ACCTS] = [None; MAX_ACCTS];
+                if op == 17 {
+                    let ns = *d as usize;
+                    for j in 0..ns { skip[*d.add(1 + j) as usize] = true; }
+                    d = d.add(1 + ns);
+                    let nl = *d as usize;
+                    for j in 0..nl { ovr[*d.add(1 + 9 * j) as usize] = Some(rd_u64(d.add(2 + 9 * j))); }
+                    d = d.add(1 + 9 * nl);
+                }
                 let prog = accs[*d as usize];
                 let m = *d.add(1) as usize;
                 d = d.add(2);
@@ -155,10 +169,11 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
                 let mut ni = 0usize;
                 for i in 0..n {
                     let a = accs[i];
+                    if skip[i] { continue; }
                     let mut seen = false;
                     for j in 0..ni { if infos[j].key == a.key() as *const u8 { seen = true; } }
                     if seen { continue; }
-                    infos[ni] = SolAccountInfo { key: a.key(), lamports: a.lamports(), data_len: *a.data_len(), data: a.data(), owner: a.owner(), rent_epoch: u64::MAX, is_signer: *a.hdr.add(1) != 0, is_writable: *a.hdr.add(2) != 0, executable: *a.hdr.add(3) != 0 };
+                    infos[ni] = SolAccountInfo { key: a.key(), lamports: a.lamports(), data_len: ovr[i].unwrap_or(*a.data_len()), data: a.data(), owner: a.owner(), rent_epoch: u64::MAX, is_signer: *a.hdr.add(1) != 0, is_writable: *a.hdr.add(2) != 0, executable: *a.hdr.add(3) != 0 };
                     ni += 1;
                 }
                 let ix = SolInstruction { program_id: prog.key(), accounts: mbuf.as_ptr() as *const SolAccountMeta, accounts_len: m as u64, data: idata, data_len: idl as u64 };

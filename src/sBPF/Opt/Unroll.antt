@@ -1,0 +1,173 @@
+-- O1a, Prog → Prog: unroll short loops. `loop n k b` with n ≤ UNR becomes
+--   k := 0; b[k:=0]; k := 1; b[k:=1]; …; k := n
+-- where b[k:=j] is b with the counter replaced by the literal j and literal operations folded
+-- (so a write at `8 * k` becomes a write at a literal offset, which `Opt.Fast` can emit without
+-- its bounds check). The body never assigns its counter (`wfP`), so in round j the counter is j
+-- throughout. Proved once: `exec` of the unrolled program equals `exec` of the original, from
+-- every state (`exec-unrollP`); so `runP` agrees.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.Path use refl, sym, ap, fun_ext, ◌≡◌, ◌∙◌
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Prog use Op, Val, Prog, Env, Loc, PS, ev, exec, binop, setL, iterL, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.CorrectP use assigns, wfP, exec-keeps, or-f-l, or-f-r
+
+abbrev pub UNR : ℕ
+UNR = 32
+
+-- a binary operation, folded when both operands are literals
+unfoldable pub mkBin : Op → Val → Val → Val
+mkBin op (lit x) (lit y) = lit (binop op x y)
+mkBin op a b = bin op a b
+
+-- local k := literal j in a value
+unfoldable pub sbV : ℕ → ℕ → Val → Val
+sbV k j (loc n) = cond (eqb n k) (lit j) (loc n)
+sbV k j (ixd w o) = ixd w (sbV k j o)
+sbV k j (dat i w o) = dat i w (sbV k j o)
+sbV k j (bin op a b) = mkBin op (sbV k j a) (sbV k j b)
+sbV k j v = v
+
+-- … in a statement
+unfoldable pub sbP : ℕ → ℕ → Prog → Prog
+sbP k j (seq p q) = seq (sbP k j p) (sbP k j q)
+sbP k j (set n v) = set n (sbV k j v)
+sbP k j (ite v p q) = ite (sbV k j v) (sbP k j p) (sbP k j q)
+sbP k j (wfld i w o v) = wfld i w (sbV k j o) (sbV k j v)
+sbP k j (wlam i v) = wlam i (sbV k j v)
+sbP k j (loop n m b) = loop n m (sbP k j b)
+sbP k j p = p
+
+-- rounds j, j + 1, …, j + f - 1 of a loop with counter k and body b
+unfoldable pub unr : ℕ → ℕ → ℕ → Prog → Prog
+unr k j zero b = skip
+unr k j (suc f) b = seq (sbP k j b) (seq (set k (lit (suc j))) (unr k (suc j) f b))
+
+unfoldable pub unrollP : Prog → Prog
+unrollP (seq p q) = seq (unrollP p) (unrollP q)
+unrollP (ite v p q) = ite v (unrollP p) (unrollP q)
+unrollP (loop n k b) = cond (leb n UNR) (seq (set k (lit 0)) (unr k 0 n (unrollP b))) (loop n k (unrollP b))
+unrollP p = p
+
+-- ---- the folded operation and the substitution keep values
+pub ev-mkBin : (e : Env) (db : Db) (L : Loc) (op : Op) (a b : Val) → ev e db L (mkBin op a b) ≡ ev e db L (bin op a b)
+unfolding mkBin ev
+ev-mkBin e db L op (lit x) (lit y) = refl
+ev-mkBin e db L op a b = refl
+
+pub ev-sbV : (e : Env) (db : Db) (L : Loc) (k j : ℕ) (v : Val) → L k ≡ j → ev e db L (sbV k j v) ≡ ev e db L v
+unfolding sbV ev
+ev-sbV e db L k j (loc n) h = go (eqb n k) refl
+  where
+    go : (c : Bool) → eqb n k ≡ c → ev e db L (cond c (lit j) (loc n)) ≡ ok (L n)
+    go true c = ap ok (sym h ∙ ap L (sym ((eqb-eq-true_iff n k).0 c)))
+    go false c = refl
+ev-sbV e db L k j (ixd w o) h = rw (ev-sbV e db L k j o h) refl
+ev-sbV e db L k j (dat i w o) h = rw (ev-sbV e db L k j o h) refl
+ev-sbV e db L k j (bin op a b) h = ev-mkBin e db L op (sbV k j a) (sbV k j b) ∙ rw (ev-sbV e db L k j a h, ev-sbV e db L k j b h) refl
+ev-sbV e db L k j v h = refl
+
+pub bind-ext : {A B : Type 0} (r : Res A) (f g : A → Res B) → ((a : A) → r ≡ ok a → f a ≡ g a) → bind r f ≡ bind r g
+bind-ext (ok a) f g h = h a refl
+bind-ext (err c) f g h = refl
+
+pub or-ff : {a b : Bool} → a ≡ false → b ≡ false → (a || b) ≡ false
+or-ff {a} {b} x y = grind_qf
+
+-- a loop whose two bodies agree on the states it reaches (counter m, local k = j kept)
+pub iterL-ext : (b1 b2 : PS → Res PS) (n m k j f : ℕ) (t : PS) → eqb m k ≡ false → t.1 k ≡ j
+  → ((u : PS) → u.1 k ≡ j → b1 u ≡ b2 u) → ((a c : PS) → b2 a ≡ ok c → c.1 k ≡ a.1 k)
+  → iterL b1 n m f t ≡ iterL b2 n m f t
+unfolding iterL
+iterL-ext b1 b2 n m k j zero t mk tk hb kb = refl
+iterL-ext b1 b2 n m k j (suc f) t mk tk hb kb =
+  rw (hb t tk) (ap (λ r. cond (ltb (t.1 m) n) r (ok t))
+    (bind-ext (b2 t) _ _ (λ u eu. iterL-ext b1 b2 n m k j f _ mk
+       (svm.sBPF.CorrectP.setL-other u.1 m _ k mk ∙ kb t u eu ∙ tk) hb kb)))
+
+pub exec-sbP : (e : Env) (k j : ℕ) (p : Prog) → assigns p k ≡ false → (s : PS) → s.1 k ≡ j → exec e (sbP k j p) s ≡ exec e p s
+unfolding sbP exec assigns
+exec-sbP e k j (seq p q) h s hs =
+  ap (λ r. bind r (λ t. exec e (sbP k j q) t)) (exec-sbP e k j p (or-f-l h) s hs)
+  ∙ bind-ext (exec e p s) _ _ (λ t et. exec-sbP e k j q (or-f-r {a = assigns p k} h) t (exec-keeps e p k (or-f-l h) s t et ∙ hs))
+exec-sbP e k j (set n v) h s hs = rw (ev-sbV e s.0 s.1 k j v hs) refl
+exec-sbP e k j (ite v p q) h s hs = rw (ev-sbV e s.0 s.1 k j v hs, exec-sbP e k j p (or-f-l h) s hs, exec-sbP e k j q (or-f-r {a = assigns p k} h) s hs) refl
+exec-sbP e k j (wfld i w o v) h s hs = rw (ev-sbV e s.0 s.1 k j o hs, ev-sbV e s.0 s.1 k j v hs) refl
+exec-sbP e k j (wlam i v) h s hs = rw (ev-sbV e s.0 s.1 k j v hs) refl
+exec-sbP e k j (loop n m b) h s hs =
+  iterL-ext (λ t. exec e (sbP k j b) t) (λ t. exec e b t) n m k j n _ (or-f-l h)
+    (svm.sBPF.CorrectP.setL-other s.1 m 0 k (or-f-l h) ∙ hs)
+    (λ u hu. exec-sbP e k j b (or-f-r {a = eqb m k} h) u hu)
+    (λ a c ec. exec-keeps e b k (or-f-r {a = eqb m k} h) a c ec)
+exec-sbP e k j p h s hs = refl
+
+-- ---- unrolling
+pub setL-self : (L : Loc) (k v : ℕ) → setL L k v k ≡ v
+setL-self L k v = svm.sBPF.Sim.setL-at L k v k ∙ rw (svm.Account.eqb-refl k) refl
+
+pub wadd-1 : (j : ℕ) → j < 2147483648 → svm.sBPF.Isa.wadd j 1 ≡ suc j
+unfolding svm.sBPF.Isa.wadd
+wadd-1 j h = ap (λ x. x % svm.sBPF.Isa.U64) (let e : j + 1 ≡ suc j = omega in e) ∙ native.Nat.mod-eq_of_lt {m = svm.sBPF.Isa.U64} (omega h)
+
+-- rounds j … j + f - 1 of the loop are the unrolled rounds
+pub iter-unr : (e : Env) (b b' : Prog) (n k : ℕ) → n < 2147483648 → assigns b k ≡ false
+  → ((u : PS) (j : ℕ) → u.1 k ≡ j → exec e (sbP k j b') u ≡ exec e b u)
+  → (f j : ℕ) → j + f ≡ n → (t : PS) → t.1 k ≡ j → iterL (λ u. exec e b u) n k f t ≡ exec e (unr k j f b') t
+unfolding iterL unr exec ev
+iter-unr e b b' n k nl ak hb zero j jf t tk = refl
+iter-unr e b b' n k nl ak hb (suc f) j jf t tk =
+  rw (tk, (ltb-eq-true_iff j n).1 (omega jf), hb t j tk)
+    (bind-ext (exec e b t) _ _ (λ u eu.
+       let uk : u.1 k ≡ j = exec-keeps e b k ak t u eu ∙ tk in
+       ap (λ x. iterL (λ v. exec e b v) n k f (u.0, setL u.1 k x)) (ap (λ y. svm.sBPF.Isa.wadd y 1) uk ∙ wadd-1 j (omega (jf, nl)))
+       ∙ iter-unr e b b' n k nl ak hb f (suc j) (omega jf) (u.0, setL u.1 k (suc j)) (setL-self u.1 k (suc j))))
+
+pub assigns-sbP : (k j m : ℕ) (p : Prog) → assigns (sbP k j p) m ≡ assigns p m
+unfolding sbP assigns
+assigns-sbP k j m (seq p q) = rw (assigns-sbP k j m p, assigns-sbP k j m q) refl
+assigns-sbP k j m (ite v p q) = rw (assigns-sbP k j m p, assigns-sbP k j m q) refl
+assigns-sbP k j m (loop n i b) = rw (assigns-sbP k j m b) refl
+assigns-sbP k j m p = refl
+
+pub assigns-unr : (k j f m : ℕ) (b : Prog) → eqb k m ≡ false → assigns b m ≡ false → assigns (unr k j f b) m ≡ false
+unfolding unr assigns
+assigns-unr k j zero m b km hb = refl
+assigns-unr k j (suc f) m b km hb = or-ff (assigns-sbP k j m b ∙ hb) (or-ff km (assigns-unr k (suc j) f m b km hb))
+
+pub assigns-unrollP : (p : Prog) (m : ℕ) → assigns p m ≡ false → assigns (unrollP p) m ≡ false
+unfolding unrollP assigns
+assigns-unrollP (seq p q) m h = or-ff (assigns-unrollP p m (or-f-l h)) (assigns-unrollP q m (or-f-r {a = assigns p m} h))
+assigns-unrollP (ite v p q) m h = or-ff (assigns-unrollP p m (or-f-l h)) (assigns-unrollP q m (or-f-r {a = assigns p m} h))
+assigns-unrollP (loop n k b) m h = go (leb n UNR) (assigns-unrollP b m (or-f-r {a = eqb k m} h))
+  where
+    go : (c : Bool) → assigns (unrollP b) m ≡ false
+      → assigns (cond c (seq (set k (lit 0)) (unr k 0 n (unrollP b))) (loop n k (unrollP b))) m ≡ false
+    go true hb = or-ff (or-f-l h) (assigns-unr k 0 n m (unrollP b) (or-f-l h) hb)
+    go false hb = or-ff (or-f-l h) hb
+assigns-unrollP p m h = h
+
+-- THE PASS IS CORRECT: from every state, the unrolled program does what the program does
+pub exec-unrollP : (e : Env) (p : Prog) → wfP p ≡ true → (s : PS) → exec e (unrollP p) s ≡ exec e p s
+unfolding unrollP exec ev
+exec-unrollP e (seq p q) wf s =
+  let w = svm.sBPF.CorrectP.wf-seq p q wf in
+  ap (λ r. bind r (λ t. exec e (unrollP q) t)) (exec-unrollP e p w.0 s)
+  ∙ bind-ext (exec e p s) _ _ (λ t et. exec-unrollP e q w.1 t)
+exec-unrollP e (ite v p q) wf s =
+  let w = svm.sBPF.CorrectP.wf-ite v p q wf in
+  rw (exec-unrollP e p w.0 s, exec-unrollP e q w.1 s) refl
+exec-unrollP e (loop n k b) wf s =
+  let w = svm.sBPF.CorrectP.wf-loop n k b wf in
+  go (leb n UNR) w.0 w.2 (λ t. exec-unrollP e b w.4 t)
+  where
+    go : (c : Bool) → n < 2147483648 → assigns b k ≡ false → ((t : PS) → exec e (unrollP b) t ≡ exec e b t)
+      → exec e (cond c (seq (set k (lit 0)) (unr k 0 n (unrollP b))) (loop n k (unrollP b))) s ≡ iterL (λ t. exec e b t) n k n (s.0, setL s.1 k 0)
+    go true nl ak ih = sym (iter-unr e b (unrollP b) n k nl ak
+      (λ u j hu. exec-sbP e k j (unrollP b) (assigns-unrollP b k ak) u hu ∙ ih u) n 0 omega (s.0, setL s.1 k 0) (setL-self s.1 k 0))
+    go false nl ak ih = ap (λ g. iterL g n k n (s.0, setL s.1 k 0)) (fun_ext ih)
+exec-unrollP e p wf s = refl
+
+pub runP-unrollP : (e : Env) (p : Prog) (db : Db) → wfP p ≡ true → svm.sBPF.Prog.runP e (unrollP p) db ≡ svm.sBPF.Prog.runP e p db
+unfolding svm.sBPF.Prog.runP
+runP-unrollP e p db wf = rw (exec-unrollP e p wf (db, λ j. 0)) refl
