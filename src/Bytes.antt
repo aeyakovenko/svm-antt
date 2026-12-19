@@ -169,3 +169,10 @@ drop-app (x ∷ xs) t p = ap (λ q. native.List.drop q (x ∷ (xs ++ t))) (suc-a
 pub rd-le : (n v : ℕ) → v < 256 ^ n → rd n (le n v) 0 ≡ v
 unfolding le
 rd-le n v h = rd-wr_same n (replicate n 0) 0 v (rw (length-replicate {A = ℕ} n zero) omega) h
+
+-- the first byte of a written field is the value's low byte
+pub rd1-wr-low : (n : ℕ) (d : List ℕ) (o v : ℕ) → o < length d → rd 1 (wr (suc n) d o v) o ≡ v % 256
+unfolding rd wr
+rd1-wr-low n d o v h =
+  let b : byte (wr n (set d o (v % 256)) (suc o) (v / 256)) o ≡ byte (set d o (v % 256)) o = byte-wr_out n (set d o (v % 256)) (suc o) (v / 256) o (inl omega) in
+  rw b (unfold byte in rw (get_or-set_same d o (v % 256) 0 h, mod-mod v 256) omega)
