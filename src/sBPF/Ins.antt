@@ -158,10 +158,12 @@ cancelP = seqs cancelL
 -- The pool kind (byte 5 of account 0, if present) is peeked first, as `peekPoolKind`.
 -- the NAV at request (RequestWithdraw): I + F of a live market for an insurance pool, B for a buffer
 -- pool; 0 unless the market is a live Core market of the pool's bound instance
+-- local n := a + b saturated at u64::MAX, as lean's satAdd64 (a > MAX − b ? MAX : a + b)
+abbrev pub satP : ℕ → ℕ → ℕ → Prog
+satP n a b = ite (vlt (bin osub (lit 18446744073709551615) (loc b)) (loc a)) (set n (lit 18446744073709551615)) (set n (bin oadd (loc a) (loc b)))
+
 abbrev pub navZ : Prog
-navZ = seqs [ set L_A (dat 3 8 (lit 184)), set L_B (dat 3 8 (lit 360))
-            , req (noCarry (loc L_A) (loc L_B)) E_OVERFLOW
-            , set L_NAV (bin oadd (loc L_A) (loc L_B)) ]
+navZ = seqs [ set L_A (dat 3 8 (lit 184)), set L_B (dat 3 8 (lit 360)), satP L_NAV L_A L_B ]
 abbrev pub navK : Prog
 navK = ite (veq (loc L_K) (lit 0)) navZ (set L_NAV (dat 3 8 (lit 400)))
 abbrev pub navIn : Prog

@@ -246,8 +246,14 @@ unfoldable pub liveMkt : Db → ℕ → ℕ → ℕ → Bool
 liveMkt db m percProg p = eqb (db m).owner percProg && leb MKT_SIZE (len db m)
   && eqb (fld 4 db m M_magic) MAGIC_MARKET && eqb (fld 8 db m M_marketId) (fld 8 db p P_marketId)
 
+unfoldable pub satAdd : ℕ → ℕ → ℕ
+satAdd a b = cond (ltb (U64 - 1 - b) a) (U64 - 1) (a + b)
+
+unfoldable pub tNav : ℕ → Db → ℕ → ℕ
+tNav k db m = cond (eqb k 0) (fld 8 db m M_insurance + fld 8 db m M_insFronted) (fld 8 db m M_buffer)
+
 unfoldable pub dNav : ℕ → Db → ℕ → ℕ
-dNav k db m = cond (eqb k 0) (fld 8 db m M_insurance + fld 8 db m M_insFronted) (fld 8 db m M_buffer)
+dNav k db m = cond (eqb k 0) (satAdd (fld 8 db m M_insurance) (fld 8 db m M_insFronted)) (fld 8 db m M_buffer)
 
 unfoldable pub closeChecks : Ix → Db → List (Bool × ℕ)
 closeChecks ix db = let r = key ix 0 in
@@ -274,7 +280,6 @@ unfoldable pub requestChecks : ℕ → Ix → Db → List (Bool × ℕ)
 requestChecks k ix db =
   let p = key ix 0 in let r = key ix 1 in let req = rd 8 ix.ixd 1 in
   let S = fld 8 db p P_totalShares in let delay = fld 8 db p P_withdrawDelaySlots in
-  let live = liveMkt db (key ix 3) (fld 32 db p P_percolatorProg) p in
   std.List.◌++◌ ((leb 4 (nAccs ix), notEnoughAccountKeys) ∷ nonDup ix 0 4) (std.List.◌++◌
   [ (leb 9 (ixLen ix), invalidInstructionData)
   , (isWritable ix 1, invalidAccountData)
@@ -287,8 +292,7 @@ requestChecks k ix db =
   , (leb req (fld 8 db r R_shares), insufficientFunds)
   , (eqb (fld 8 db r R_pending) 0, withdrawAlreadyPending) ]
   (std.List.◌++◌ (mktLoads db (key ix 3) (fld 32 db p P_percolatorProg))
-  [ (not (live && eqb k 0) || ltb (dNav k db (key ix 3)) U64, arithmeticOverflow)
-  , (mulDivOk req (reqNav k ix db) S, arithmeticOverflow)
+  [ (mulDivOk req (reqNav k ix db) S, arithmeticOverflow)
   , (ltb (ix.slot + delay) U64, arithmeticOverflow) ])))))
 
 unfoldable pub requestEffects : ℕ → Ix → Db → List Eff
@@ -326,10 +330,10 @@ unfoldable pub tokProgOk : ℕ → Bool
 tokProgOk k = eqb k TOKEN_PROGRAM || eqb k TOKEN_2022_PROGRAM
 
 unfoldable pub minted : ℕ → ℕ → ℕ → ℕ
-minted S nav amt = cond (eqb S 0) (amt - DEAD_INS_SHARES) (amt * S / nav)
+minted S tn amt = cond (eqb S 0) (amt - DEAD_INS_SHARES) (cond (ltb tn U64) (amt * S / tn) (amt / 2 * S / ((tn + 1) / 2)))
 
-unfoldable pub newTotal : ℕ → ℕ → ℕ → ℕ
-newTotal S nav amt = cond (eqb S 0) (nav + amt) (S + minted S nav amt)
+unfoldable pub newTotal : ℕ → ℕ → ℕ → ℕ → ℕ
+newTotal S nav tn amt = cond (eqb S 0) (nav + amt) (S + minted S tn amt)
 
 unfoldable pub depositOp : ℕ → ℕ
 depositOp k = cond (eqb k 0) OP_DEPOSIT_INSURANCE OP_DEPOSIT_BUFFER
@@ -346,7 +350,7 @@ unfoldable pub depositChecks : ℕ → Ix → Db → List (Bool × ℕ)
 depositChecks k ix db =
   let p = key ix 0 in let r = key ix 1 in let o = key ix 2 in let m = key ix 4 in
   let amt = rd 8 ix.ixd 1 in let minSh = cond (leb 17 (ixLen ix)) (rd 8 ix.ixd 9) 0 in
-  let nav = dNav k db m in let S = fld 8 db p P_totalShares in
+  let nav = dNav k db m in let tn = tNav k db m in let S = fld 8 db p P_totalShares in
   let fresh = eqb (fld 4 db r R_magic) 0 in
   let oldSh = cond fresh 0 (fld 8 db r R_shares) in
   (leb 10 (nAccs ix) && (eqb (ixLen ix) 9 || leb 17 (ixLen ix)), invalidInstructionData)
@@ -370,7 +374,6 @@ depositChecks k ix db =
   , (eqb (fld 4 db m M_magic) MAGIC_MARKET, invalidMagic)
   , (eqb (fld 8 db p P_marketId) (fld 8 db m M_marketId), marketMismatch)
   , (eqb (fld 1 db m M_status) STATUS_ACTIVE, invalidStatus)
-  , (not (eqb k 0) || ltb nav U64, arithmeticOverflow)
   , (not (eqb k 0) || mulDivOk nav (fld 2 db m M_maxFrontBps) BPS_DEN, arithmeticOverflow)
   , (not (eqb k 0) || leb (fld 8 db m M_insFronted) (nav * fld 2 db m M_maxFrontBps / BPS_DEN), invalidParams)
   , (eqb (db r).owner ix.prog, illegalOwner)
@@ -378,26 +381,26 @@ depositChecks k ix db =
   , (not (eqb S 0) || ltb DEAD_INS_SHARES amt, invalidParams)
   , (not (eqb S 0) || ltb (nav + amt) U64, arithmeticOverflow)
   , (eqb S 0 || ltb 0 nav, poolWipedOut)
-  , (eqb S 0 || mulDivOk amt S nav, arithmeticOverflow)
-  , (eqb S 0 || ltb 0 (amt * S / nav), invalidParams)
-  , (eqb S 0 || ltb (S + amt * S / nav) U64, arithmeticOverflow)
-  , (leb minSh (minted S nav amt), minSharesNotMet)
+  , (eqb S 0 || cond (ltb tn U64) (mulDivOk amt S tn) (mulDivOk (amt / 2) S ((tn + 1) / 2)), arithmeticOverflow)
+  , (eqb S 0 || ltb 0 (minted S tn amt), invalidParams)
+  , (eqb S 0 || ltb (S + minted S tn amt) U64, arithmeticOverflow)
+  , (leb minSh (minted S tn amt), minSharesNotMet)
   , (not fresh || isSigner ix 1, missingRequiredSignature)
   , (fresh || eqb (fld 4 db r R_magic) MAGIC_INS_RECPT, invalidMagic)
   , (fresh || eqb (fld 32 db r R_pool) p, poolMismatch)
   , (fresh || eqb (fld 32 db r R_owner) o, ownerMismatch)
-  , (ltb (oldSh + minted S nav amt) U64, arithmeticOverflow) ]))
+  , (ltb (oldSh + minted S tn amt) U64, arithmeticOverflow) ]))
 
 unfoldable pub depositEffects : ℕ → Ix → Db → List Eff
 depositEffects k ix db =
   let p = key ix 0 in let r = key ix 1 in let o = key ix 2 in let m = key ix 4 in
-  let amt = rd 8 ix.ixd 1 in let nav = dNav k db m in let S = fld 8 db p P_totalShares in
+  let amt = rd 8 ix.ixd 1 in let nav = dNav k db m in let tn = tNav k db m in let S = fld 8 db p P_totalShares in
   let fresh = eqb (fld 4 db r R_magic) 0 in
   let oldSh = cond fresh 0 (fld 8 db r R_shares) in
   let oldMin = cond fresh 0 (fld 8 db r R_minShares) in
-  let newSh = oldSh + minted S nav amt in
+  let newSh = oldSh + minted S tn amt in
   std.List.◌++◌ (cond fresh [ wzero r, wfield 4 r R_magic MAGIC_INS_RECPT, wfield 32 r R_pool p, wfield 32 r R_owner o ] [])
-  [ wfield 8 p P_totalShares (newTotal S nav amt)
+  [ wfield 8 p P_totalShares (newTotal S nav tn amt)
   , wfield 8 r R_shares newSh
   , wfield 4 r R_lastDepositBucket (ix.slot / 16 % 2 ^ 32)
   , wfield 8 r R_lastDepositSlot ix.slot

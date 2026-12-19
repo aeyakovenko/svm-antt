@@ -12,7 +12,7 @@ def defs(text):
         if m: out[m.group(1)] = b.strip('\n')
     return out
 M = defs(src)
-want = ['U64', 'len', 'mulDivOk', 'poolChecks', 'receiptChecks', 'nonDup', 'kindOf', 'mktLoads', 'liveMkt', 'dNav',
+want = ['U64', 'len', 'mulDivOk', 'poolChecks', 'receiptChecks', 'nonDup', 'kindOf', 'mktLoads', 'liveMkt', 'satAdd', 'tNav', 'dNav',
         'closeChecks', 'closeReceipt', 'reqNav', 'requestChecks', 'requestEffects', 'requestWithdraw',
         'cancelChecks', 'cancelEffects', 'cancel',
         'tokProgOk', 'minted', 'newTotal', 'depositOp', 'coreIx', 'depositChecks', 'depositEffects', 'depositCpi', 'deposit']

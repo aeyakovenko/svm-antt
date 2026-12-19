@@ -484,7 +484,7 @@ TailR e db rq dl S nav = cond (ltb 0 S && ltb (rq * nav / S) 1844674407370955161
 
 -- the model's view after the market loads, as a function of (live, kind = 0, dNav)
 abbrev pub RQf : Env → Db → ℕ → ℕ → ℕ → Bool → Bool → ℕ → Res Db
-RQf e db rq dl S l q d = cond (not (l && q) || ltb d 18446744073709551616) (TailR e db rq dl S (cond l d 0)) (err 103079215104)
+RQf e db rq dl S l q d = TailR e db rq dl S (cond l d 0)
 
 pub ex-req-cond : (e : Env) (v : Val) (c : ℕ) (R : Prog) (s : PS) (b : Bool) → ev e s.0 s.1 v ≡ ok (b2n b)
   → exec e (seq (req v c) R) s ≡ cond b (exec e R s) (err c)
@@ -519,9 +519,22 @@ pub live-t : (db : Db) (m pp p : ℕ) → (eqb (db m).owner pp && leb 464 (lengt
 unfolding svm.sBPF.InsSpec.liveMkt svm.sBPF.InsSpec.len
 live-t db m pp p h = ap (λ x. x && eqb (fld 4 db m 0) 1347701581 && eqb (fld 8 db m 8) (fld 8 db p 160)) h
 
-pub dnav-eq : (k : ℕ) (db : Db) (m : ℕ) → svm.sBPF.InsSpec.dNav k db m ≡ cond (eqb k 0) (fld 8 db m 184 + fld 8 db m 360) (fld 8 db m 400)
+pub dnav-eq : (k : ℕ) (db : Db) (m : ℕ) → svm.sBPF.InsSpec.dNav k db m ≡ cond (eqb k 0) (svm.sBPF.InsSpec.satAdd (fld 8 db m 184) (fld 8 db m 360)) (fld 8 db m 400)
 unfolding svm.sBPF.InsSpec.dNav
 dnav-eq k db m = refl
+
+pub sat-lt : (a b : ℕ) → a < 18446744073709551616 → b < 18446744073709551616 → svm.sBPF.InsSpec.satAdd a b < 18446744073709551616
+unfolding svm.sBPF.InsSpec.satAdd
+sat-lt a b ha hb = by-cases (ltb (18446744073709551615 - b) a) (λ q. rw q omega) (λ q. rw q (omega ((ltb-eq-false_iff _ _).0 q, hb)))
+
+-- satP computes the model's saturating add
+pub sat-ok : (e : Env) (db : Db) (L : Loc) (n a b : ℕ) → L a < 18446744073709551616 → L b < 18446744073709551616
+  → exec e (svm.sBPF.Ins.satP n a b) (db, L) ≡ ok (db, setL L n (svm.sBPF.InsSpec.satAdd (L a) (L b)))
+unfolding exec ev binop svm.sBPF.Isa.wsub svm.sBPF.Isa.wadd svm.sBPF.InsSpec.satAdd b2n
+sat-ok e db L n a b ha hb =
+  let sb : (18446744073709551615 + (18446744073709551616 - L b % 18446744073709551616)) % 18446744073709551616 ≡ 18446744073709551615 - L b = omega hb in
+  rw sb (by-cases (ltb (18446744073709551615 - L b) (L a)) (λ q. rw q refl)
+    (λ q. let nw : (L a + L b) % 18446744073709551616 ≡ L a + L b = omega ((ltb-eq-false_iff _ _).0 q, ha, hb) in rw (q, nw) refl))
 
 pub fld8-lt : (db : Db) (k o : ℕ) → fld 8 db k o < 18446744073709551616
 fld8-lt db k o = svm.Account.fld-lt 8 db k o
@@ -532,7 +545,7 @@ pub req-nav : (e : Env) (db : Db) (L : Loc) (k rq dl S : ℕ) → 4 ≤ nAccs e.
   → rq < 18446744073709551616 → dl < 18446744073709551616 → S < 18446744073709551616
   → resDb (exec e (seqs (native.List.drop 25 svm.sBPF.Ins.requestL)) (db, L))
     ≡ RQf e db rq dl S (svm.sBPF.InsSpec.liveMkt db (key e.ix 3) (fld 32 db (key e.ix 0) 24) (key e.ix 0)) (eqb k 0) (svm.sBPF.InsSpec.dNav k db (key e.ix 3))
-unfolding seqs
+unfolding seqs fld setL
 req-nav e db L k rq dl S h4 hp hc hl e1 e7 e4 e5 e6 hrq hdl hS =
   let ix = e.ix in let m = key ix 3 in let p = key ix 0 in let pp = fld 32 db p 24 in
   let T : Prog = seqs (native.List.drop 26 svm.sBPF.Ins.requestL) in
@@ -565,21 +578,19 @@ req-nav e db L k rq dl S h4 hp hc hl e1 e7 e4 e5 e6 hrq hdl hS =
       by-cases (eqb k 0) (λ q3.
         let ins = fld 8 db m 184 in let fr = fld 8 db m 360 in
         let L9 = setL (setL L 8 ins) 9 fr in
-        let L10 = setL L9 7 (binop oadd ins fr) in
-        let bo = ltb (ins + fr) 18446744073709551616 in
-        let xZ : exec e svm.sBPF.Ins.navZ (db, L) ≡ cond bo (ok (db, L10)) (err 103079215104) =
+        let L10 = setL L9 7 (svm.sBPF.InsSpec.satAdd ins fr) in
+        let xZ : exec e svm.sBPF.Ins.navZ (db, L) ≡ ok (db, L10) =
           ex-set1 e db L 8 (dat 3 8 (lit 184)) ins _ (ev-dat e db L 3 8 184 (omega h4) (omega lm))
           ∙ ex-set1 e db (setL L 8 ins) 9 (dat 3 8 (lit 360)) fr _ (ev-dat e db _ 3 8 360 (omega h4) (omega lm))
-          ∙ ex-req-cond e (bin cle (loc 8) (bin oadd (loc 8) (loc 9))) 103079215104 _ (db, L9) bo
-              (unfold setL in ev-nocarry-loc e db L9 8 9 (unfold setL in fld8-lt db m 184) (unfold setL in fld8-lt db m 360))
-          ∙ ap (λ r. cond bo r (err 103079215104)) (unfold exec ev setL in refl) in
-        let xN : exec e svm.sBPF.Ins.navB (db, L) ≡ cond bo (ok (db, L10)) (err 103079215104) =
+          ∙ svm.sBPF.MulDiv.ex-seq e _ skip (db, L9) (db, L10) (sat-ok e db L9 7 8 9 (unfold setL in fld8-lt db m 184) (unfold setL in fld8-lt db m 360))
+          ∙ unfold exec in refl in
+        let xN : exec e svm.sBPF.Ins.navB (db, L) ≡ ok (db, L10) =
           xB ∙ cond-t c1 _ _ q1 ∙ xI ∙ cond-t c2 _ _ q2 ∙ xK ∙ cond-t (eqb (L 1) 0) _ _ (ap (λ x. eqb x 0) e1 ∙ q3) ∙ xZ in
-        let d0 : svm.sBPF.InsSpec.dNav k db m ≡ ins + fr = dnav-eq k db m ∙ cond-t (eqb k 0) _ _ q3 in
-        ex-seq-cond e svm.sBPF.Ins.navB T (db, L) (db, L10) bo 103079215104 _ xN (λ hb.
-          tl L10 (ins + fr) (unfold setL in e4) (unfold setL in e5) (unfold setL in e6)
-            (unfold setL binop svm.sBPF.Isa.wadd in omega ((ltb-eq-true_iff _ _).0 hb)) ((ltb-eq-true_iff _ _).0 hb))
-        ∙ sym (sub true true (ins + fr) (pl ∙ q2) q3 d0))
+        let d0 : svm.sBPF.InsSpec.dNav k db m ≡ svm.sBPF.InsSpec.satAdd ins fr = dnav-eq k db m ∙ cond-t (eqb k 0) _ _ q3 in
+        ap resDb (svm.sBPF.MulDiv.ex-seq e svm.sBPF.Ins.navB T (db, L) (db, L10) xN)
+        ∙ tl L10 (svm.sBPF.InsSpec.satAdd ins fr) (unfold setL in e4) (unfold setL in e5) (unfold setL in e6) (unfold setL in refl)
+            (sat-lt ins fr (fld8-lt db m 184) (fld8-lt db m 360))
+        ∙ sym (sub true true (svm.sBPF.InsSpec.satAdd ins fr) (pl ∙ q2) q3 d0))
       (λ q3.
         let buf = fld 8 db m 400 in
         let Lb = setL L 7 buf in

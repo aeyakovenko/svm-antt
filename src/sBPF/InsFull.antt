@@ -10,7 +10,7 @@ from svm.sBPF.Prog use Prog, Val, KRef, Seed, sVal, sKey, sFld, sIxd, DField, dv
 from svm.sBPF.Compile use compile
 from svm.sBPF.Elf use elf
 from svm.sBPF.Examples use seqs, req
-from svm.sBPF.Ins use E_IXDATA, E_ACCDATA, E_SIG, E_KEYS, E_OWNER, E_OVERFLOW, E_MAGIC, E_PARAMS, E_FUNDS, E_ALIAS, E_OWNERMM, E_NONZERO, E_INSTR, E_MKTMM, E_POOLMM, MAGIC_INS_POOL, MAGIC_INS_RECPT, MAGIC_MARKET, vnot, vand, vor, vle, veq, vne, vlt, noCarry, closeP, requestP, cancelP
+from svm.sBPF.Ins use E_IXDATA, E_ACCDATA, E_SIG, E_KEYS, E_OWNER, E_OVERFLOW, E_MAGIC, E_PARAMS, E_FUNDS, E_ALIAS, E_OWNERMM, E_NONZERO, E_INSTR, E_MKTMM, E_POOLMM, MAGIC_INS_POOL, MAGIC_INS_RECPT, MAGIC_MARKET, vnot, vand, vor, vle, veq, vne, vlt, noCarry, satP, closeP, requestP, cancelP
 from svm.sBPF.Opt.MulDivF use mulDivF
 
 abbrev pub TOKEN : ℕ
@@ -36,6 +36,13 @@ coreMetas sg = [ (3, 1, 0), (4, 1, 0), (sg, 0, 1), (5, 1, 0), (6, 0, 0), (7, 1, 
 -- 5 srcTok (W), 6 mint, 7 vaultPda (W), 8 tokProg, 9 percProg. Data [1, amount u64 (, minShares u64)].
 -- Locals: 1 kind, 2 slot, 3 ts, 4 amount, 6 S, 7 nav, 8/9 I/F, 10 minted, 11 new total, 12 receipt magic,
 -- 13 minShares, 14 old shares, 15 old min, 16 new shares, 17 max fronted / op, 18 den / new min, 19 tmp.
+-- the mint (032604b depositMintShares): from I + F ≥ 2^64 on, half the amount over ceil((I + F) / 2)
+abbrev pub mintP : Prog
+mintP = ite (vand (veq (loc 1) (lit 0)) (vlt (bin osub (lit 18446744073709551615) (loc 9)) (loc 8)))
+  (seqs [ set 18 (bin oadd (bin oadd (bin oshr (loc 8) (lit 1)) (bin oshr (loc 9) (lit 1))) (bin oor (bin oand (loc 8) (lit 1)) (bin oand (loc 9) (lit 1))))
+        , set 17 (bin oshr (loc 4) (lit 1)), mulDivF 17 6 18 10 E_OVERFLOW ])
+  (mulDivF 4 6 7 10 E_OVERFLOW)
+
 abbrev pub depositPre : List Prog
 depositPre =
   [ peekK
@@ -63,8 +70,8 @@ depositPre =
   , req (veq (dat 0 8 (lit 160)) (dat 4 8 (lit 8))) 110
   , req (veq (dat 4 1 (lit 4)) (lit 0)) 101
   , ite (veq (loc 1) (lit 0))
-      (seqs [ set 8 (dat 4 8 (lit 184)), set 9 (dat 4 8 (lit 360)), req (noCarry (loc 8) (loc 9)) E_OVERFLOW
-            , set 7 (bin oadd (loc 8) (loc 9)), set 17 (dat 4 2 (lit 6)), set 18 (lit 10000)
+      (seqs [ set 8 (dat 4 8 (lit 184)), set 9 (dat 4 8 (lit 360)), satP 7 8 9
+            , set 17 (dat 4 2 (lit 6)), set 18 (lit 10000)
             , mulDivF 7 17 18 19 E_OVERFLOW, req (vle (loc 9) (loc 19)) E_PARAMS ])
       (set 7 (dat 4 8 (lit 400)))
   , req (keq (kOwner 1) kProg) E_OWNER, req (veq (dlen 1) (lit 136)) E_ACCDATA
@@ -72,7 +79,7 @@ depositPre =
   , ite (veq (loc 6) (lit 0))
       (seqs [ req (vlt (lit 1000) (loc 4)) E_PARAMS, set 10 (bin osub (loc 4) (lit 1000))
             , req (noCarry (loc 7) (loc 4)) E_OVERFLOW, set 11 (bin oadd (loc 7) (loc 4)) ])
-      (seqs [ req (vne (loc 7) (lit 0)) 508, mulDivF 4 6 7 10 E_OVERFLOW, req (vne (loc 10) (lit 0)) E_PARAMS
+      (seqs [ req (vne (loc 7) (lit 0)) 508, mintP, req (vne (loc 10) (lit 0)) E_PARAMS
             , req (noCarry (loc 6) (loc 10)) E_OVERFLOW, set 11 (bin oadd (loc 6) (loc 10)) ])
   , req (vle (loc 13) (loc 10)) 510
   , set 12 (dat 1 4 (lit 0))
