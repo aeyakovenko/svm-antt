@@ -17,7 +17,7 @@ from native.Bool use leb, ltb, eqb, ltb-eq-false_iff
 from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
-from svm.Account use Res, ok, err
+from svm.Account use Db, Res, ok, err
 from svm.sBPF.Isa use Mem, SysRes, sysOk, sysErr, CfgH
 from svm.Runtime.Pda use Sha
 from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
@@ -84,14 +84,16 @@ isaMem ro inOk = record { rdM = rdV ro inOk; wrM = wrV inOk }
 
 -- the result of a CPI: r0, memory, host state and the NEW region table (realloc remaps)
 pub data CpiR : Type 0 where
-  cok : ℕ → Mem → HS → (ℕ → ℕ → Bool → Bool) → CpiR
+  cok : ℕ → Mem → HS → Db → (ℕ → ℕ → Bool → Bool) → CpiR
   cerr : ℕ → CpiR
 
 pub record RtH : Type 0 where
   pub hs : HS
   pub inOk : ℕ → ℕ → Bool → Bool
-  -- sol_invoke_signed_c on the registers, memory, host state and region table
-  pub cpi : (ℕ → ℕ) → Mem → HS → (ℕ → ℕ → Bool → Bool) → CpiR
+  -- the borrowed accounts (lamports and owner as last synced; data length as mapped)
+  pub acc : Db
+  -- sol_invoke_signed_c on the registers, memory, host state, accounts and region table
+  pub cpi : (ℕ → ℕ) → Mem → HS → Db → (ℕ → ℕ → Bool → Bool) → CpiR
 
 unfoldable pub toRes : RtH → SR Mem → SysRes RtH
 toRes h (sok r m hs) = sysOk r m (record h { hs = hs })
@@ -116,7 +118,7 @@ rtHost S ro h rs m st = let I : MemI Mem = isaMem ro st.inOk in let hs = st.hs i
 -- with sol_invoke_signed_c
 unfoldable pub rtHostC : Sha → List ℕ → ℕ → (ℕ → ℕ) → Mem → RtH → SysRes RtH
 rtHostC S ro h rs m st = cond (eqb h H_INVOKE)
-  (elim (st.cpi rs m st.hs st.inOk) [ cok r m2 hs2 t ↦ sysOk r m2 (record st { hs = hs2; inOk = t }) | cerr e ↦ sysErr e ])
+  (elim (st.cpi rs m st.hs st.acc st.inOk) [ cok r m2 hs2 a2 t ↦ sysOk r m2 (record st { hs = hs2; acc = a2; inOk = t }) | cerr e ↦ sysErr e ])
   (rtHost S ro h rs m st)
 
 -- the machine configuration of a program: code, rodata, this host; the input permission is read

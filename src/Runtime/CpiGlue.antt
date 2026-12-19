@@ -1,0 +1,98 @@
+-- sol_invoke_signed_c AT MACHINE LEVEL: the `cpi` hook of `Runtime.sBPFHost.RtH` for an
+-- instruction `ix` whose input image was serialized from `db0` (the slot layout and the lengths at
+-- serialization come from `db0` and never move; account data is live in the image, direct
+-- mapping):
+--   1. decode the C structures from memory (`Runtime.CpiDecode.decodeC`; r1 instruction,
+--      r2 account infos, r3 their count, r4 signer seeds, r5 their count);
+--   2. the account view: the borrowed accounts `acc` (lamports, owner as last synced) with their
+--      data read from the image (`acc`'s length), the header values the program left in the
+--      image, and the info data_len of each callee account (first info with its key);
+--   3. `Runtime.CpiStep.cpiStep`, with the SIMD-0459 pointer test of each used info;
+--   4. write back: for every account the callee got writable, its header (lamports, data_len,
+--      owner) and data into the image, and the changed info data_len fields into memory;
+--   5. the new borrowed accounts, and the region table recomputed from their lengths and owners
+--      (slot positions from `db0`, data mapped to the CURRENT length: cpi.rs 867-888).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use leb, eqb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from svm.Bytes use rd, le
+from svm.Account use Account, Db, Ix, key, isWritable, isDup, nAccs, ixLen, mem, Res, ok, err, bind
+from svm.Serial use slotAt, slotAddr, firstIdx, maxPermittedDataIncrease
+from svm.sBPF.Isa use Mem
+from svm.sBPF.Load use Seg, anySeg
+from svm.Runtime.Ixn use Out
+from svm.Runtime.Pda use Sha
+from svm.Runtime.Sys use MemI, HS, PFC, MM_INPUT
+from svm.Runtime.Invoke use Meta, wKeys, keysOf
+from svm.Runtime.CpiDecode use CReq, Info, decodeC, ptrOk
+from svm.Runtime.CpiStep use View, cpiStep, uniq
+from svm.Runtime.sBPFHost use CpiR, cok, cerr, isaMem
+
+abbrev pub putL : List ℕ → ℕ → List ℕ → List ℕ
+putL m a bs = take a m ++ (bs ++ drop (a + length bs) m)
+
+-- the offset (in the input region) of key k's slot
+abbrev pub slotOf : Ix → Db → ℕ → ℕ
+slotOf ix db0 k = slotAddr ix db0 (firstIdx k ix.accs)
+
+-- the first info with key k
+unfoldable pub infoOf : List Info → ℕ → Info
+infoOf [] k = record { keyAddr = 0; key = k; lamAddr = 0; dataLen = 0; dataAddr = 0; ownerAddr = 0; lenAddr = 0 }
+infoOf (i ∷ is) k = cond (eqb i.key k) i (infoOf is k)
+
+unfoldable pub infoKeys : List Info → List ℕ
+infoKeys [] = []
+infoKeys (i ∷ is) = i.key ∷ infoKeys is
+
+-- the region table: slot positions from db0, data mapped to acc's current length
+unfoldable pub segsFrom : Ix → Db → Db → ℕ → ℕ → ℕ → ℕ → List Seg
+segsFrom ix db0 acc prog j zero off = record { lo = off; len = 8 + ixLen ix + 32; w = true } ∷ []
+segsFrom ix db0 acc prog j (suc n) off = let k = key ix j in cond (isDup ix j)
+  (record { lo = off; len = 8; w = true } ∷ segsFrom ix db0 acc prog (suc j) n (off + length (slotAt ix db0 j)))
+  (record { lo = off; len = 88; w = true }
+    ∷ record { lo = off + 88; len = length (acc k).bytes; w = isWritable ix j && eqb (acc k).owner prog }
+    ∷ record { lo = off + 88 + length (db0 k).bytes + maxPermittedDataIncrease
+             ; len = length (slotAt ix db0 j) - (88 + length (db0 k).bytes + maxPermittedDataIncrease); w = true }
+    ∷ segsFrom ix db0 acc prog (suc j) n (off + length (slotAt ix db0 j)))
+
+unfoldable pub regions : Ix → Db → Db → ℕ → ℕ → Bool → Bool
+regions ix db0 acc o w st = anySeg (record { lo = 0; len = 8; w = true } ∷ segsFrom ix db0 acc ix.prog 0 (nAccs ix) 8) o w st
+
+-- write back one callee-writable account into the image
+abbrev pub back1 : Ix → Db → View → List ℕ → ℕ → List ℕ
+back1 ix db0 v im k = let s = slotOf ix db0 k in let h = v.hdr k in
+  putL (putL (putL (putL im (s + 40) (le 32 h.own)) (s + 72) (le 8 h.lam)) (s + 80) (le 8 h.len)) (s + 88) (v.live k).bytes
+
+unfoldable pub backAll : Ix → Db → View → List ℕ → List ℕ → List ℕ
+backAll ix db0 v [] im = im
+backAll ix db0 v (k ∷ ks) im = backAll ix db0 v ks (back1 ix db0 v im k)
+
+-- the info data_len fields of the callee-writable accounts whose length changed
+unfoldable pub lensBack : MemI Mem → List Info → View → (ℕ → ℕ) → List ℕ → Mem → Res Mem
+lensBack I infs v il0 [] m = ok m
+lensBack I infs v il0 (k ∷ ks) m = cond (eqb (v.ilen k) (il0 k)) (lensBack I infs v il0 ks m)
+  (bind (I.wrM m (infoOf infs k).lenAddr (le 8 (v.ilen k))) (λ m2. lensBack I infs v il0 ks m2))
+
+-- THE HOOK
+unfoldable pub rtCpi : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → List ℕ → Ix → Db
+  → (ℕ → ℕ) → Mem → HS → Db → (ℕ → ℕ → Bool → Bool) → CpiR
+rtCpi S call tx stack ro ix db0 rs m hs acc inOk = let I : MemI Mem = isaMem ro inOk in
+  elim (decodeC I m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5))
+  [ err e ↦ cerr e
+  | ok q ↦
+    let n0 : ℕ → ℕ = λ k. length (db0 k).bytes in
+    let im = m.input in
+    let live : Db = λ k. record (acc k) { bytes = take (length (acc k).bytes) (drop (slotOf ix db0 k + 88) im) } in
+    let hdr : ℕ → Out = λ k. record { lam = rd 8 im (slotOf ix db0 k + 72); len = rd 8 im (slotOf ix db0 k + 80); own = rd 32 im (slotOf ix db0 k + 40) } in
+    let il0 : ℕ → ℕ = λ k. (infoOf q.infos k).dataLen in
+    let bad : ℕ → Bool = λ k. not (ptrOk (infoOf q.infos k) (MM_INPUT + slotOf ix db0 k)) in
+    elim (cpiStep S call tx stack ix n0 (infoKeys q.infos) bad
+            (record { cu = hs.cu; live = live; hdr = hdr; ilen = il0; retProg = hs.retProg; ret = hs.ret }) q.prog q.metas q.dat q.seeds)
+    [ err e ↦ cerr e
+    | ok v ↦
+      let ws = uniq [] (wKeys q.metas) in
+      elim (lensBack I q.infos v il0 ws (record m { input = backAll ix db0 v ws im }))
+      [ err e ↦ cerr e
+      | ok m2 ↦ cok 0 m2 (record hs { cu = v.cu; retProg = v.retProg; ret = v.ret }) v.live (regions ix db0 v.live) ] ] ]

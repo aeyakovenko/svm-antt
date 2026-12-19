@@ -23,7 +23,7 @@ from native.List use length
 from std.Bool use Bool, true, false, cond
 from std.List use List, [], ◌∷◌
 from svm.Account use Account, Db, Ix, mem, Res, ok, err, bind
-from svm.Runtime.Err use INVALID_REALLOC, MISSING_ACCOUNT
+from svm.Runtime.Err use INVALID_REALLOC, MISSING_ACCOUNT, PROGRAM_FAILED_TO_COMPLETE
 from svm.Runtime.Ixn use Out, lsum, MAX_INCREASE
 from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
 from svm.Runtime.Pda use Sha
@@ -42,11 +42,13 @@ uniq seen [] = []
 uniq seen (k ∷ ks) = cond (mem k seen) (uniq seen ks) (k ∷ uniq (k ∷ seen) ks)
 
 -- step 2
-unfoldable pub translate : Db → (ℕ → ℕ) → List ℕ → (ℕ → ℕ) → List ℕ → Res ℕ
-translate live n0 infos ilen [] = ok 0
-translate live n0 infos ilen (k ∷ ks) = cond (live k).executable (translate live n0 infos ilen ks)
+-- (`bad k`: the SIMD-0459 pointer test of k's info failed: ProgramFailedToComplete)
+unfoldable pub translate : Db → (ℕ → ℕ) → List ℕ → (ℕ → ℕ) → (ℕ → Bool) → List ℕ → Res ℕ
+translate live n0 infos ilen bad [] = ok 0
+translate live n0 infos ilen bad (k ∷ ks) = cond (live k).executable (translate live n0 infos ilen bad ks)
   (cond (mem k infos)
-    (cond (leb (ilen k) (n0 k + MAX_INCREASE)) (translate live n0 infos ilen ks) (err INVALID_REALLOC))
+    (cond (bad k) (err PROGRAM_FAILED_TO_COMPLETE)
+      (cond (leb (ilen k) (n0 k + MAX_INCREASE)) (translate live n0 infos ilen bad ks) (err INVALID_REALLOC)))
     (err MISSING_ACCOUNT))
 
 pub record View : Type 0 where
@@ -79,16 +81,16 @@ accCost live ilen (k ∷ ks) = cond (live k).executable (length (live k).bytes /
 
 -- the CPI of instruction `ix` (stack `stack`, transaction accounts `tx`, lengths at serialization
 -- `n0`, account infos `infos`) into `cid` with metas `ms`, data `dat`, signer seeds `seeds`
-unfoldable pub cpiStep : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → List ℕ → View
+unfoldable pub cpiStep : Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Ix → (ℕ → ℕ) → List ℕ → (ℕ → Bool) → View
   → ℕ → List Meta → List ℕ → List (List (List ℕ)) → Res View
-cpiStep S call tx stack ix n0 infos v cid ms dat seeds =
+cpiStep S call tx stack ix n0 infos bad v cid ms dat seeds =
   let cix : Ix = record { prog = cid; accs = keysOf ms; signers = sKeys ms; writable = wKeys ms; ixd = dat; slot = ix.slot; slot_ok = ix.slot_ok } in
   let ks = uniq [] (keysOf ms) in
   bind (charge v.cu INVOKE_UNITS) (λ c1.
   bind (charge c1 (length dat / 250 + 34 * length ms / 250)) (λ c2.
   bind (cpiChecks S tx ix cid ms seeds) (λ pdas.
   bind (charge c2 (80 * length infos / 250 + accCost v.live v.ilen ks)) (λ c3.
-  bind (translate v.live n0 infos v.ilen ks) (λ y.
+  bind (translate v.live n0 infos v.ilen bad ks) (λ y.
   bind (syncIn ix.prog ix.writable (λ k. record (v.hdr k) { len = v.ilen k }) ks v.live) (λ db1.
   bind (push stack cid (eqb (lsum db1 [] ks) (lsum v.live [] ks))) (λ z.
   bind (call (cid ∷ stack) c3 cix db1) (λ r2.

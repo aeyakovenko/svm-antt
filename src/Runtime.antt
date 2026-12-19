@@ -12,3 +12,4 @@ pub mod sBPFHost
 pub mod CpiStep
 pub mod Frame
 pub mod CpiDecode
+pub mod CpiGlue
