@@ -231,3 +231,52 @@ allOk-append ((b, c) ∷ xs) ys = rw (allOk-append xs ys) (go b)
     go : (t : Bool) → (t && (allOk xs && allOk ys)) ≡ ((t && allOk xs) && allOk ys)
     go true = refl
     go false = refl
+
+-- ---- FOOTPRINTS: an invariant reading only owners, lengths and the byte ranges rs (offset, width) of every account is
+-- kept by any effects whose writes miss those ranges (decided on the effect list alone, whatever the keys)
+unfoldable pub memR : ℕ → ℕ → List (ℕ × ℕ) → Bool
+memR o w [] = false
+memR o w ((o', w') ∷ rs) = (eqb o o' && eqb w w') || memR o w rs
+
+abbrev pub DepOn : (Db → Type 0) → List (ℕ × ℕ) → Type 0
+DepOn I rs = (d e : Db) → ((k : ℕ) → ((e k).owner ≡ (d k).owner) × (length (e k).bytes ≡ length (d k).bytes)
+  × ((o w : ℕ) → memR o w rs ≡ true → fld w e k o ≡ fld w d k o)) → I d → I e
+
+unfoldable pub offMiss : Eff → ℕ → ℕ → Bool
+offMiss (wfield w' k' o' v) o w = leb (o + w) o' || leb (o' + w') o
+offMiss (wlam k' v) o w = true
+offMiss (wzero k') o w = false
+
+unfoldable pub missR : Eff → List (ℕ × ℕ) → Bool
+missR e [] = true
+missR e ((o, w) ∷ rs) = offMiss e o w && missR e rs
+
+unfoldable pub missOffs : List Eff → List (ℕ × ℕ) → Bool
+missOffs [] rs = true
+missOffs (e ∷ es) rs = missR e rs && missOffs es rs
+
+pub offMiss-misses : (e : Eff) (k o w : ℕ) → offMiss e o w ≡ true → misses e k o w ≡ true
+unfolding offMiss misses
+offMiss-misses (wfield w' k' o' v) k o w h = grind_qf h
+offMiss-misses (wlam k' v) k o w h = refl
+offMiss-misses (wzero k') k o w h = absurd (grind_qf h)
+
+pub bc : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A
+bc true t f = t refl
+bc false t f = f refl
+
+pub missR-at : (e : Eff) (rs : List (ℕ × ℕ)) (o w : ℕ) → missR e rs ≡ true → memR o w rs ≡ true → offMiss e o w ≡ true
+unfolding missR memR
+missR-at e [] o w h m = absurd (grind_qf m)
+missR-at e ((o', w') ∷ rs) o w h m = bc (eqb o o' && eqb w w')
+  (λ q. rw ((eqb-eq-true_iff o o').0 (grind_qf q), (eqb-eq-true_iff w w').0 (grind_qf q)) (grind_qf h))
+  (λ q. missR-at e rs o w (grind_qf h) (grind_qf (m, q)))
+
+pub missOffs-all : (es : List Eff) (rs : List (ℕ × ℕ)) (k o w : ℕ) → missOffs es rs ≡ true → memR o w rs ≡ true → missesAll es k o w ≡ true
+unfolding missOffs missesAll
+missOffs-all [] rs k o w h m = refl
+missOffs-all (e ∷ es) rs k o w h m = rw (offMiss-misses e k o w (missR-at e rs o w (grind_qf h) m), missOffs-all es rs k o w (grind_qf h) m) refl
+
+-- THE FRAME OF AN INVARIANT: writes outside its footprint keep it
+pub eff-free : (I : Db → Type 0) (rs : List (ℕ × ℕ)) (es : List Eff) (d : Db) → DepOn I rs → missOffs es rs ≡ true → I d → I (apply es d)
+eff-free I rs es d dep h a = dep d (apply es d) (λ k. (apply-owner es d k, apply-length es d k, λ o w m. fld-apply-miss es d k o w (missOffs-all es rs k o w h m))) a

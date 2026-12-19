@@ -599,3 +599,16 @@ runP-exN e p db = svm.sBPF.ProgSpec.gbind _ (exN F0 e p (db, λ j. 0)).1 _ _ (ex
 pub unfolding SPECN = (exN, iteN, lpN, evN, kN, accN, fitsN, ixN, ccN, wdataN, learnC, loUp, maxN, litOf, bval, isB, isLit0, reset, keepF, noWrite,
   svm.sBPF.ProgSpec.evL, svm.sBPF.ProgSpec.kL, svm.sBPF.ProgSpec.wdataL, svm.sBPF.ProgSpec.failOf, svm.sBPF.ProgSpec.accT, svm.sBPF.ProgSpec.noCpi,
   svm.sBPF.ProgSpec.iterLg, svm.sBPF.Examples.seqs, svm.sBPF.Prog.binop, svm.sBPF.Prog.b2n, svm.sBPF.Prog.fits, svm.sBPF.Prog.setL, svm.sBPF.Prog.canChange)
+
+-- ---- invariants over a program's run
+-- a passing CPI-free run's accounts are its extraction's effects applied
+pub run-effs : (e : Env) (p : Prog) (db post : Db) → svm.sBPF.ProgSpec.noCpi p ≡ true → svm.sBPF.Prog.runP e p db ≡ ok post
+  → post ≡ svm.Contract.apply (svm.sBPF.ProgSpec.exE e p (db, λ j. 0)) db
+unfolding svm.sBPF.Prog.runP
+run-effs e p db post nc h = let b = svm.Account.bind-ok _ _ post h in
+  sym (ap (λ r. elim r [ ok z ↦ z | err c ↦ post ]) b.2) ∙ ap (λ z. z.0) (sym (svm.sBPF.ProgSpec.ex-ok e p (db, λ j. 0) b.0 b.1).1) ∙ svm.sBPF.ProgSpec.db-ex e p (db, λ j. 0) nc
+
+-- THE FRAME OF A PROGRAM: a run whose writes (read off its extraction by evaluation) miss an invariant's footprint keeps it
+pub run-free : (I : Db → Type 0) (rs : List (ℕ × ℕ)) (e : Env) (p : Prog) (db post : Db) → svm.Contract.DepOn I rs → svm.sBPF.ProgSpec.noCpi p ≡ true
+  → svm.Contract.missOffs (svm.sBPF.ProgSpec.exE e p (db, λ j. 0)) rs ≡ true → svm.sBPF.Prog.runP e p db ≡ ok post → I db → I post
+run-free I rs e p db post dep nc m h a = std.Path.subst I (sym (run-effs e p db post nc h)) (svm.Contract.eff-free I rs _ db dep m a)
