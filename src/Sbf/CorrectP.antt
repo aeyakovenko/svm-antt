@@ -146,3 +146,63 @@ cp-ite X C v p q o wx co wf h db L hp hq =
           let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jeq (s.regs 1) (svm.Sbf.Isa.operand s.regs (imm 0)) ≡ eqb (s.regs 1) 0 =
             unfold svm.Sbf.Isa.cnd svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in refl in
           (z.0.0, (λ c. (z.0, (s.regs 1, z.2, sym ci ∙ c))), (λ c. (z.0, (s.regs 1, z.2, sym ci ∙ c))))))
+
+-- ---- lamports
+pub same-lam : (X : Ctx) (db : Db) (k x : ℕ) → svm.Sbf.Sim.Same X.db0 db → x < U64
+  → svm.Sbf.Sim.Same X.db0 (svm.Account.upd db k (record (db k) { lamports = x }))
+unfolding svm.Account.upd
+same-lam X db k x sm xl j = go (eqb j k) refl
+  where
+    go : (t : Bool) → eqb j k ≡ t
+      → let a : Account = cond t (record (db k) { lamports = x }) (db j) in
+        (length a.bytes ≡ length (X.db0 j).bytes) × (a.owner ≡ (X.db0 j).owner) × (a.executable ≡ (X.db0 j).executable) × (a.lamports < U64)
+    go true e = let ej : j ≡ k = (eqb-eq-true_iff j k).0 e in rw (← ej) (let q = sm j in (q.0, q.1, q.2, xl))
+    go false e = sm j
+
+-- a store through a register holding MMI + x
+pub spec-stin : (C : Cfg) (o w b r off : ℕ) (P Q R : St → Type 0) → In C o [ stx w b r off ]
+  → ((s : St) → P s → (s.stat ≡ running) × (x : ℕ) × (s.regs b ≡ MMI + x) × (off < 32768) × (x + off < 4294967296)
+       × (x + off + w ≤ length s.mem.input) × (C.inOk (x + off) w true ≡ true)
+       × Q (record s { pc = suc s.pc; mem = record s.mem { input = wr w s.mem.input (x + off) (s.regs r) } }))
+  → Spec C o [ stx w b r off ] P Q R
+unfolding svm.Sbf.Isa.fetch
+spec-stin C o w b r off P Q R h k =
+  spec-one C o [ stx w b r off ] (stx w b r off) _ _ _ h omega refl (λ s e p.
+    let q = k s p in let ex = svm.Sbf.Sim.st-input C s w b r off q.1 q.2 q.3 q.4 q.5 q.6 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.7))
+
+pub cp-wlam : (X : Ctx) (C : Cfg) (i : ℕ) (v : Val) (o : ℕ) → WfX X → CfgOk X C → wfP (wlam i v) ≡ true → In C o (cp (wlam i v))
+  → (db : Db) (L : Loc) → Spec C o (cp (wlam i v)) (Rep X db L) (PostS X (wlam i v) db L) (FailS X (wlam i v) db L)
+unfolding cp wfP setR
+cp-wlam X C i v o wx co wf h db L =
+  let A : List Insn = cv v 0 in
+  let AA : List Insn = svm.Sbf.Compile.accAddr i in
+  let S : List Insn = [ stx 8 2 1 72 ] in
+  let il : i < 64 = lt-of (and-l wf) in
+  let E : St → Type 0 = λ t. Tmp T0 0 t.mem.stack × (ev (envOf X) db L v ≡ ok (t.regs 1)) in
+  spec-seq C o A (AA ++ S) _ (PostV X db L T0 0 v) _ _
+    (spec-mono C o A (Pre X db L T0 0) _ _ _ (FailV X db L v) _ (λ s z. pre0 X db L s z) (λ t z. z)
+      (λ t z. (z.0, unfold exec in ev-err-bind X db L v _ (t.regs 0) z.1))
+      (cv-ok X C v 0 o wx co (and-r wf) (in-l C o A (AA ++ S) h) db L T0))
+  (spec-seq C (o + length A) AA S _ _ _ _
+    (spec-mono C (o + length A) AA (λ s. Rep X db L s × E s) _ _ _ _ _ (λ s z. (z.0, (z.1, z.2))) (λ t z. z)
+      (λ t z. (z.0, unfold exec in ev-ok-bind X db L v _ (t.regs 1) z.2.1 ∙ rw z.1 refl))
+      (svm.Sbf.Correct.acc-ok X C db L E i (o + length A) il ((λ s p2 v2 e. e), (λ s p2 e. e), (λ s p2 v2 e. e)) (in-l C (o + length A) AA S (in-r C o A (AA ++ S) h))))
+    (spec-stin C (o + length A + length AA) 8 2 1 72 _ _ _ (in-r C (o + length A) AA S (in-r C o A (AA ++ S) h)) (λ s z.
+       let hi = (svm.Sbf.Correct.accChk-inv X.ix i (key X.ix i) z.2).0 in
+       let f = svm.Sbf.Layout.first-of X.ix i hi in
+       let si = svm.Sbf.Layout.slot-in X.ix X.db0 (svm.Sbf.Correct.fi X i) f.0 f.2 in
+       let li = svm.Sbf.Layout.length-image X.ix X.db0 in
+       let sa = slotAddr X.ix X.db0 (svm.Sbf.Correct.fi X i) in
+       let x = s.regs 1 in
+       let xl = ev-lt X db L v 0 wx z.0.5 z.0.6 (and-r wf) x z.1.1 in
+       let k = key X.ix i in
+       let db' = svm.Account.upd db k (record (db k) { lamports = x }) in
+       let im : wr 8 (image X.ix db) (sa + 72) x ≡ image X.ix db' =
+         ap (λ a. wr 8 (image X.ix db) (a + 72) x) (sym (svm.Sbf.Correct.sa-eq X db (svm.Sbf.Correct.fi X i) z.0.5))
+           ∙ svm.Serial.wr-lam X.ix db (svm.Sbf.Correct.fi X i) x f.0 f.2
+           ∙ ap (λ kk. image X.ix (svm.Account.upd db kk (record (db kk) { lamports = x }))) f.1 in
+       (z.0.0, sa, z.3, omega, omega (si, li, wx.1),
+        rw (z.0.3, svm.Sbf.Correct.len-image-eq X db z.0.5) (omega (si, li)),
+        co _ 8 true ∙ svm.Sbf.Layout.inOk-hdr X.ix X.db0 X.ix.prog (svm.Sbf.Correct.fi X i) 72 8 true f.0 f.2 omega,
+        ((db', L), unfold exec in ev-ok-bind X db L v _ x z.1.1 ∙ rw (svm.Sbf.Correct.accChk-ok X.ix i hi) refl,
+         (z.0.0, z.0.1, z.0.2, rw z.0.3 im, z.0.4, same-lam X db k x z.0.5 xl, z.0.6))))))
