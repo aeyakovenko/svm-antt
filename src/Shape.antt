@@ -83,8 +83,8 @@ FPW cix me d e = (k : ℕ) → (e k ≡ d k) ⊎ ((mem k cix.accs ≡ true) × (
 
 pub okChange-fpw : (cid me : ℕ) (w : Bool) (a b : svm.Account.Account) → (b ≡ a) ⊎ ((w ≡ true) × (a.owner ≡ me → ⊥)) → svm.Cpi.okChange cid me w a b ≡ true
 unfolding svm.Cpi.okChange
-okChange-fpw cid me w a b (inl e) = rw (e, svm.Account.eqb-refl a.lamports, svm.Account.eqb-refl a.owner, beqL-refl a.bytes) refl
-okChange-fpw cid me w a b (inr z) = svm.sBPF.Tail.by-cases (eqb a.lamports b.lamports && eqb a.owner b.owner && svm.Cpi.beqL a.bytes b.bytes)
+okChange-fpw cid me w a b (inl e) = rw (e, svm.Account.eqb-refl a.lamports, svm.Account.eqb-refl a.owner, beqL-refl a.bytes, svm.Cpi.beqB-refl a.executable) refl
+okChange-fpw cid me w a b (inr z) = svm.sBPF.Tail.by-cases (eqb a.lamports b.lamports && eqb a.owner b.owner && svm.Cpi.beqL a.bytes b.bytes && svm.Cpi.beqB a.executable b.executable)
   (λ q. rw q refl) (λ q. rw (q, z.0, (native.Bool.eqb-eq-false_iff a.owner me).1 z.1) refl)
 
 pub okAll-fpw : (cid me : ℕ) (ks w : List ℕ) (cix : Ix) (d e : Db) → FPW cix me d e

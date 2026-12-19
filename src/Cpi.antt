@@ -29,9 +29,24 @@ beqL-eq (x ∷ xs) (y ∷ ys) h = let q : (eqb x y ≡ true) × (beqL xs ys ≡ 
 
 -- is the change a → b of one account allowed, for callee `cid` invoked by program `me`, the
 -- account passed writable (`w`) or not?
+abbrev pub beqB : Bool → Bool → Bool
+beqB a b = cond a b (not b)
+
+pub beqB-refl : (x : Bool) → beqB x x ≡ true
+beqB-refl true = refl
+beqB-refl false = refl
+
+pub beqB-eq : (x y : Bool) → beqB x y ≡ true → x ≡ y
+beqB-eq true true h = refl
+beqB-eq false false h = refl
+beqB-eq true false h = absurd cc
+beqB-eq false true h = absurd cc
+
+
+-- (Agave: an account passed read-only must come back unchanged, its executable flag included)
 unfoldable pub okChange : ℕ → ℕ → Bool → Account → Account → Bool
 okChange cid me w a b =
-  (eqb a.lamports b.lamports && eqb a.owner b.owner && beqL a.bytes b.bytes)
+  (eqb a.lamports b.lamports && eqb a.owner b.owner && beqL a.bytes b.bytes && beqB a.executable b.executable)
   || (w && (not (eqb a.owner me) || eqb cid me || (eqb a.owner b.owner && beqL a.bytes b.bytes && leb a.lamports b.lamports)))
 
 unfoldable pub okAll : ℕ → ℕ → List ℕ → List ℕ → Db → Db → Bool
@@ -132,7 +147,7 @@ beqL-refl (x ∷ xs) = rw (svm.Account.eqb-refl x, beqL-refl xs) refl
 -- an account the callee left alone is an allowed change
 pub okChange-same : (cid me : ℕ) (w : Bool) (a : Account) → okChange cid me w a a ≡ true
 unfolding okChange
-okChange-same cid me w a = grind_qf (svm.Account.eqb-refl a.lamports, svm.Account.eqb-refl a.owner, beqL-refl a.bytes)
+okChange-same cid me w a = grind_qf (svm.Account.eqb-refl a.lamports, svm.Account.eqb-refl a.owner, beqL-refl a.bytes, beqB-refl a.executable)
 
 -- the CPI account check passes when every passed account's change is allowed
 pub okAll-intro : (cid me : ℕ) (ks w : List ℕ) (pre post : Db)
@@ -143,3 +158,13 @@ okAll-intro cid me (j ∷ ks) w pre post f =
   let a : okChange cid me (mem j w) (pre j) (post j) ≡ true = f j (unfold mem in grind_qf (svm.Account.eqb-refl j)) in
   let b : okAll cid me ks w pre post ≡ true = okAll-intro cid me ks w pre post (λ k m. f k (unfold mem in grind_qf m)) in
   grind_qf (a, b)
+
+-- THE READ-ONLY RULE: a CPI that succeeds returns every account passed read-only unchanged
+pub okChange-ro : (cid me : ℕ) (a b : Account) → okChange cid me false a b ≡ true → b ≡ a
+unfolding okChange
+okChange-ro cid me a b h =
+  let l : eqb a.lamports b.lamports ≡ true = grind_qf h in
+  let o : eqb a.owner b.owner ≡ true = grind_qf h in
+  let d : beqL a.bytes b.bytes ≡ true = grind_qf h in
+  let x : beqB a.executable b.executable ≡ true = grind_qf h in
+  rw ((eqb-eq-true_iff a.lamports b.lamports).0 l, (eqb-eq-true_iff a.owner b.owner).0 o, beqL-eq a.bytes b.bytes d, beqB-eq a.executable b.executable x) refl
