@@ -352,12 +352,14 @@ close-bridge e db L nx hl0 hl1 =
   let x = binop oadd (D o).lamports (D r).lamports in
   let px : x ≡ l1 + l0 = unfold binop svm.sBPF.Isa.wadd in rw (lam-D o, lam-D r) (omega ((ltb-eq-true_iff _ _).0 h10)) in
   let L8 = setL L' 8 x in
+  let L12 = setL L8 12 (D r).lamports in
   let D1 = svm.Account.upd D o (record (D o) { lamports = x }) in
-  let eff : exec e R12 (W', L') ≡ exec e skip (svm.Account.upd D1 r (record (D1 r) { lamports = 0 }), L8) =
+  let eff : exec e R12 (W', L') ≡ exec e (seqs (native.List.drop 17 ps)) (svm.Account.upd D1 r (record (D1 r) { lamports = 0 }), L12) =
     ex-wfld e W' L' 0 4 0 (lit 1145389380) 1145389380 (seqs (native.List.drop 13 ps)) hn cW fW (unfold ev in refl)
     ∙ ex-set1 e D L' 8 (bin oadd (lam 1) (lam 0)) x (seqs (native.List.drop 14 ps)) (ev-bin e D L' oadd _ _ _ _ (ev-lam e D L' 1 hn1) (ev-lam e D L' 0 hn))
-    ∙ ex-wlam e D L8 1 (loc 8) x (seqs (native.List.drop 15 ps)) hn1 (unfold ev setL in refl)
-    ∙ ex-wlam e D1 L8 0 (lit 0) 0 skip hn (unfold ev in refl) in
+    ∙ ex-set1 e D L8 12 (lam 0) (D r).lamports (seqs (native.List.drop 15 ps)) (ev-lam e D L8 0 hn)
+    ∙ ex-wlam e D L12 1 (loc 8) x (seqs (native.List.drop 16 ps)) hn1 (unfold ev setL in refl)
+    ∙ ex-wlam e D1 L12 0 (lit 0) 0 (seqs (native.List.drop 17 ps)) hn (unfold ev in refl) in
   ap resDb (eloop ∙ ap (λ d. exec e R12 (d, L')) pW ∙ eff)
   ∙ ap (λ v. ok (svm.Account.upd (svm.Account.upd D o (record (D o) { lamports = v })) r (record (svm.Account.upd D o (record (D o) { lamports = v }) r) { lamports = 0 }))) px)))))))))))
 
@@ -452,10 +454,10 @@ req-tail e db L rq dl S nav h4 hc hl e4 e5 e6 e7 hrq hdl hS hnav =
   let g1 : length (d1 r).bytes ≡ 136 = svm.Account.put-length 8 db r 88 rq r ∙ hl in
   let g2 : length (d2 r).bytes ≡ 136 = svm.Account.put-length 8 d1 r 112 ix.slot r ∙ g1 in
   let g3 : length (d3 r).bytes ≡ 136 = svm.Account.put-length 8 d2 r 96 (ix.slot + dl) r ∙ g2 in
-  let W4 : Prog = wfld 1 8 (lit 120) (loc 10) in
-  let W3 : Prog = seq (wfld 1 8 (lit 96) (bin oadd (loc 2) (loc 5))) (seq W4 skip) in
-  let W2 : Prog = seq (wfld 1 8 (lit 112) (loc 2)) W3 in
-  let W1 : Prog = seq (wfld 1 8 (lit 88) (loc 4)) W2 in
+  let W4 : Prog = seqs (native.List.drop 32 ps) in
+  let W3 : Prog = seqs (native.List.drop 31 ps) in
+  let W2 : Prog = seqs (native.List.drop 30 ps) in
+  let W1 : Prog = seqs (native.List.drop 29 ps) in
   ex-seq-cond e (svm.sBPF.MulDiv.mulDivP (loc 4) (loc 7) (loc 6) 10 103079215104) (seqs (native.List.drop 27 ps)) (db, L) (db, L') (ltb 0 S && ltb (rq * nav / S) 18446744073709551616) 103079215104 _ em (λ hm.
   ap resDb (svm.sBPF.MulDiv.ex-seq e (clock 2 3) (seqs (native.List.drop 28 ps)) (db, L') (db, Lc) (unfold exec in refl))
   ∙ ex-reqc e (bin cle (loc 2) (bin oadd (loc 2) (loc 5))) 103079215104 W1 db Lc (ltb (ix.slot + dl) 18446744073709551616) _
@@ -463,8 +465,10 @@ req-tail e db L rq dl S nav h4 hc hl e4 e5 e6 e7 hrq hdl hS hnav =
   let sum : svm.sBPF.Prog.binop oadd (Lc 2) (Lc 5) ≡ ix.slot + dl = unfold binop svm.sBPF.Isa.wadd in rw (p2, p5) (omega ((ltb-eq-true_iff _ _).0 hs)) in
   ap resDb (ex-wfld e db Lc 1 8 88 (loc 4) rq W2 (omega h4) hc (omega hl) (unfold ev in ap ok p4)
     ∙ ex-wfld e d1 Lc 1 8 112 (loc 2) ix.slot W3 (omega h4) c1 (omega g1) (unfold ev in ap ok p2)
-    ∙ ex-wfld e d2 Lc 1 8 96 (bin oadd (loc 2) (loc 5)) (ix.slot + dl) (seq W4 skip) (omega h4) c2 (omega g2) (ev-bin e d2 Lc oadd _ _ _ _ (unfold ev in refl) (unfold ev in refl) ∙ ap ok sum)
-    ∙ ex-wfld e d3 Lc 1 8 120 (loc 10) (rq * nav / S) skip (omega h4) c3 (omega g3) (unfold ev in ap ok p10))))
+    ∙ ex-wfld e d2 Lc 1 8 96 (bin oadd (loc 2) (loc 5)) (ix.slot + dl) W4 (omega h4) c2 (omega g2) (ev-bin e d2 Lc oadd _ _ _ _ (unfold ev in refl) (unfold ev in refl) ∙ ap ok sum)
+    ∙ ex-wfld e d3 Lc 1 8 120 (loc 10) (rq * nav / S) (seqs (native.List.drop 33 ps)) (omega h4) c3 (omega g3) (unfold ev in ap ok p10)
+    ∙ ex-set1 e (put 8 d3 r 120 (rq * nav / S)) Lc 11 (bin oadd (loc 2) (loc 5)) (svm.sBPF.Prog.binop oadd (Lc 2) (Lc 5)) (seqs (native.List.drop 34 ps))
+        (ev-bin e (put 8 d3 r 120 (rq * nav / S)) Lc oadd _ _ _ _ (unfold ev in refl) (unfold ev in refl)))))
 
 -- ---- RequestWithdraw: the NAV block
 pub by-cases : {A : Type 0} (b : Bool) → (b ≡ true → A) → (b ≡ false → A) → A

@@ -132,7 +132,7 @@ and duplicate stubs).
 | AnTT kernel | the proof checker | — |
 | `sBPF.Isa` | sBPF v3 semantics (solana-sbpf 0.23 interpreter) | `refl` fixtures; differential tests: the model's run of the compiled code equals LiteSVM on every case (status, error code, post-accounts, and step count = CU) |
 | `sBPF.Load.inOk` | the loader's input-region permissions (SIMD-0460 rule) | modelled from Agave 4.x `serialization.rs`; conservative where Agave merges regions. the harness runs with SIMD-0460 on; compiled code never relies on a fault (it checks bounds and permissions first). Stricter than Agave 4.3.2 in two places, both harmless for compiled code: a store past data_len faults here, where Agave grows a changeable account by up to 10240 bytes; `changeable` also requires `not executable` (Agave checks writable and owner only). Error code split InvalidRealloc / AccountDataTooSmall on such faults is not modelled (antt-rt docs/RUNTIME.md D12-D14) |
-| `HostOk` | `sol_get_clock_sysvar` writes the Clock (slot, …, unix_timestamp) at r1 | stated as a hypothesis; discharged for the model host (`stdHost-ok`, which checks the pointer as Agave: 8-aligned, below MM_INPUT); differential tests use it |
+| `HostOk` | `sol_get_clock_sysvar` writes the Clock (slot, …, unix_timestamp) at r1; `sol_log_64_` returns 0 and changes nothing | stated as a hypothesis; discharged for the model host (`stdHost-ok`, which checks the pointer as Agave: 8-aligned, below MM_INPUT); differential tests use it |
 | runtime post-checks | not in the theorem: Agave's checks after the program exits (lamport balance, debits only from writable owned accounts, credits only to writable ones) | `wlam` does not check them, so `runP = ok` implies the program exits with 0, not that the transaction commits, for a program that moves lamports wrongly. The pilot's only lamport move (CloseReceipt) is balanced and checked by the program |
 | `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
 | `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |
@@ -187,7 +187,7 @@ them on both binaries with SIMD-0460 on:
 * The one difference: a market account with the right owner and no data. 85709e4 faults (AccountDataTooSmall),
   while percolator-lean dae6a4c (#234, after 85709e4) reads it as a dead market, as percolator-antt's
   model and this program do. Baseline note: frozen-cee92d2 is empty, so 85709e4 is the baseline.
-* ELF: 23,056 B vs 28,056 B.
+* ELF: 23,320 B vs 28,056 B (with the events).
 * CU (AnTT vs lean): CloseReceipt 1,051 vs 408; CancelWithdraw 553 vs 431; RequestWithdraw 1,368 vs 766
   (64-bit product), about 5,900-6,300 vs 910-940 with a full 128-bit product. The gap is the compiler's
   generality: every data write re-checks writable / owner (a 32-byte compare) / bounds, and CloseReceipt
@@ -222,10 +222,12 @@ What is not in the chain:
   program header, section headers and `.shstrtab` are byte-identical to lean-svm's `insurance_module.so`
   (strict sBPF v3 profile: e_flags 3, one PT_LOAD R+X at 2^32, entry 2^32, `.text` + `.shstrtab`), except
   the size-dependent fields.
-* Program logs. The Lean binary logs one event per op (`sol_log_64_`: 54 CloseReceipt, 55 RequestWithdraw,
-  56 CancelWithdraw; percolator-cli `events.ts` decodes them). The Contract model has no logs, so neither the
-  bridge nor `abtest` (status, error, accounts) sees them. This program does NOT log them yet. That is a
-  known gap and blocks a byte-for-byte swap.
+* What the program logs. Prog has `log5 a b c d e` (`sol_log_64_`; arguments are locals or literals below
+  2^31). It is proved like every other statement (`cp-log`; HostOk's log clause: the syscall returns 0 and
+  changes nothing). Its semantics is a no-op on the state, so the theorem says nothing about the log line
+  itself. The pilot emits the Lean binary's events (54 CloseReceipt (receipt lamports), 55 RequestWithdraw
+  (shares, unlock slot, exit cap, slot), 56 CancelWithdraw (slot); percolator-cli `events.ts` decodes
+  them), and `abtest` compares the `Program log:` lines with the Lean binary's.
 
 Tests against the Lean binary (`tools/sbpf/ins-cases`, 100 cases, SIMD-0460 on, LiteSVM 0.18.4):
 * single faults: one per check;
@@ -233,7 +235,7 @@ Tests against the Lean binary (`tools/sbpf/ins-cases`, 100 cases, SIMD-0460 on, 
   pinned against the binary and not only the model;
 * zero-account cases.
 
-98 behave identically. The two differences are both in the Lean binary:
+98 behave identically (status, error code, post-accounts and log lines). The two differences are both in the Lean binary:
 * the #234 edge (above), fixed upstream after 85709e4;
 * RequestWithdraw with zero accounts aborts (ProgramFailedToComplete, all 200,000 CU), where percolator-antt's
   model and this program return NotEnoughAccountKeys. Lean's `peekPoolKind` evaluates `(← dataLen pool)`

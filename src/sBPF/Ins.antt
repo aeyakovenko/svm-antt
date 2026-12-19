@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ, ◌+◌
 from std.Bool use true
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
-from svm.sBPF.Prog use Prog, Val, KRef, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Prog use Prog, Val, KRef, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5
 from svm.sBPF.Compile use compile
 from svm.sBPF.Elf use elf
 from svm.sBPF.Examples use seqs, req
@@ -123,8 +123,10 @@ closeL =
   , loop 17 L_I (wfld 0 8 (bin omul (loc L_I) (lit 8)) (lit 0))
   , wfld 0 4 (lit 0) (lit MAGIC_CLOSED)
   , set L_A (bin oadd (lam 1) (lam 0))
+  , set 12 (lam 0)
   , wlam 1 (loc L_A)
-  , wlam 0 (lit 0) ]
+  , wlam 0 (lit 0)
+  , log5 (lit 54) (loc 12) (lit 0) (lit 0) (lit 0) ]
 
 unfoldable pub closeP : Prog
 closeP = seqs closeL
@@ -145,7 +147,8 @@ cancelL =
   , wfld 0 8 (lit 112) (lit 0)
   , wfld 0 8 (lit 96) (lit 0)
   , wfld 0 8 (lit 120) (lit 0)
-  , wfld 0 8 (lit 104) (loc L_SLOT) ]
+  , wfld 0 8 (lit 104) (loc L_SLOT)
+  , log5 (lit 56) (loc L_SLOT) (lit 0) (lit 0) (lit 0) ]
 
 unfoldable pub cancelP : Prog
 cancelP = seqs cancelL
@@ -202,7 +205,9 @@ requestL =
   , wfld 1 8 (lit 88) (loc L_REQ)
   , wfld 1 8 (lit 112) (loc L_SLOT)
   , wfld 1 8 (lit 96) (bin oadd (loc L_SLOT) (loc L_DELAY))
-  , wfld 1 8 (lit 120) (loc L_Q) ]
+  , wfld 1 8 (lit 120) (loc L_Q)
+  , set 11 (bin oadd (loc L_SLOT) (loc L_DELAY))
+  , log5 (lit 55) (loc L_REQ) (loc 11) (loc L_Q) (loc L_SLOT) ]
 
 unfoldable pub requestP : Prog
 requestP = seqs requestL
@@ -220,9 +225,9 @@ unfoldable pub insProg : Prog
 insProg = seqs insL
 
 pub insProg-wf : wfP insProg ≡ true
-unfolding insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
+unfolding insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 insProg-wf = refl
 
 pub insElf : List ℕ
-unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs
 insElf = elf (compile insProg)

@@ -69,6 +69,7 @@ pub data Prog : Type 0 where
   wlam : ℕ → Val → Prog               -- set the lamports of account i
   loop : ℕ → ℕ → Prog → Prog          -- loop n k body: k := 0; while k < n { body; k := k + 1 }
   clock : ℕ → ℕ → Prog                -- locals a, b := Clock.slot, Clock.unix_timestamp
+  log5 : Val → Val → Val → Val → Val → Prog  -- sol_log_64_(a, b, c, d, e): an event; no effect on the state
 
 -- what a run sees besides the accounts: the instruction and the Clock's unix timestamp
 pub record Env : Type 0 where
@@ -162,6 +163,7 @@ exec e (wkey i o r) s = bind (kref e s.0 r) (λ x. withDb s.1 (wdata e s.0 i 32 
 exec e (wlam i v) s = bind (ev e s.0 s.1 v) (λ x. bind (accChk e.ix i) (λ k. ok (upd s.0 k (record (s.0 k) { lamports = x }), s.1)))
 exec e (loop n k body) s = iterL (λ t. exec e body t) n k n (s.0, setL s.1 k 0)
 exec e (clock a b) s = ok (s.0, setL (setL s.1 a e.ix.slot) b e.ts)
+exec e (log5 a b c d f) s = ok s
 
 -- the program's result on (ix, db): locals start at 0
 unfoldable pub runP : Env → Prog → Db → Res Db

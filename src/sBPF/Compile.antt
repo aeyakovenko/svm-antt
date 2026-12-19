@@ -12,9 +12,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
 from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.sBPF.Isa use Insn, Src, Cnd, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
-from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
+from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
-from svm.sBPF.Host use H_CLOCK
+from svm.sBPF.Host use H_CLOCK, H_LOG64
 
 -- frame layout
 abbrev pub TMPB : ℕ
@@ -123,6 +123,12 @@ abbrev pub chg : List Insn
 chg = ldx 1 3 2 2 ∷ (guard jeq 3 (imm 1) E_IMMUTABLE ++ (ldx 1 3 2 3 ∷ (guard jeq 3 (imm 0) E_IMMUTABLE
   ++ (ldx 8 4 10 (fo PIDB) ∷ (chgWord 0 ++ (chgWord 1 ++ (chgWord 2 ++ chgWord 3)))))))
 
+-- a log argument into register r: a local (one load from the frame) or a literal below 2^31 (one move)
+unfoldable pub lgArg : ℕ → Val → Insn
+lgArg r (loc n) = ldx 8 r 10 (offL n)
+lgArg r (lit n) = alu64 amov r (imm n)
+lgArg r v = alu64 amov r (imm 0)
+
 unfoldable pub cp : Prog → List Insn
 cp skip = []
 cp (seq p q) = cp p ++ cp q
@@ -140,6 +146,7 @@ cp (loop n k body) = [ st 8 10 (offL k) 0, ldx 8 1 10 (offL k), jmp jge 1 (imm n
   ++ (cp body ++ [ ldx 8 1 10 (offL k), alu64 aadd 1 (imm 1), stx 8 10 1 (offL k), ja (65536 - (length (cp body) + 6)) ])
 cp (clock a b) = [ alu64 amov 1 (reg 10), alu64 asub 1 (imm (4096 - SCRB)), syscall H_CLOCK
   , ldx 8 1 10 (fo SCRB), stx 8 10 1 (offL a), ldx 8 1 10 (fo (SCRB + 32)), stx 8 10 1 (offL b) ]
+cp (log5 a b c d f) = [ lgArg 1 a, lgArg 2 b, lgArg 3 c, lgArg 4 d, lgArg 5 f, syscall H_LOG64 ]
 
 -- the entry: walk the serialized accounts, fill the account table, find the instruction data
 abbrev pub prologue : List Insn

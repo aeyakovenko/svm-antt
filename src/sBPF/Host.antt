@@ -13,6 +13,8 @@ from svm.Runtime.Err use PROGRAM_FAILED_TO_COMPLETE
 
 abbrev pub H_CLOCK : ℕ
 H_CLOCK = 3580583913
+abbrev pub H_LOG64 : ℕ
+H_LOG64 = 1546269048
 abbrev pub H_INVOKE : ℕ
 H_INVOKE = 2720767109
 
@@ -33,8 +35,10 @@ optRes none = sysErr PROGRAM_FAILED_TO_COMPLETE
 unfoldable pub clockMem : ℕ → ℕ → Mem → ℕ → Option Mem
 clockMem slot ts m a = hostWr m 40 a (slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts)
 
--- the host of a run at Clock (slot, ts), keeping no state; every other syscall aborts. As Agave
+--   sol_log_64_(r1..r5): writes a log line, returns 0; registers and memory unchanged.
+-- the host of a run at Clock (slot, ts), keeping no state; logs are not modelled (a log returns 0 and
+-- changes nothing); every other syscall aborts. As Agave
 -- (and `Runtime.Sys.clockSys`), the Clock pointer must be 8-aligned and below MM_INPUT (SIMD-0459).
 unfoldable pub stdHost : ℕ → ℕ → ℕ → (ℕ → ℕ) → Mem → One → SysRes One
-stdHost slot ts h rs m u = cond (eqb h H_CLOCK && eqb (rs 1 % 8) 0 && ltb (rs 1) MM_INPUT)
-  (optRes (clockMem slot ts m (rs 1))) (sysErr PROGRAM_FAILED_TO_COMPLETE)
+stdHost slot ts h rs m u = cond (eqb h H_LOG64) (sysOk 0 m u0) (cond (eqb h H_CLOCK && eqb (rs 1 % 8) 0 && ltb (rs 1) MM_INPUT)
+  (optRes (clockMem slot ts m (rs 1))) (sysErr PROGRAM_FAILED_TO_COMPLETE))

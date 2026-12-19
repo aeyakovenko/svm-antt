@@ -16,7 +16,7 @@ from svm.Serial use image, slotAddr, firstIdx
 from svm.sBPF.Isa use Cfg, St, Stat, running, halted, Mem, setR, U64, Insn, ldx, stx, st, lddw, lddw2, alu64, jmp, ja, exit, amov, aadd, asub, reg, imm
 from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq, spec-one, spec-mono, spec-guard, spec-skip, spec-ite, spec-ex, spec-exT, spec-nil, spec-fail, fblk, iteB, gblk, in-l, in-r
 from svm.sBPF.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-same, setR-other
-from svm.sBPF.Prog use Val, Prog, Loc, PS, ev, exec, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Prog use Val, Prog, Loc, PS, ev, exec, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5
 from svm.sBPF.Compile use cv, cp, TMPB
 from svm.sBPF.Correct use WfX, CfgOk, wfV, wfK, isW, Pre, PostV, FailV, cv-ok, ev-lt, lt-of, and-l, and-r, spec-stf, spec-ldf, spec-alu, WordsOk, KAt
 
@@ -32,6 +32,13 @@ assigns (wkey i o r) k = false
 assigns (wlam i v) k = false
 assigns (loop n j b) k = eqb j k || assigns b k
 assigns (clock a b) k = eqb a k || eqb b k
+assigns (log5 a b c d f) k = false
+
+-- a log argument: a local, or a literal below 2^31 (one instruction each)
+unfoldable pub lgOk : Val → Bool
+lgOk (svm.sBPF.Prog.loc n) = ltb n 192
+lgOk (svm.sBPF.Prog.lit n) = ltb n 2147483648
+lgOk v = false
 
 -- well-formed statements: values well formed, locals and accounts in their tables, failure codes
 -- nonzero u64, jumps in range, a loop's body leaves its counter alone
@@ -46,6 +53,7 @@ wfP (wkey i o r) = ltb i 64 && (ltb (o + 120) 32768 && wfK r)
 wfP (wlam i v) = ltb i 64 && wfV v 0
 wfP (loop n k b) = ltb n 2147483648 && (ltb k 192 && (not (assigns b k) && (ltb (length (cp b) + 6) 32768 && wfP b)))
 wfP (clock a b) = ltb a 192 && ltb b 192
+wfP (log5 a b c d f) = lgOk a && (lgOk b && (lgOk c && (lgOk d && lgOk f)))
 
 abbrev pub PostS : Ctx → Prog → Db → Loc → St → Type 0
 PostS X p db L t = (r : PS) × (exec (envOf X) p (db, L) ≡ ok r) × Rep X r.0 r.1 t
@@ -211,10 +219,17 @@ cp-wlam X C i v o wx co wf h db L =
 abbrev pub VCLK : Ctx → ℕ
 VCLK X = X.ix.slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * X.ts
 
--- the host's sol_get_clock_sysvar writes the Clock at r1 (here the frame's scratch area) and returns 0
-abbrev pub HostOk : Ctx → Cfg → Type 0
-HostOk X C = (rs : ℕ → ℕ) (m : Mem) → rs 1 ≡ 8589934592 + svm.sBPF.Compile.SCRB → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE
+-- the host's sol_get_clock_sysvar writes the Clock at r1 (here the frame's scratch area) and returns 0;
+-- sol_log_64_ returns 0 and changes nothing (the log line itself is not modelled)
+abbrev pub HostClk : Ctx → Cfg → Type 0
+HostClk X C = (rs : ℕ → ℕ) (m : Mem) → rs 1 ≡ 8589934592 + svm.sBPF.Compile.SCRB → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE
   → C.host svm.sBPF.Host.H_CLOCK rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk 0 (record m { stack = wr 40 m.stack svm.sBPF.Compile.SCRB (VCLK X) }) svm.sBPF.Isa.u0
+
+abbrev pub HostLog : Cfg → Type 0
+HostLog C = (rs : ℕ → ℕ) (m : Mem) → C.host svm.sBPF.Host.H_LOG64 rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk 0 m svm.sBPF.Isa.u0
+
+abbrev pub HostOk : Ctx → Cfg → Type 0
+HostOk X C = HostClk X C × HostLog C
 
 pub spec-sys : (C : Cfg) (o h : ℕ) (P Q R : St → Type 0) → In C o [ svm.sBPF.Isa.syscall h ]
   → ((s : St) → P s → (s.stat ≡ running) × (r : ℕ) × (m : Mem) × (C.host h s.regs s.mem svm.sBPF.Isa.u0 ≡ svm.sBPF.Isa.sysOk r m svm.sBPF.Isa.u0)
@@ -257,7 +272,7 @@ cp-clock X C a b o wx ho wf h db L =
   (spec-seq C (o + 1 + 1) c2 r3 _ Q3 _ _
     (spec-sys C (o + 1 + 1) svm.sBPF.Host.H_CLOCK _ _ _ (in-l C (o + 1 + 1) c2 r3 h2) (λ s z.
        let ln : length s.mem.stack ≡ svm.sBPF.Isa.STACK_SIZE = z.0.4.0 in
-       (z.0.0, 0, record s.mem { stack = wr 40 s.mem.stack SC (VCLK X) }, ho s.regs s.mem z.2 ln,
+       (z.0.0, 0, record s.mem { stack = wr 40 s.mem.stack SC (VCLK X) }, ho.0 s.regs s.mem z.2 ln,
         ((z.0.0, z.0.1, z.0.2, z.0.3, svm.sBPF.Sim.frm-wr X L s.mem.stack 40 SC (VCLK X) (inr omega) z.0.4, z.0.5, z.0.6),
          svm.sBPF.Words.clock-slot s.mem.stack SC X.ix.slot X.ts (rw ln omega) sl,
          svm.sBPF.Words.clock-ts s.mem.stack SC X.ix.slot X.ts (rw ln omega) sl wx.5))))
@@ -974,6 +989,7 @@ exec-keeps e (loop n j body) k h a b x =
   ∙ setL-other a.1 j 0 k (or-f-l h)
 exec-keeps e (clock c d) k h a b x =
   ap (λ z. z.1 k) (sym (okPS-inj _ _ x)) ∙ setL-other _ d e.ts k (or-f-r {a = eqb c k} h) ∙ setL-other a.1 c e.ix.slot k (or-f-l h)
+exec-keeps e (log5 v1 v2 v3 v4 v5) k h a b x = ap (λ z. z.1 k) (sym (okPS-inj _ _ x))
 
 abbrev pub Out : Cfg → St → ℕ → (St → Type 0) → (St → Type 0) → Type 0
 Out C s e Q R = (t : St) × svm.sBPF.Hoare.Reach C s t × (((t.pc ≡ e) × Q t) ⊎ R t)
@@ -1189,6 +1205,54 @@ unfolding wfP
 wf-ite v p q h = grind_qf h
 
 -- THE STATEMENT THEOREM: every well-formed statement's block refines its semantics
+-- ---- log5: five register loads and sol_log_64_; nothing changes but registers 0-5
+pub spec-lg : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (o r : ℕ) (v : Val) (R : St → Type 0) → (r ≡ 10 → ⊥) → lgOk v ≡ true
+  → In C o [ svm.sBPF.Compile.lgArg r v ] → Spec C o [ svm.sBPF.Compile.lgArg r v ] (Rep X db L) (Rep X db L) R
+unfolding lgOk svm.sBPF.Compile.lgArg
+spec-lg X C db L o r (svm.sBPF.Prog.loc n) R ne hk h =
+  spec-ldf X C db L o r (8 * n) _ _ _ (omega (lt-of hk)) h (λ s p. (p, rep-reg X db L s (suc s.pc) r _ ne p))
+spec-lg X C db L o r (svm.sBPF.Prog.lit n) R ne hk h =
+  spec-alu C o amov r (imm n) _ _ _ h (λ s p.
+    (p.0, svm.sBPF.Isa.sext32 n % 18446744073709551616, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in refl, rep-reg X db L s (suc s.pc) r _ ne p))
+spec-lg X C db L o r (svm.sBPF.Prog.nacc) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.ixlen) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.ixd w v) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.dat i w v) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.dlen i) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.lam i) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.signer i) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.writable i) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.keq x y) R ne hk h = absurd cc
+spec-lg X C db L o r (svm.sBPF.Prog.bin op x y) R ne hk h = absurd cc
+
+pub cp-log : (X : Ctx) (C : Cfg) (a b c d f : Val) (o : ℕ) → HostOk X C → wfP (log5 a b c d f) ≡ true → In C o (cp (log5 a b c d f))
+  → (db : Db) (L : Loc) → Spec C o (cp (log5 a b c d f)) (Rep X db L) (PostS X (log5 a b c d f) db L) (FailS X (log5 a b c d f) db L)
+unfolding cp wfP
+cp-log X C a b c d f o ho wf h db L =
+  let R = FailS X (log5 a b c d f) db L in
+  let P = Rep X db L in
+  let Q = PostS X (log5 a b c d f) db L in
+  let i1 = svm.sBPF.Compile.lgArg 1 a in let i2 = svm.sBPF.Compile.lgArg 2 b in let i3 = svm.sBPF.Compile.lgArg 3 c in
+  let i4 = svm.sBPF.Compile.lgArg 4 d in let i5 = svm.sBPF.Compile.lgArg 5 f in
+  let sy : List Insn = [ svm.sBPF.Isa.syscall svm.sBPF.Host.H_LOG64 ] in
+  let t5 : List Insn = i5 ∷ sy in let t4 : List Insn = i4 ∷ t5 in let t3 : List Insn = i3 ∷ t4 in let t2 : List Insn = i2 ∷ t3 in
+  let g1 = in-r C o [ i1 ] t2 h in let g2 = in-r C (o + 1) [ i2 ] t3 g1 in let g3 = in-r C (o + 1 + 1) [ i3 ] t4 g2 in
+  let g4 = in-r C (o + 1 + 1 + 1) [ i4 ] t5 g3 in let g5 = in-r C (o + 1 + 1 + 1 + 1) [ i5 ] sy g4 in
+  let wq : (lgOk a && (lgOk b && (lgOk c && (lgOk d && lgOk f)))) ≡ true = wf in
+  let w1 : lgOk a ≡ true = and-l wq in
+  let r1 : (lgOk b && (lgOk c && (lgOk d && lgOk f))) ≡ true = and-r wq in
+  let r2 : (lgOk c && (lgOk d && lgOk f)) ≡ true = and-r r1 in
+  let r3 : (lgOk d && lgOk f) ≡ true = and-r r2 in
+  let w2 : lgOk b ≡ true = and-l r1 in let w3 : lgOk c ≡ true = and-l r2 in
+  let w4 : lgOk d ≡ true = and-l r3 in let w5 : lgOk f ≡ true = and-r r3 in
+  spec-seq C o [ i1 ] t2 P P Q R (spec-lg X C db L o 1 a R (λ q. absurd omega) w1 (in-l C o [ i1 ] t2 h))
+  (spec-seq C (o + 1) [ i2 ] t3 P P Q R (spec-lg X C db L (o + 1) 2 b R (λ q. absurd omega) w2 (in-l C (o + 1) [ i2 ] t3 g1))
+  (spec-seq C (o + 1 + 1) [ i3 ] t4 P P Q R (spec-lg X C db L (o + 1 + 1) 3 c R (λ q. absurd omega) w3 (in-l C (o + 1 + 1) [ i3 ] t4 g2))
+  (spec-seq C (o + 1 + 1 + 1) [ i4 ] t5 P P Q R (spec-lg X C db L (o + 1 + 1 + 1) 4 d R (λ q. absurd omega) w4 (in-l C (o + 1 + 1 + 1) [ i4 ] t5 g3))
+  (spec-seq C (o + 1 + 1 + 1 + 1) [ i5 ] sy P P Q R (spec-lg X C db L (o + 1 + 1 + 1 + 1) 5 f R (λ q. absurd omega) w5 (in-l C (o + 1 + 1 + 1 + 1) [ i5 ] sy g4))
+  (spec-sys C (o + 1 + 1 + 1 + 1 + 1) svm.sBPF.Host.H_LOG64 P Q R g5 (λ s p.
+     (p.0, 0, s.mem, ho.1 s.regs s.mem, ((db, L), unfold exec in refl, rep-reg X db L s (suc s.pc) 0 0 (λ q. absurd omega) p))))))))
+
 pub cp-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (p : Prog) (o : ℕ) → wfP p ≡ true → In C o (cp p)
   → (db : Db) (L : Loc) → Spec C o (cp p) (Rep X db L) (PostS X p db L) (FailS X p db L)
 unfolding cp
@@ -1220,8 +1284,9 @@ cp-ok X C wx co ho (loop n k b) o wf h db L =
     (λ db' L'. cp-ok X C wx co ho b (o + 3) ws.4 (in-eq C _ (o + 3) (cp b) (in-l C (o + length H3) (cp b) (lpT k (length (cp b))) (in-r C o H3 _ h)) omega) db' L')
     db L
 cp-ok X C wx co ho (clock a b) o wf h db L = cp-clock X C a b o wx ho wf h db L
+cp-ok X C wx co ho (log5 a b c d f) o wf h db L = cp-log X C a b c d f o ho wf h db L
 
--- the model host (sBPF.Host.stdHost) meets the clock hypothesis
+-- the model host (sBPF.Host.stdHost) meets the clock and log hypotheses
 pub stdHost-ok : (X : Ctx) (C : Cfg) → ((h : ℕ) (rs : ℕ → ℕ) (m : Mem) → C.host h rs m svm.sBPF.Isa.u0 ≡ svm.sBPF.Host.stdHost X.ix.slot X.ts h rs m svm.sBPF.Isa.u0) → HostOk X C
 unfolding svm.sBPF.Host.stdHost svm.sBPF.Host.clockMem svm.sBPF.Host.hostWr svm.sBPF.Host.optRes svm.sBPF.Isa.inside
-stdHost-ok X C e rs m r l = e _ rs m ∙ rw (r, l) refl
+stdHost-ok X C e = (λ rs m r l. e _ rs m ∙ rw (r, l) refl, λ rs m. e _ rs m)
