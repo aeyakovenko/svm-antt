@@ -29,6 +29,7 @@ wfK (svm.sBPF.Prog.kOwner i) = ltb i 64
 wfK svm.sBPF.Prog.kProg = true
 wfK (svm.sBPF.Prog.kFld i o) = ltb i 64 && ltb (o + 120) 32768
 wfK (svm.sBPF.Prog.kIxd o) = ltb (o + 32) 2147483648
+wfK (svm.sBPF.Prog.kLit n) = false
 
 -- well-formed values: literals are u64, locals and accounts in their tables, temporaries in theirs
 unfoldable pub wfV : Val → ℕ → Bool
@@ -907,6 +908,7 @@ kaddr-ok X C db L E (svm.sBPF.Prog.kFld i ofs) o wx co wf st h =
           ((λ k kl. rw (let e : sa + 88 + ofs + 8 * k ≡ sa + 88 + (ofs + 8 * k) = omega in e)
               (svm.sBPF.Layout.inOk-data X.ix X.db0 X.ix.prog (fi X i) (ofs + 8 * k) 8 false f.0 f.2 (omega (p.1, ln)) (λ z. absurd cc))),
            omega (si, li, p.1, ln), omega (si, li, wx.1, p.1, ln)))))))))
+kaddr-ok X C db L E (svm.sBPF.Prog.kLit n) o wx co wf st h = absurd (unfold wfK in cc)
 kaddr-ok X C db L E (svm.sBPF.Prog.kIxd ofs) o wx co wf st h =
   let I = svm.sBPF.Prog.E_IXDATA in
   let c0 : List Insn = [ ldx 8 3 10 (61440 + IXLENB) ] in

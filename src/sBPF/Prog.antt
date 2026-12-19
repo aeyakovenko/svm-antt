@@ -43,6 +43,7 @@ pub data KRef : Type 0 where
   kProg : KRef                -- the program's own id
   kFld : ℕ → ℕ → KRef         -- 32 data bytes of account i at offset o
   kIxd : ℕ → KRef             -- 32 instruction-data bytes at offset o
+  kLit : ℕ → KRef             -- a 32-byte constant (e.g. a program id)
 
 pub data Val : Type 0 where
   lit : ℕ → Val
@@ -125,6 +126,7 @@ kref e db (kOwner i) = bind (accChk e.ix i) (λ k. ok (db k).owner)
 kref e db kProg = ok e.ix.prog
 kref e db (kFld i o) = bind (accChk e.ix i) (λ k. cond (fits o 32 (length (db k).bytes)) (ok (fld 32 db k o)) (err E_SMALL))
 kref e db (kIxd o) = cond (fits o 32 (ixLen e.ix)) (ok (rd 32 e.ix.ixd o)) (err E_IXDATA)
+kref e db (kLit n) = ok n
 
 unfoldable pub ev : Env → Db → Loc → Val → Res ℕ
 ev e db l (lit n) = ok n
