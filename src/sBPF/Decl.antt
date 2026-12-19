@@ -1192,3 +1192,19 @@ get-rd N F bn e pre rest x f s w BL h nc D pa na =
   let kx : (semB G.2 e rest G.1).1.1 x ≡ G.1.1 x = svm.sBPF.CorrectP.exec-keeps e (elab rest) x (asgB-ok rest x na) G.1 _ ex in
   let gx : G.1.1 x ≡ svm.Account.fld f.w A.1.0 (svm.Account.key e.ix f.a) f.o = unfold svm.sBPF.ProgSpecN.SPECN in svm.sBPF.MulDiv.setL-same A.1.1 x _ in
   ap (λ (z : Ln). z.1.1 x) SA ∙ kx ∙ gx ∙ sym (rdB-ok N F bn e pre s f.a f.o f.w wp BL h nc D pA)
+
+-- ---- the converse: tests that hold code by code pass, and a declared handler whose tests pass succeeds
+pub tC-all : (l : List (Bool × ℕ)) → ((c : ℕ) → tC l c ≡ true) → allOk l ≡ true
+unfolding tC allOk
+tC-all [] h = refl
+tC-all ((t, d) ∷ l) h =
+  let hd : (t && tC l d) ≡ true = rw (svm.Account.eqb-refl d) at (h d) in
+  let tl : (c : ℕ) → tC l c ≡ true = λ c. svm.sBPF.StepB.bcase (eqb d c) (λ z. svm.sBPF.CorrectS.and-r2 {a = t} (rw z at (h c))) (λ z. rw z at (h c)) in
+  grind_qf (svm.sBPF.Correct.and-l {a = t} hd, tC-all l tl)
+
+pub tests-ok : (F : Fs) (e : Env) (h : B) (s : PS) → ((c : ℕ) → tC (tsB F e h s) c ≡ true) → allOk (semB F e h s).0 ≡ true
+tests-ok F e h s k = tsB-ok F e h s ∙ tC-all (tsB F e h s) k
+
+pub run-of-tests : (e : Env) (h : B) (db : Db) → wB (λ j. true) h ≡ true → allOk (semB svm.sBPF.ProgSpecN.F0 e h (db, λ j. 0)).0 ≡ true
+  → svm.sBPF.Prog.runP e (elab h) db ≡ ok (semB svm.sBPF.ProgSpecN.F0 e h (db, λ j. 0)).1.0
+run-of-tests e h db w pa = runP-decl e h db w ∙ svm.sBPF.ProgSpecN.gthen-pass _ _ pa
