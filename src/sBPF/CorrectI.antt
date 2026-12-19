@@ -168,10 +168,18 @@ PreI sm K X cp cl db L t = svm.sBPF.Sim.Rep X db L t × svm.sBPF.RtLift.RtI X t.
 abbrev pub FailI : Bool → svm.sBPF.Sim.Ctx → Prog → Db → svm.sBPF.Prog.Loc → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
 FailI sm X p db L t = ((t.stat ≡ svm.sBPF.Isa.halted) × (exec (svm.sBPF.Sim.envOf X) p (db, L) ≡ err (t.regs 0))) ⊎ ((t.stat ≡ svm.sBPF.Isa.faulted) × FR sm X p db L)
 
+-- no CPI anywhere inside
+unfoldable pub noInv : Prog → Bool
+noInv (seq p q) = noInv p && noInv q
+noInv (ite v p q) = noInv p && noInv q
+noInv (loop n k b) = noInv b
+noInv (invoke pid ms ds sd) = false
+noInv p = true
+
 -- after p, the table agrees when no lamport write ran since the last CPI or the start
 unfoldable pub postCl : Bool → Prog → Bool
-postCl cl (seq a b) = cond (svm.sBPF.Opt.Fast.noInv (seq a b)) (cl && pureP (seq a b)) (postCl (postCl cl a) b)
-postCl cl (ite v a b) = cond (svm.sBPF.Opt.Fast.noInv (ite v a b)) (cl && pureP (ite v a b)) (postCl cl a && postCl cl b)
+postCl cl (seq a b) = cond (noInv (seq a b)) (cl && pureP (seq a b)) (postCl (postCl cl a) b)
+postCl cl (ite v a b) = cond (noInv (ite v a b)) (cl && pureP (ite v a b)) (postCl cl a && postCl cl b)
 postCl cl (invoke pid ms ds sd) = true
 postCl cl p = cl && pureP p
 
@@ -328,11 +336,11 @@ inv-ok {K = K} S call tx stack ro X code pid ms ds sd o db L wx nx hs ht wi cr c
         sys-ok S call tx stack ro X code pid ms ds sd (o + length A1) db L A st0 wx nx wi cr ca (svm.sBPF.Hoare.in-r C2 o A1 A2 h))))
 
 -- ---- COMPOSITION
-pub pc-seq : (cl : Bool) (a b : Prog) → svm.sBPF.Opt.Fast.noInv (seq a b) ≡ false → postCl cl (seq a b) ≡ postCl (postCl cl a) b
+pub pc-seq : (cl : Bool) (a b : Prog) → noInv (seq a b) ≡ false → postCl cl (seq a b) ≡ postCl (postCl cl a) b
 unfolding postCl
 pc-seq cl a b e = rw e refl
 
-pub pc-ite : (cl : Bool) (v : svm.sBPF.Prog.Val) (a b : Prog) → svm.sBPF.Opt.Fast.noInv (ite v a b) ≡ false → postCl cl (ite v a b) ≡ (postCl cl a && postCl cl b)
+pub pc-ite : (cl : Bool) (v : svm.sBPF.Prog.Val) (a b : Prog) → noInv (ite v a b) ≡ false → postCl cl (ite v a b) ≡ (postCl cl a && postCl cl b)
 unfolding postCl
 pc-ite cl v a b e = rw e refl
 
@@ -541,8 +549,8 @@ wfInv-of pid ms ds sd h =
     (native.Bool.leb-eq-true_iff _ _).0 a6)
 
 unfoldable pub okI : Bool → Prog → Bool
-okI cl (seq a b) = cond (svm.sBPF.Opt.Fast.noInv (seq a b)) (svm.sBPF.CorrectP.wfP (seq a b)) (okI cl a && okI (postCl cl a) b)
-okI cl (ite v a b) = cond (svm.sBPF.Opt.Fast.noInv (ite v a b)) (svm.sBPF.CorrectP.wfP (ite v a b))
+okI cl (seq a b) = cond (noInv (seq a b)) (svm.sBPF.CorrectP.wfP (seq a b)) (okI cl a && okI (postCl cl a) b)
+okI cl (ite v a b) = cond (noInv (ite v a b)) (svm.sBPF.CorrectP.wfP (ite v a b))
   (svm.sBPF.Correct.wfV v 0 && (ltb (suc (length (svm.sBPF.Compile.cp a))) 32768 && (ltb (length (svm.sBPF.Compile.cp b)) 32768 && (okI cl a && okI cl b))))
 okI cl (invoke pid ms ds sd) = cl && wfInvB pid ms ds sd
 okI cl p = svm.sBPF.CorrectP.wfP p
@@ -564,11 +572,11 @@ cond-T b T F w e = std.Path.subst (λ c. cond c T F) e w
 pub cond-F : (b : Bool) (T F : Type 0) → cond b T F → b ≡ false → F
 cond-F b T F w e = std.Path.subst (λ c. cond c T F) e w
 
-pub pc-leaf-seq : (cl : Bool) (a b : Prog) → svm.sBPF.Opt.Fast.noInv (seq a b) ≡ true → postCl cl (seq a b) ≡ (cl && pureP (seq a b))
+pub pc-leaf-seq : (cl : Bool) (a b : Prog) → noInv (seq a b) ≡ true → postCl cl (seq a b) ≡ (cl && pureP (seq a b))
 unfolding postCl
 pc-leaf-seq cl a b e = rw e refl
 
-pub pc-leaf-ite : (cl : Bool) (v : svm.sBPF.Prog.Val) (a b : Prog) → svm.sBPF.Opt.Fast.noInv (ite v a b) ≡ true → postCl cl (ite v a b) ≡ (cl && pureP (ite v a b))
+pub pc-leaf-ite : (cl : Bool) (v : svm.sBPF.Prog.Val) (a b : Prog) → noInv (ite v a b) ≡ true → postCl cl (ite v a b) ≡ (cl && pureP (ite v a b))
 unfolding postCl
 pc-leaf-ite cl v a b e = rw e refl
 
@@ -583,7 +591,7 @@ pub cpI-ok : {K : ℕ} → (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ �
 unfolding okI CallOkI svm.sBPF.Compile.cp postCl
 cpI-ok {K = K} S call tx stack ro X code (seq a b) o cl db L wx nx hs ht cr ck okh h =
   let CP = svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 in
-  svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (seq a b))
+  svm.sBPF.Tail.by-cases (noInv (seq a b))
     (λ e. leaf-ok S X code ro CP (seq a b) o cl db L wx hs ht (cond-t _ _ _ _ e okh) (pc-leaf-seq cl a b e) h)
     (λ e. let o2 = cond-f _ _ _ _ e okh in
       seqI S code ro X CP cl a b o db L (pc-seq cl a b e)
@@ -592,7 +600,7 @@ cpI-ok {K = K} S call tx stack ro X code (seq a b) o cl db L wx nx hs ht cr ck o
            (svm.sBPF.Hoare.in-r (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp a) (svm.sBPF.Compile.cp b) h)))
 cpI-ok {K = K} S call tx stack ro X code (ite v a b) o cl db L wx nx hs ht cr ck okh h =
   let CP = svm.Runtime.CpiGlue.rtCpi S call tx stack ro X.ix X.db0 in
-  svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (ite v a b))
+  svm.sBPF.Tail.by-cases (noInv (ite v a b))
     (λ e. leaf-ok S X code ro CP (ite v a b) o cl db L wx hs ht (cond-t _ _ _ _ e okh) (pc-leaf-ite cl v a b e) h)
     (λ e. let o2 = cond-f _ _ _ _ e okh in
       let w1 = svm.sBPF.Correct.and-r {a = svm.sBPF.Correct.wfV v 0} o2 in

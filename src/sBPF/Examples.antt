@@ -66,3 +66,12 @@ sinkElf = elf (compile sinkProg)
 sinkProg-wf : wfP sinkProg ≡ std.Bool.true
 unfolding sinkProg seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
 sinkProg-wf = refl
+
+-- the alias check of account k against accounts 0 .. k-1 (error 109)
+unfoldable pub orK : ℕ → ℕ → ℕ → Val
+orK k j Prim.Native.Nat.zero = keq (kKey k) (kKey j)
+orK k j (Prim.Native.Nat.suc n) = bin oor (keq (kKey k) (kKey j)) (orK k (Prim.Native.Nat.suc j) n)
+
+unfoldable pub aliasReq : ℕ → Prog
+aliasReq Prim.Native.Nat.zero = skip
+aliasReq (Prim.Native.Nat.suc m) = ite (bin ceq (orK (Prim.Native.Nat.suc m) 0 m) (lit 0)) skip (fail 109)

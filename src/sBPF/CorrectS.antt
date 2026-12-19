@@ -209,8 +209,8 @@ logSB {K = K} S X code ro cp a b c d f o cl db L wx wf kk h =
     (logS {K = K} S X (take (o + length (svm.sBPF.Compile.cp (log5 a b c d f))) code) ro cp a b c d f o cl db L wx wf kk
       (svm.sBPF.StepB.in-take (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (log5 a b c d f)) h))
 
-pub postCl-ni : (cl : Bool) (p : Prog) → svm.sBPF.Opt.Fast.noInv p ≡ true → postCl cl p ≡ (cl && pureP p)
-unfolding postCl svm.sBPF.Opt.Fast.noInv
+pub postCl-ni : (cl : Bool) (p : Prog) → svm.sBPF.CorrectI.noInv p ≡ true → postCl cl p ≡ (cl && pureP p)
+unfolding postCl svm.sBPF.CorrectI.noInv
 postCl-ni cl (seq a b) h = rw h refl
 postCl-ni cl (ite v a b) h = rw h refl
 postCl-ni cl (invoke pid ms ds sd) h = ff h
@@ -241,17 +241,17 @@ dist3 true b c = refl
 dist3 false b c = refl
 
 pub pc-seq-all : (cl : Bool) (a b : Prog) → postCl cl (seq a b) ≡ postCl (postCl cl a) b
-unfolding svm.sBPF.Opt.Fast.noInv pureP
-pc-seq-all cl a b = svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (seq a b))
+unfolding svm.sBPF.CorrectI.noInv pureP
+pc-seq-all cl a b = svm.sBPF.Tail.by-cases (svm.sBPF.CorrectI.noInv (seq a b))
   (λ e. postCl-ni cl (seq a b) e ∙ sym (assoc3 cl (pureP a) (pureP b))
-     ∙ ap (λ x. x && pureP b) (sym (postCl-ni cl a (and-l2 e))) ∙ sym (postCl-ni (postCl cl a) b (and-r2 {a = svm.sBPF.Opt.Fast.noInv a} e)))
+     ∙ ap (λ x. x && pureP b) (sym (postCl-ni cl a (and-l2 e))) ∙ sym (postCl-ni (postCl cl a) b (and-r2 {a = svm.sBPF.CorrectI.noInv a} e)))
   (λ e. svm.sBPF.CorrectI.pc-seq cl a b e)
 
 pub pc-ite-all : (cl : Bool) (v : svm.sBPF.Prog.Val) (a b : Prog) → postCl cl (ite v a b) ≡ (postCl cl a && postCl cl b)
-unfolding svm.sBPF.Opt.Fast.noInv pureP
-pc-ite-all cl v a b = svm.sBPF.Tail.by-cases (svm.sBPF.Opt.Fast.noInv (ite v a b))
+unfolding svm.sBPF.CorrectI.noInv pureP
+pc-ite-all cl v a b = svm.sBPF.Tail.by-cases (svm.sBPF.CorrectI.noInv (ite v a b))
   (λ e. postCl-ni cl (ite v a b) e ∙ dist3 cl (pureP a) (pureP b)
-     ∙ sym (rw (postCl-ni cl a (and-l2 e), postCl-ni cl b (and-r2 {a = svm.sBPF.Opt.Fast.noInv a} e)) refl))
+     ∙ sym (rw (postCl-ni cl a (and-l2 e), postCl-ni cl b (and-r2 {a = svm.sBPF.CorrectI.noInv a} e)) refl))
   (λ e. svm.sBPF.CorrectI.pc-ite cl v a b e)
 
 -- ==== A CPI whose host stages pass at the meter it finds (the signer seeds as the runtime reads them): never refused
@@ -482,7 +482,7 @@ invS {K = K} S tx stack ro X code pid ms ds sd o db L wx nx wi si wsx ca ac kk h
 
 -- ---- THE PROGRAMS: syscall-free invoke-free pieces as compile-ok takes them, clock / log5 alone
 abbrev pub lf : Prog → Bool
-lf p = svm.sBPF.Opt.Fast.noInv p && not (svm.sBPF.CorrectP.hasSys p)
+lf p = svm.sBPF.CorrectI.noInv p && not (svm.sBPF.CorrectP.hasSys p)
 
 unfoldable pub okS : Bool → Prog → Bool
 okS cl (seq a b) = cond (lf (seq a b)) (svm.sBPF.CorrectP.wfP (seq a b)) (okS cl a && okS (postCl cl a) b)
@@ -503,8 +503,8 @@ OkAt X S call tx stack (invoke pid ms ds sd) db L = svm.sBPF.CpiSeeds.SdIn X sd 
   × svm.sBPF.CorrectI.CallAt X S call tx stack pid ms ds db L × AccS X S tx stack pid ms ds sd db L
 OkAt X S call tx stack p db L = svm.sBPF.Isa.One
 
-pub lf-split : (p : Prog) → lf p ≡ true → (svm.sBPF.Opt.Fast.noInv p ≡ true) × (svm.sBPF.CorrectP.hasSys p ≡ false)
-lf-split p e = (and-l2 e, go (svm.sBPF.CorrectP.hasSys p) (and-r2 {a = svm.sBPF.Opt.Fast.noInv p} e))
+pub lf-split : (p : Prog) → lf p ≡ true → (svm.sBPF.CorrectI.noInv p ≡ true) × (svm.sBPF.CorrectP.hasSys p ≡ false)
+lf-split p e = (and-l2 e, go (svm.sBPF.CorrectP.hasSys p) (and-r2 {a = svm.sBPF.CorrectI.noInv p} e))
   where
     go : (b : Bool) → not b ≡ true → b ≡ false
     go true h = ff h

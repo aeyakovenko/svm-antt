@@ -62,12 +62,12 @@ exec-pure e p h db L = absurd cc
 pub assigns-above : (K : ℕ) (p : Prog) (m : ℕ) → pureP p ≡ true → above K p ≡ true → m < K → assigns p m ≡ false
 unfolding above assigns pureP
 assigns-above K (seq p q) m pp h l =
-  svm.sBPF.Opt.Unroll.or-ff (assigns-above K p m (svm.sBPF.Correct.and-l pp) (svm.sBPF.Correct.and-l h) l)
+  svm.sBPF.Frame.or-ff (assigns-above K p m (svm.sBPF.Correct.and-l pp) (svm.sBPF.Correct.and-l h) l)
     (assigns-above K q m (svm.sBPF.Correct.and-r {a = pureP p} pp) (svm.sBPF.Correct.and-r {a = above K p} h) l)
 assigns-above K (set n v) m pp h l = (native.Bool.eqb-eq-false_iff n m).1 (λ e. let z = (leb-eq-true_iff K n).0 h in absurd omega)
 assigns-above K (ite v p q) m pp h l =
   let r = svm.sBPF.Correct.and-r {a = pureV v} pp in
-  svm.sBPF.Opt.Unroll.or-ff (assigns-above K p m (svm.sBPF.Correct.and-l r) (svm.sBPF.Correct.and-l h) l)
+  svm.sBPF.Frame.or-ff (assigns-above K p m (svm.sBPF.Correct.and-l r) (svm.sBPF.Correct.and-l h) l)
     (assigns-above K q m (svm.sBPF.Correct.and-r {a = pureP p} r) (svm.sBPF.Correct.and-r {a = above K p} h) l)
 assigns-above K skip m pp h l = refl
 assigns-above K p m pp h l = absurd cc

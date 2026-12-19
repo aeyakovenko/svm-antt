@@ -5,7 +5,7 @@
 Runs from the current directory when it holds an antt-project.json (e.g. percolator-antt, where
 the programs live), else from svm-antt's root (SRC relative to it or absolute).
 Shipped builds (from percolator-antt): `emit src/Prog/InsFull.antt insFullElf`; the pilot `emit src/Prog/Ins.antt insElf`
-and `emit src/Prog/Pilot.antt insOptElf` (compileOpt)."""
+"""
 import os, re, subprocess, sys
 
 src, name, out = sys.argv[1:4]

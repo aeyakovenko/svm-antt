@@ -11,7 +11,7 @@ ops (0-2) are next.
 
 ## The programs live in percolator-antt (2026-12-19)
 
-svm-antt holds the compiler, its proofs, the optimizer, the runtime and the generic tools. The programs compiled with it (the insurance module `InsFull`, its pilot `Ins`, the oracle adapter, Core in Prog) and their specs, bridges and per-program theorems moved to percolator-antt `src/Prog/` as `perc.Prog.*` (with `tools/sbpf/{ins-*,snap,core,perc,meter-check}` and the program cases). Program names below (`InsFull`, `InsS`, `WdStrict`, `Meter.*-bytesM` → `perc.Prog.InsMeter`, `CorrectS.insFull-*` / the close fixture → `perc.Prog.InsStrict`) refer to those files. Emit from percolator-antt: `../svm-antt/tools/sbpf/emit src/Prog/InsFull.antt insFullElf out.so`.
+svm-antt holds the compiler, its proofs, the runtime and the generic tools. The programs compiled with it (the insurance module `InsFull`, its pilot `Ins`, the oracle adapter, Core in Prog) and their specs, bridges and per-program theorems moved to percolator-antt `src/Prog/` as `perc.Prog.*` (with `tools/sbpf/{ins-*,snap,core,perc,meter-check}` and the program cases). Program names below (`InsFull`, `InsS`, `WdStrict`, `Meter.*-bytesM` → `perc.Prog.InsMeter`, `CorrectS.insFull-*` / the close fixture → `perc.Prog.InsStrict`) refer to those files. Emit from percolator-antt: `../svm-antt/tools/sbpf/emit src/Prog/InsFull.antt insFullElf out.so`.
 
 ## Layout
 

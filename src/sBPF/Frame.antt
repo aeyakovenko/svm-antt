@@ -9,7 +9,6 @@ from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, fun_ext, ◌≡◌, ◌∙◌
 from svm.Account use Db, Res, ok, err, bind
 from svm.sBPF.Prog use Op, KRef, Val, Prog, Env, Loc, PS, DField, dv, dk, setL, ev, exec, iterL, evData, withDb, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kw, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
-from svm.sBPF.Opt.Unroll use bind-ext, or-ff
 from svm.sBPF.CorrectP use or-f-l, or-f-r
 
 unfoldable pub mentV : ℕ → Val → Bool
@@ -47,6 +46,9 @@ mentP K p = false
 unfoldable pub mapK : ℕ → ℕ → Res PS → Res PS
 mapK K x (ok s) = ok (s.0, setL s.1 K x)
 mapK K x (err c) = err c
+
+pub or-ff : {a b : Bool} → a ≡ false → b ≡ false → (a || b) ≡ false
+or-ff {a} {b} x y = grind_qf
 
 pub setL-K : (L : Loc) (K x n : ℕ) → eqb n K ≡ false → setL L K x n ≡ L n
 unfolding setL
@@ -168,14 +170,6 @@ setL-self L K = fun_ext (λ j. go j (eqb j K) refl)
 pub setL-at : (L : Loc) (K x : ℕ) → setL L K x K ≡ x
 unfolding setL
 setL-at L K x = rw ((eqb-eq-true_iff K K).1 refl) refl
-
-pub setL-setL : (L : Loc) (K x y : ℕ) → setL (setL L K x) K y ≡ setL L K y
-unfolding setL
-setL-setL L K x y = fun_ext (λ j. go j (eqb j K))
-  where
-    go : (j : ℕ) (b : Bool) → cond b y (cond b x (L j)) ≡ cond b y (L j)
-    go j true = refl
-    go j false = refl
 
 unfoldable pub locOf : Res PS → ℕ → ℕ → ℕ
 locOf (ok s) K d = s.1 K

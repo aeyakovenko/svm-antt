@@ -18,7 +18,10 @@ pub mod Correct
 pub mod CorrectP
 pub mod Prologue
 pub mod MulDiv
-pub mod Opt
+pub mod Pure
+pub mod Frame
+pub mod Rename
+pub mod MulDivF
 pub mod FaultTest
 pub mod Tail
 pub mod Lift
