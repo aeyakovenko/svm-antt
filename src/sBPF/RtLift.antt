@@ -54,12 +54,26 @@ w-eq ix j prog a nx = go (isWritable ix j) refl (eqb a.owner prog) refl
     go true w false e = rw (w, e) refl
     go false w false e = rw w refl
 
+-- the host's accounts acc keep db0's lengths and owners (an invoke-free run; a CPI whose callee keeps them)
+abbrev pub LO : Db → Db → Type 0
+LO db0 acc = ((k : ℕ) → length (acc k).bytes ≡ length (db0 k).bytes) × ((k : ℕ) → (acc k).owner ≡ (db0 k).owner)
+
+pub segs-eqA : (ix : Ix) (db0 acc : Db) (prog : ℕ) → NX db0 prog → LO db0 acc → (j n off : ℕ)
+  → svm.Runtime.CpiGlue.segsFrom ix db0 acc prog j n off ≡ svm.sBPF.Load.segsFrom ix db0 prog j n off
+unfolding svm.Runtime.CpiGlue.segsFrom svm.sBPF.Load.segsFrom
+segs-eqA ix db0 acc prog nx lo j zero off = refl
+segs-eqA ix db0 acc prog nx lo j (suc n) off =
+  rw (lo.0 (key ix j), lo.1 (key ix j), w-eq ix j prog (db0 (key ix j)) (nx (key ix j)),
+      segs-eqA ix db0 acc prog nx lo (suc j) n (off + length (svm.Serial.slotAt ix db0 j))) refl
+
+pub regions-inOkA : (ix : Ix) (db0 acc : Db) → NX db0 ix.prog → LO db0 acc → (o w : ℕ) (st : Bool)
+  → svm.Runtime.CpiGlue.regions ix db0 acc o w st ≡ svm.sBPF.Load.inOk ix db0 ix.prog o w st
+unfolding svm.Runtime.CpiGlue.regions svm.sBPF.Load.inOk svm.sBPF.Load.segs
+regions-inOkA ix db0 acc nx lo o w st = rw (segs-eqA ix db0 acc ix.prog nx lo 0 (nAccs ix) 8) refl
+
 pub segs-eq : (ix : Ix) (db : Db) (prog : ℕ) → NX db prog → (j n off : ℕ)
   → svm.Runtime.CpiGlue.segsFrom ix db db prog j n off ≡ svm.sBPF.Load.segsFrom ix db prog j n off
-unfolding svm.Runtime.CpiGlue.segsFrom svm.sBPF.Load.segsFrom
-segs-eq ix db prog nx j zero off = refl
-segs-eq ix db prog nx j (suc n) off =
-  rw (w-eq ix j prog (db (key ix j)) (nx (key ix j)), segs-eq ix db prog nx (suc j) n (off + length (svm.Serial.slotAt ix db j))) refl
+segs-eq ix db prog nx j n off = segs-eqA ix db db prog nx ((λ k. refl), (λ k. refl)) j n off
 
 pub regions-inOk : (ix : Ix) (db : Db) → NX db ix.prog → (o w : ℕ) (st : Bool)
   → svm.Runtime.CpiGlue.regions ix db db o w st ≡ svm.sBPF.Load.inOk ix db ix.prog o w st
@@ -231,3 +245,62 @@ pub runCode-ok : (S : Sha) (clock : List ℕ) (c : svm.Runtime.Machine.Code) (ca
     × ((m : ℕ) → svm.Runtime.Machine.runCode S clock c (N + m) call tx stack cu X.ix X.db0 ≡ svm.Runtime.Machine.endM X.ix X.db0 t)
 runCode-ok S clock c call tx stack cu X p ec ee ek nx wx lam wf hs ht =
   runCode-cert S clock c call tx stack cu X p (λ C co ho e. svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf (e ∙ ec)) ee ek nx hs ht
+
+-- ---- a stale host account table: the host's `acc` is the db at entry or at the last CPI; the program
+-- has since written account data only. It agrees with the Prog db except the bytes of the
+-- instruction's accounts, at equal lengths; the CPI then sees the same view.
+abbrev pub AgB : Ix → Db → Db → Type 0
+AgB ix A db = (k : ℕ) → (record (A k) { bytes = (db k).bytes } ≡ db k) × (length (A k).bytes ≡ length (db k).bytes)
+  × (svm.Account.mem k ix.accs ≡ false → (A k).bytes ≡ (db k).bytes)
+
+pub agb-refl : (ix : Ix) (db : Db) → AgB ix db db
+agb-refl ix db k = (refl, refl, λ e. refl)
+
+pub agb-eq : (ix : Ix) (A db : Db) (k : ℕ) → AgB ix A db → svm.Account.mem k ix.accs ≡ false → A k ≡ db k
+agb-eq ix A db k ag e = std.Path.subst (λ b. record (A k) { bytes = b } ≡ db k) (sym ((ag k).2 e)) (ag k).0
+
+pub rtView-acc : (ix : Ix) (db0 A db : Db) (im : List ℕ) (infs : List svm.Runtime.CpiDecode.Info) (hs : svm.Runtime.Sys.HS) → AgB ix A db
+  → svm.Runtime.CpiGlue.rtView ix db0 A im infs hs ≡ svm.Runtime.CpiGlue.rtView ix db0 db im infs hs
+unfolding svm.Runtime.CpiGlue.rtView svm.Runtime.CpiGlue.ilenOf
+rtView-acc ix db0 A db im infs hs ag = λ i. record
+  { cu = hs.cu
+  ; live = std.Path.fun_ext (λ k. lv k (svm.Account.mem k ix.accs) refl) i
+  ; hdr = std.Path.fun_ext (λ k. hd k (svm.Account.mem k ix.accs) refl) i
+  ; ilen = std.Path.fun_ext (λ k. il k (svm.Account.mem k (svm.Runtime.CpiGlue.infoKeys infs)) refl) i
+  ; retProg = hs.retProg
+  ; ret = hs.ret }
+  where
+    lv : (k : ℕ) (t : Bool) → svm.Account.mem k ix.accs ≡ t
+      → cond t (record (A k) { bytes = native.List.take (length (A k).bytes) (native.List.drop (svm.Runtime.CpiGlue.slotOf ix db0 k + 88) im) }) (A k)
+        ≡ cond t (record (db k) { bytes = native.List.take (length (db k).bytes) (native.List.drop (svm.Runtime.CpiGlue.slotOf ix db0 k + 88) im) }) (db k)
+    lv k true t = rw ((ag k).1) (ap (λ a. record a { bytes = native.List.take (length (db k).bytes) (native.List.drop (svm.Runtime.CpiGlue.slotOf ix db0 k + 88) im) }) (ag k).0)
+    lv k false t = agb-eq ix A db k ag t
+    hd : (k : ℕ) (t : Bool) → svm.Account.mem k ix.accs ≡ t
+      → ◌≡◌ {A = svm.Runtime.Ixn.Out} (cond t (record { lam = svm.Bytes.rd 8 im (svm.Runtime.CpiGlue.slotOf ix db0 k + 72); len = svm.Bytes.rd 8 im (svm.Runtime.CpiGlue.slotOf ix db0 k + 80); own = svm.Bytes.rd 32 im (svm.Runtime.CpiGlue.slotOf ix db0 k + 40) })
+               (record { lam = (A k).lamports; len = length (A k).bytes; own = (A k).owner }))
+        (cond t (record { lam = svm.Bytes.rd 8 im (svm.Runtime.CpiGlue.slotOf ix db0 k + 72); len = svm.Bytes.rd 8 im (svm.Runtime.CpiGlue.slotOf ix db0 k + 80); own = svm.Bytes.rd 32 im (svm.Runtime.CpiGlue.slotOf ix db0 k + 40) })
+               (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }))
+    hd k true t = refl
+    hd k false t = rw (agb-eq ix A db k ag t) refl
+    il : (k : ℕ) (t : Bool) → svm.Account.mem k (svm.Runtime.CpiGlue.infoKeys infs) ≡ t
+      → cond t (svm.Runtime.CpiGlue.infoOf infs k).dataLen (length (A k).bytes) ≡ cond t (svm.Runtime.CpiGlue.infoOf infs k).dataLen (length (db k).bytes)
+    il k true t = refl
+    il k false t = (ag k).1
+
+pub ilenOf-acc : (ix : Ix) (A db : Db) (infs : List svm.Runtime.CpiDecode.Info) → AgB ix A db
+  → svm.Runtime.CpiGlue.ilenOf A infs ≡ svm.Runtime.CpiGlue.ilenOf db infs
+unfolding svm.Runtime.CpiGlue.ilenOf
+ilenOf-acc ix A db infs ag = std.Path.fun_ext (λ k. rw ((ag k).1) refl)
+
+-- THE CPI WITH A STALE acc is the CPI with the Prog db
+pub rtCpi-acc : (S : Sha) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ)) (tx stack ro : List ℕ) (ix : Ix) (db0 A db : Db)
+  (rs : ℕ → ℕ) (m : Mem) (hs : svm.Runtime.Sys.HS) (inOk : ℕ → ℕ → Bool → Bool) → AgB ix A db
+  → svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m hs A inOk ≡ svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m hs db inOk
+unfolding svm.Runtime.CpiGlue.rtCpi
+rtCpi-acc S call tx stack ro ix db0 A db rs m hs inOk ag =
+  go (svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5)) refl
+  where
+    go : (r : svm.Account.Res svm.Runtime.CpiDecode.CReq) → svm.Runtime.CpiDecode.decodeC (svm.Runtime.sBPFHost.isaMem ro inOk) m (rs 1) (rs 2) (rs 3) (rs 4) (rs 5) ≡ r
+      → svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m hs A inOk ≡ svm.Runtime.CpiGlue.rtCpi S call tx stack ro ix db0 rs m hs db inOk
+    go (svm.Account.ok q) e = rw (e, rtView-acc ix db0 A db m.input q.infos hs ag, ilenOf-acc ix A db q.infos ag) refl
+    go (svm.Account.err c) e = rw e refl
