@@ -1,0 +1,97 @@
+-- THE INSURANCE MODULE'S CPI PREMISES, program side: CallOkI for the Deposit handler reduces to the
+-- premises of its one CPI (Core op 8 / 24, with the tag in local 17), and Keeps follows from a callee
+-- that changes only data bytes at equal lengths (svm.Shape.BL). The callee side (Core's model) is in
+-- percolator-antt (Bin.InsCall).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Account use Db, Ix, Res, ok, err, bind
+from svm.sBPF.Prog use Prog, PS, exec, seq, skip, set, ite, invoke, loc, lit, dv
+from svm.sBPF.CorrectI use CallOkI, CallAt, cond-t, cond-f
+from svm.sBPF.CpiDec use bind-inv, ok-inj
+
+-- ---- invoke-free code asks nothing
+pub callOk-noInv : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  (p : Prog) → svm.sBPF.Opt.Fast.noInv p ≡ true → (db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack p db L
+unfolding svm.sBPF.Opt.Fast.noInv CallOkI
+callOk-noInv X S call tx stack (seq a b) h db L =
+  (callOk-noInv X S call tx stack a (svm.sBPF.Correct.and-l h) db L, λ r e. callOk-noInv X S call tx stack b (svm.sBPF.Correct.and-r {a = svm.sBPF.Opt.Fast.noInv a} h) r.0 r.1)
+callOk-noInv X S call tx stack (ite v a b) h db L = λ x e. svm.sBPF.Tail.by-cases (eqb x 0)
+  (λ q. std.Path.subst (λ c. cond c (CallOkI X S call tx stack b db L) (CallOkI X S call tx stack a db L)) (sym q)
+     (callOk-noInv X S call tx stack b (svm.sBPF.Correct.and-r {a = svm.sBPF.Opt.Fast.noInv a} h) db L))
+  (λ q. std.Path.subst (λ c. cond c (CallOkI X S call tx stack b db L) (CallOkI X S call tx stack a db L)) (sym q)
+     (callOk-noInv X S call tx stack a (svm.sBPF.Correct.and-l h) db L))
+callOk-noInv X S call tx stack (invoke pid ms ds sd) h db L = absurd (std.Path.subst (λ c. cond c ⊥ svm.sBPF.Isa.One) h svm.sBPF.Isa.u0)
+callOk-noInv X S call tx stack p h db L = svm.sBPF.Isa.u0
+
+unfoldable pub allNI : List Prog → Bool
+allNI [] = true
+allNI (p ∷ ps) = svm.sBPF.Opt.Fast.noInv p && allNI ps
+
+pub callOk-seqs-app : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  (pre tl : List Prog) → allNI pre ≡ true → ((db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack (svm.sBPF.Examples.seqs tl) db L)
+  → (db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack (svm.sBPF.Examples.seqs (pre ++ tl)) db L
+unfolding allNI svm.sBPF.Examples.seqs CallOkI
+callOk-seqs-app X S call tx stack [] tl h k db L = k db L
+callOk-seqs-app X S call tx stack (p ∷ ps) tl h k db L =
+  (callOk-noInv X S call tx stack p (svm.sBPF.Correct.and-l h) db L,
+   λ r e. callOk-seqs-app X S call tx stack ps tl (svm.sBPF.Correct.and-r {a = svm.sBPF.Opt.Fast.noInv p} h) k r.0 r.1)
+
+-- ---- DEPOSIT: its CPI is the only premise, with the tag 8 or 24 in local 17
+abbrev pub DepCall : svm.sBPF.Sim.Ctx → svm.Runtime.Pda.Sha → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) → List ℕ → List ℕ → Type 0
+DepCall X S call tx stack = (db : Db) (L : svm.sBPF.Prog.Loc) → (L 17 ≡ 8) ⊎ (L 17 ≡ 24)
+  → CallAt X S call tx stack 9 (svm.sBPF.InsFull.coreMetas 2) [ dv 1 (loc 17), dv 8 (loc 4) ] db L
+
+pub tag17 : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (r : PS)
+  → exec (svm.sBPF.Sim.envOf X) (ite (svm.sBPF.Ins.veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))) (db, L) ≡ ok r → (r.1 17 ≡ 8) ⊎ (r.1 17 ≡ 24)
+unfolding exec svm.sBPF.Prog.setL svm.sBPF.Prog.ev
+tag17 X db L r h =
+  let E = svm.sBPF.Sim.envOf X in
+  let r1 = bind-inv (svm.sBPF.Prog.ev E db L (svm.sBPF.Ins.veq (loc 1) (lit 0)))
+    (λ x. cond (eqb x 0) (exec E (set 17 (lit 24)) (db, L)) (exec E (set 17 (lit 8)) (db, L))) r h in
+  svm.sBPF.Tail.by-cases (eqb r1.0 0)
+    (λ q. let e : ok (db, svm.sBPF.Prog.setL L 17 24) ≡ ok r = cond-t (eqb r1.0 0) (exec E (set 17 (lit 24)) (db, L)) (exec E (set 17 (lit 8)) (db, L)) (ok r) q r1.2 in
+      inr (ap (λ z. z.1 17) (sym (ok-inj (db, svm.sBPF.Prog.setL L 17 24) r e)) ∙ svm.sBPF.Sim.setL-at L 17 24 17))
+    (λ q. let e : ok (db, svm.sBPF.Prog.setL L 17 8) ≡ ok r = cond-f (eqb r1.0 0) (exec E (set 17 (lit 24)) (db, L)) (exec E (set 17 (lit 8)) (db, L)) (ok r) q r1.2 in
+      inl (ap (λ z. z.1 17) (sym (ok-inj (db, svm.sBPF.Prog.setL L 17 8) r e)) ∙ svm.sBPF.Sim.setL-at L 17 8 17))
+
+pub depositPre-ni : allNI svm.sBPF.InsFull.depositPre ≡ true
+unfolding allNI svm.sBPF.Opt.Fast.noInv svm.sBPF.Opt.MulDivF.mulDivF svm.sBPF.Examples.seqs
+depositPre-ni = refl
+
+pub depositP-callOk : (X : svm.sBPF.Sim.Ctx) (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)) (tx stack : List ℕ)
+  → DepCall X S call tx stack → (db : Db) (L : svm.sBPF.Prog.Loc) → CallOkI X S call tx stack svm.sBPF.InsFull.depositP db L
+unfolding svm.sBPF.InsFull.depositP svm.sBPF.Examples.seqs CallOkI svm.sBPF.Opt.Fast.noInv
+depositP-callOk X S call tx stack dc db L =
+  callOk-seqs-app X S call tx stack svm.sBPF.InsFull.depositPre svm.sBPF.InsFull.depositInv depositPre-ni
+    (λ db1 L1. (callOk-noInv X S call tx stack (ite (svm.sBPF.Ins.veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))) refl db1 L1,
+       λ r e. (dc r.0 r.1 (tag17 X db1 L1 r e),
+               λ r2 e2. callOk-noInv X S call tx stack (svm.sBPF.Examples.seqs [ svm.sBPF.Prog.log5 (lit 52) (loc 4) (loc 10) (loc 11) (loc 7) ]) refl r2.0 r2.1)))
+    db L
+
+-- ---- Keeps from a callee that changes only data bytes
+pub or-f : (a : Bool) → (a || false) ≡ true → a ≡ true
+or-f true h = refl
+or-f false h = h
+
+pub keeps-of-bl : (X : svm.sBPF.Sim.Ctx) (callee : Ix → Db → Res Db) (me : ℕ) (cix : Ix) (db d : Db) (mts : List svm.Runtime.Invoke.Meta)
+  → svm.Cpi.invoke callee me cix db ≡ ok d → ((p : Db) → callee cix db ≡ ok p → svm.Shape.BL db p)
+  → cix.writable ≡ svm.Runtime.Invoke.wKeys mts → svm.sBPF.Sim.Same X.db0 db → svm.sBPF.CpiRun.Keeps X db d mts
+unfolding svm.Cpi.restrict svm.Cpi.okChange
+keeps-of-bl X callee me cix db d mts h hb hw sm =
+  let bl = svm.Shape.invoke-bl callee me cix db d hb h in
+  let q = svm.Cpi.invoke-ok callee me cix db d h in
+  let bp = hb q.0 q.1 in
+  ((λ k m. ((bl k).1, ap (λ a. a.executable) ((bl k).0))),
+   (λ k ma mw. sym (ap (λ x. x k) q.3) ∙ svm.sBPF.Tail.by-cases (svm.Account.mem k cix.accs)
+      (λ mc. let c = svm.Cpi.okAll-mem cix.prog me cix.accs cix.writable db q.0 k q.2 mc in
+         let c1 : svm.Cpi.okChange cix.prog me false (db k) (q.0 k) ≡ true =
+           std.Path.subst (λ w. svm.Cpi.okChange cix.prog me w (db k) (q.0 k) ≡ true) (ap (svm.Account.mem k) hw ∙ mw) c in
+         let c2 : svm.Cpi.beqL (db k).bytes (q.0 k).bytes ≡ true = svm.sBPF.Correct.and-r {a = eqb (db k).lamports (q.0 k).lamports && eqb (db k).owner (q.0 k).owner} (or-f _ c1) in
+         rw mc (std.Path.subst (λ b. record (q.0 k) { bytes = b } ≡ db k) (svm.Cpi.beqL-eq _ _ c2) (bp k).0 ∙ refl))
+      (λ mc. rw mc refl)),
+   (λ k. ((bl k).1 ∙ (sm k).0, ap (λ a. a.owner) ((bl k).0) ∙ (sm k).1, ap (λ a. a.executable) ((bl k).0) ∙ (sm k).2,
+          rw (ap (λ a. a.lamports) ((bl k).0)) (sm k).3)))

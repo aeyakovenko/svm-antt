@@ -36,8 +36,8 @@ coreMetas sg = [ (3, 1, 0), (4, 1, 0), (sg, 0, 1), (5, 1, 0), (6, 0, 0), (7, 1, 
 -- 5 srcTok (W), 6 mint, 7 vaultPda (W), 8 tokProg, 9 percProg. Data [1, amount u64 (, minShares u64)].
 -- Locals: 1 kind, 2 slot, 3 ts, 4 amount, 6 S, 7 nav, 8/9 I/F, 10 minted, 11 new total, 12 receipt magic,
 -- 13 minShares, 14 old shares, 15 old min, 16 new shares, 17 max fronted / op, 18 den / new min, 19 tmp.
-abbrev pub depositL : List Prog
-depositL =
+abbrev pub depositPre : List Prog
+depositPre =
   [ peekK
   , req (vand (vle (lit 10) nacc) (vor (veq ixlen (lit 9)) (vle (lit 17) ixlen))) E_IXDATA
   , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
@@ -89,10 +89,16 @@ depositL =
   , wfld 1 4 (lit 4) (bin omod (bin odiv (loc 2) (lit 16)) (lit 4294967296))
   , wfld 1 8 (lit 80) (loc 2), wfld 1 8 (lit 104) (loc 2)
   , ite (veq (loc 14) (lit 0)) (set 18 (loc 16)) (ite (vle (loc 15) (loc 16)) (set 18 (loc 15)) (set 18 (loc 16)))
-  , wfld 1 8 (lit 128) (loc 18)
-  , ite (veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))
+  , wfld 1 8 (lit 128) (loc 18) ]
+
+-- the Core CPI (op 8 insurance / 24 buffer) and the event
+abbrev pub depositInv : List Prog
+depositInv = [ ite (veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))
   , invoke 9 (coreMetas 2) [ dv 1 (loc 17), dv 8 (loc 4) ] []
   , log5 (lit 52) (loc 4) (loc 10) (loc 11) (loc 7) ]
+
+abbrev pub depositL : List Prog
+depositL = std.List.◌++◌ depositPre depositInv
 
 unfoldable pub depositP : Prog
 depositP = seqs depositL

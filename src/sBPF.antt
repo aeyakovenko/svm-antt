@@ -32,3 +32,4 @@ pub mod CpiDec
 pub mod CpiRun
 pub mod CorrectI
 pub mod Core
+pub mod InsCpi
