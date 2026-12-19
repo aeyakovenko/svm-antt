@@ -826,3 +826,63 @@ peek0 e db R =
     (λ q. svm.sBPF.MulDiv.ex-seq e _ R (db, L0) (db, L0)
         (svm.sBPF.MulDiv.ex-ite e (svm.sBPF.Ins.vle (lit 1) svm.sBPF.Prog.nacc) _ skip db L0 false (unfold ev binop in rw q refl) ∙ unfold exec in refl)
       ∙ ap (λ L. exec e R (db, L)) (rw q (sym z)))
+
+pub or9 : (x : ℕ) → (eqb x 9 || leb 17 x) ≡ true → 9 ≤ x
+or9 x h = svm.sBPF.Tail.by-cases (eqb x 9) (λ q. omega ((eqb-eq-true_iff x 9).0 q)) (λ q. omega ((leb-eq-true_iff 17 x).0 (std.Path.subst (λ b. (b || leb 17 x) ≡ true) q h)))
+
+pub cc-of : (e : Env) (db : Db) (i : ℕ) → ((k : ℕ) → (db k).owner ≡ e.ix.prog → (db k).executable ≡ false)
+  → isWritable e.ix i ≡ true → (db (key e.ix i)).owner ≡ e.ix.prog → svm.sBPF.Prog.canChange e db i (key e.ix i) ≡ true
+unfolding svm.sBPF.Prog.canChange
+cc-of e db i nx w o = rw (w, (eqb-eq-true_iff _ _).1 o, nx (key e.ix i) o) refl
+
+-- ==== Op 1 Deposit: the Prog's run is the model's Deposit (the CPI callee is the environment's)
+pub deposit-bridge : (e : Env) (db : Db) → ((k : ℕ) → (db k).owner ≡ e.ix.prog → (db k).executable ≡ false)
+  → ((i : ℕ) → i < nAccs e.ix → key e.ix i < W64 * W64 * W64 * W64)
+  → resDb (exec e (svm.sBPF.Examples.seqs svm.sBPF.InsFull.depositL) (db, λ j. 0)) ≡ svm.sBPF.InsSpec.deposit e.callee e.ix db
+unfolding svm.sBPF.Examples.seqs okAt svm.sBPF.InsSpec.nonDup svm.sBPF.InsSpec.poolChecks svm.sBPF.InsSpec.len svm.sBPF.InsSpec.depositCpi svm.sBPF.InsSpec.depositEffects
+deposit-bridge e db nx kb =
+  let ix = e.ix in let k = svm.sBPF.InsSpec.kindOf ix db in
+  let p = key ix 0 in let r = key ix 1 in let m = key ix 4 in
+  let L0 : Loc = λ j. 0 in let L1 = setL L0 1 k in
+  let S = fld 8 db p 16 in let nav = svm.sBPF.InsSpec.dNav k db m in let amt = svm.Bytes.rd 8 ix.ixd 1 in let minSh = minShOf ix in
+  let mn = svm.sBPF.InsSpec.minted S nav amt in let nt = svm.sBPF.InsSpec.newTotal S nav amt in
+  let db5 = svm.Contract.apply (E5 ix db) db in
+  let X = svm.Cpi.invoke e.callee ix.prog (svm.sBPF.InsSpec.depositCpi k ix) (svm.Contract.apply (svm.sBPF.InsSpec.depositEffects k ix db) db) in
+  let R = λ (j : ℕ). svm.sBPF.Examples.seqs (drop j svm.sBPF.InsFull.depositL) in
+  let Rs5 : List (Bool × ℕ) = C5 ix db ++ C6 k ix db in
+  let Rs4 : List (Bool × ℕ) = C4 S nav amt minSh ++ Rs5 in
+  let Rs3 : List (Bool × ℕ) = C3 k ix db ++ Rs4 in
+  let Rs2 : List (Bool × ℕ) = C2 ix db ++ Rs3 in
+  ap resDb (peek0 e db (R 1))
+  ∙ dep-p1 e db L1 kb
+  ∙ gK-cong (C1 ix db) _ (gK Rs2 X) (λ h1.
+    let c0 : (leb 10 (nAccs ix) && (eqb (ixLen ix) 9 || leb 17 (ixLen ix))) ≡ true = allOk-okAt (C1 ix db) 0 h1 in
+    let n10 : 10 ≤ nAccs ix = (leb-eq-true_iff _ _).0 (and-l3 c0) in
+    let l9 : 9 ≤ ixLen ix = or9 (ixLen ix) (and-r3 {x = leb 10 (nAccs ix)} c0) in
+    let w0 : isWritable ix 0 ≡ true = allOk-okAt (C1 ix db) 11 h1 in
+    let w1 : isWritable ix 1 ≡ true = allOk-okAt (C1 ix db) 12 h1 in
+    let op : (db p).owner ≡ ix.prog = (eqb-eq-true_iff _ _).0 (allOk-okAt (C1 ix db) 18 h1) in
+    let l168 : 168 ≤ length (db p).bytes = (leb-eq-true_iff _ _).0 (allOk-okAt (C1 ix db) 19 h1) in
+    dep-p2 e db L1 n10 l9 l168
+    ∙ gK-cong (C2 ix db) _ (gK Rs3 X) (λ h2.
+      let l464 : 464 ≤ length (db m).bytes = (leb-eq-true_iff _ _).0 (allOk-okAt (C2 ix db) 6 h2) in
+      dep-p3 e db (LQ e L1) k n10 l464 l168 (LQ-1 e L1 ∙ svm.sBPF.Opt.Frame.setL-at L0 1 k) (gK Rs4 X) (λ M3 a1 a4 a13 a7 a6 lv ro rl.
+        let cc1 : svm.sBPF.Prog.canChange e db 1 r ≡ true = cc-of e db 1 nx w1 ro in
+        let cc0 : svm.sBPF.Prog.canChange e db 0 p ≡ true = cc-of e db 0 nx w0 op in
+        dep-p4 e db M3 S nav amt minSh a6 a7 (a4 ∙ LQ-4 e L1) (a13 ∙ LQ-13 e L1 (setL-ne L0 1 k 13 (λ z. absurd omega))) (fld-lt 8 db p 16) lv (svm.Bytes.rd-lt 8 ix.ixd 1) (gK Rs5 X)
+          (λ M4 b1 b4 b7 b10 b11 bm.
+          dep-p5 e db M4 n10 rl cc1 (gK (C6 k ix db) X) (λ M5 c1 c4 c7 c10 c11.
+            let rd8 : fld 8 db5 r 8 ≡ oldSh ix db = e5-rd ix db 8 omega refl in
+            let rd128 : fld 8 db5 r 128 ≡ cond (freshR ix db) 0 (fld 8 db r 128) = e5-rd ix db 128 omega refl in
+            dep-p6 e db5 M5 mn nt n10 (svm.Contract.apply-length (E5 ix db) db r ∙ rl) (rw (svm.Contract.apply-length (E5 ix db) db p) (omega l168))
+              (canChange-apply e (E5 ix db) db 0 p ∙ cc0) (canChange-apply e (E5 ix db) db 1 r ∙ cc1) (c10 ∙ b10) (c11 ∙ b11) bm X (λ M6 d1 d4.
+              dep-inv e (svm.Contract.apply (E6 ix db5 mn nt) db5) M6 k amt n10 (d1 ∙ c1 ∙ b1 ∙ a1 ∙ LQ-1 e L1 ∙ svm.sBPF.Opt.Frame.setL-at L0 1 k) (d4 ∙ c4 ∙ b4)
+              ∙ ap (λ d. svm.Cpi.invoke e.callee ix.prog (svm.sBPF.InsSpec.depositCpi k ix) d)
+                  (rw (rd8, rd128) (sym (svm.Contract.apply-append (cond (freshR ix db) [ svm.Contract.wzero r, svm.Contract.wfield 4 r 0 svm.sBPF.InsSpec.MAGIC_INS_RECPT
+                    , svm.Contract.wfield 32 r 16 p, svm.Contract.wfield 32 r 48 (key ix 2) ] []) _ db))))
+            ∙ ap (λ v. gK [ (ltb (v + mn) 18446744073709551616, svm.sBPF.InsSpec.arithmeticOverflow) ] X) rd8)
+          ∙ sym (gK-app (C5 ix db) (C6 k ix db) X))
+        ∙ sym (gK-app (C4 S nav amt minSh) Rs5 X))
+      ∙ sym (gK-app (C3 k ix db) Rs4 X))
+    ∙ sym (gK-app (C2 ix db) Rs3 X))
+  ∙ sym (deposit-gK e.callee ix db ∙ ap (λ cs. gK cs X) (checks-split k ix db) ∙ gK-app (C1 ix db) Rs2 X)
