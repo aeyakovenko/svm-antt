@@ -359,3 +359,42 @@ pub wdataN-eqt : (F : Fs) (e : Env) (db : Db) (i w : ℕ) (oo : Option ℕ) (off
 unfolding svm.sBPF.ProgSpec.wdataL
 wdataN-eqt F e db i w oo off x ho = eqt-app F _ _ e db _ _ _ _ (acc-eqt F e db i)
   (eqt-app _ _ _ e db _ _ _ _ (cc-eqt (accN F e.ix i).1 e db i) (fits-eqt (ccN (accN F e.ix i).1 e db i).1 e db i w oo off ho))
+
+-- a statement writing no account leaves the accounts as they were
+pub nw-cpi : (p : Prog) → noWrite p ≡ true → svm.sBPF.ProgSpec.noCpi p ≡ true
+unfolding noWrite svm.sBPF.ProgSpec.noCpi
+nw-cpi (svm.sBPF.Prog.seq p q) h = rw (nw-cpi p (svm.sBPF.Correct.and-l h), nw-cpi q (svm.sBPF.CorrectS.and-r2 h)) refl
+nw-cpi (svm.sBPF.Prog.ite v p q) h = rw (nw-cpi p (svm.sBPF.Correct.and-l h), nw-cpi q (svm.sBPF.CorrectS.and-r2 h)) refl
+nw-cpi (svm.sBPF.Prog.loop n k b) h = nw-cpi b h
+nw-cpi (svm.sBPF.Prog.invoke pid ms ds sd) h = svm.sBPF.CorrectI.ff h
+nw-cpi p h = refl
+
+pub iterE-nil : (f : PS → Lg PS) (g : PS → List svm.Contract.Eff) → ((t : PS) → g t ≡ []) → (n k fu : ℕ) (t : PS) → svm.sBPF.ProgSpec.iterE f g n k fu t ≡ []
+unfolding svm.sBPF.ProgSpec.iterE
+iterE-nil f g h n k zero t = refl
+iterE-nil f g h n k (suc fu) t = svm.sBPF.StepB.bcase (ltb (t.1 k) n) (λ q. rw (q, h t, iterE-nil f g h n k fu _) refl) (λ q. rw q refl)
+
+pub exE-nil : (e : Env) (p : Prog) (s : PS) → noWrite p ≡ true → svm.sBPF.ProgSpec.exE e p s ≡ []
+unfolding noWrite svm.sBPF.ProgSpec.exE
+exE-nil e (svm.sBPF.Prog.seq p q) s h = rw (exE-nil e p s (svm.sBPF.Correct.and-l h), exE-nil e q (svm.sBPF.ProgSpec.ex e p s).1 (svm.sBPF.CorrectS.and-r2 h)) refl
+exE-nil e (svm.sBPF.Prog.ite v p q) s h = rw (exE-nil e p s (svm.sBPF.Correct.and-l h), exE-nil e q s (svm.sBPF.CorrectS.and-r2 h)) (gen (svm.sBPF.ProgSpec.failOf p) (svm.sBPF.ProgSpec.failOf q))
+  where
+    gen : (fp fq : Option ℕ) → ◌≡◌ {A = List svm.Contract.Eff} (elim fq [ some c ↦ [] | none ↦ elim fp [ some c ↦ [] | none ↦ cond (eqb (evL e s.0 s.1 v).1 0) [] [] ] ]) []
+    gen fp (some c) = refl
+    gen (some c) none = refl
+    gen none none = svm.sBPF.StepB.bcase (eqb (evL e s.0 s.1 v).1 0) (λ q. rw q refl) (λ q. rw q refl)
+exE-nil e (svm.sBPF.Prog.loop n k b) s h = iterE-nil (λ t. svm.sBPF.ProgSpec.ex e b t) (λ t. svm.sBPF.ProgSpec.exE e b t) (λ t. exE-nil e b t h) n k n _
+exE-nil e (svm.sBPF.Prog.wfld i w o v) s h = svm.sBPF.CorrectI.ff h
+exE-nil e (svm.sBPF.Prog.wkey i o r) s h = svm.sBPF.CorrectI.ff h
+exE-nil e (svm.sBPF.Prog.wlam i v) s h = svm.sBPF.CorrectI.ff h
+exE-nil e (svm.sBPF.Prog.invoke pid ms ds sd) s h = svm.sBPF.CorrectI.ff h
+exE-nil e svm.sBPF.Prog.skip s h = refl
+exE-nil e (svm.sBPF.Prog.set n v) s h = refl
+exE-nil e (svm.sBPF.Prog.fail c) s h = refl
+exE-nil e (svm.sBPF.Prog.clock a b) s h = refl
+exE-nil e (svm.sBPF.Prog.log5 a b c d f) s h = refl
+
+-- a passing run writing no account keeps the accounts
+pub nw-db : (e : Env) (p : Prog) (s t : PS) → noWrite p ≡ true → exec e p s ≡ ok t → t.0 ≡ s.0
+unfolding svm.Contract.apply
+nw-db e p s t h r = ap (λ z. z.0) (sym (svm.sBPF.ProgSpec.ex-ok e p s t r).1) ∙ svm.sBPF.ProgSpec.db-ex e p s (nw-cpi p h) ∙ ap (λ es. svm.Contract.apply es s.0) (exE-nil e p s h)
