@@ -117,7 +117,8 @@ mod _ {H : Type 0} where
   exec-nxt C s exit h = svm.sBPF.CorrectI.ff h
 
 -- ---- the layout: the reference code cref agrees with the bytes cs below body j and is body j's base-10 code c
--- on [a N, a N + |c|) (the bytes hold it renamed); the checker passed on both
+-- on [a N, a N + |c|) (the bytes hold it renamed), then a self-loop (the exit point holds still); the checker
+-- passed on both
 pub record Lay (cs cref c : List Insn) (a : ℕ → ℕ) (N : ℕ) : Type 0 where
   pub low : (p : ℕ) → p < a N → fetch cref p ≡ fetch cs p
   pub body : (p : ℕ) → a N ≤ p → p < a N + length c → fetch cref p ≡ fetch (dsB (a N) c) p
@@ -125,6 +126,7 @@ pub record Lay (cs cref c : List Insn) (a : ℕ → ℕ) (N : ℕ) : Type 0 wher
   pub len : length cref ≡ length cs
   pub hL : chkLow cs a N ≡ true
   pub hB : chkBody cs c (a 0) (a N) ≡ true
+  pub loop : fetch cref (a N + length c) ≡ some (svm.sBPF.Isa.ja 65535)
 
 pub mono : (cs : List Insn) (a : ℕ → ℕ) (N : ℕ) → chkLow cs a N ≡ true → (k d : ℕ) → k + d ≤ N → a k ≤ a (k + d)
 mono cs a N h k zero l = std.Path.subst (λ z. a k ≤ a z) (let e : k ≡ k + 0 = omega in e) omega
@@ -729,3 +731,126 @@ allP-all f a (suc n) h = rw (h a omega omega) (allP-all f (suc a) n (λ p l u. h
 -- one certificate serves every body: the lower check for N covers any k <= N
 pub chkLow-pre : (cs : List Insn) (a : ℕ → ℕ) (N k : ℕ) → chkLow cs a N ≡ true → k ≤ N → chkLow cs a k ≡ true
 chkLow-pre cs a N k h l = allP-all _ 0 k (λ j lo hi. allP-at _ 0 N j h lo (omega hi))
+
+-- ---- Half 2b-1: the stop transfer
+mod _ {H : Type 0} where
+  pub step-nr : (C : svm.sBPF.Isa.CfgH H) (s : svm.sBPF.Isa.StH H) → isRun s.stat ≡ false → svm.sBPF.Isa.step C s ≡ s
+  unfolding svm.sBPF.Isa.step
+  step-nr C s h = go s.stat refl h
+    where
+      go : (t : svm.sBPF.Isa.Stat) → s.stat ≡ t → isRun t ≡ false → svm.sBPF.Isa.step C s ≡ s
+      go svm.sBPF.Isa.running e q = svm.sBPF.CorrectI.ff (sym q)
+      go svm.sBPF.Isa.halted e q = rw e refl
+      go svm.sBPF.Isa.faulted e q = rw e refl
+
+  abbrev pub isHalt : svm.sBPF.Isa.Stat → Bool
+  isHalt t = elim t [ svm.sBPF.Isa.running ↦ false | svm.sBPF.Isa.halted ↦ true | svm.sBPF.Isa.faulted ↦ false ]
+
+  abbrev pub NH : svm.sBPF.Isa.StH H → Type 0
+  NH t = isHalt t.stat ≡ false
+
+  pub nh-setOpt : (s : svm.sBPF.Isa.StH H) (d : ℕ) (x : Option ℕ) → NH s → NH (svm.sBPF.Isa.setOpt s d x)
+  unfolding svm.sBPF.Isa.setOpt
+  nh-setOpt s d (some v) h = h
+  nh-setOpt s d none h = refl
+
+  pub nh-setOptE : (s : svm.sBPF.Isa.StH H) (d e : ℕ) (x : Option ℕ) → NH s → NH (svm.sBPF.Isa.setOptE s d e x)
+  unfolding svm.sBPF.Isa.setOptE
+  nh-setOptE s d e (some v) h = h
+  nh-setOptE s d e none h = refl
+
+  pub nh-memOptE : (s : svm.sBPF.Isa.StH H) (e : ℕ) (x : Option svm.sBPF.Isa.Mem) → NH s → NH (svm.sBPF.Isa.memOptE s e x)
+  unfolding svm.sBPF.Isa.memOptE
+  nh-memOptE s e (some m) h = h
+  nh-memOptE s e none h = refl
+
+  pub nh-goto : (s : svm.sBPF.Isa.StH H) (x : Option ℕ) → NH s → NH (svm.sBPF.Isa.goto s x)
+  unfolding svm.sBPF.Isa.goto
+  nh-goto s (some t) h = h
+  nh-goto s none h = refl
+
+  pub nh-branch : (s : svm.sBPF.Isa.StH H) (b : Bool) (off : ℕ) → NH s → NH (svm.sBPF.Isa.branch s b off)
+  unfolding svm.sBPF.Isa.branch
+  nh-branch s true off h = nh-goto s _ h
+  nh-branch s false off h = h
+
+  pub nh-sysRet : (s : svm.sBPF.Isa.StH H) (x : svm.sBPF.Isa.SysRes H) → NH s → NH (svm.sBPF.Isa.sysRet s x)
+  unfolding svm.sBPF.Isa.sysRet
+  nh-sysRet s (svm.sBPF.Isa.sysOk v m g) h = h
+  nh-sysRet s (svm.sBPF.Isa.sysErr e) h = refl
+
+  pub nh-callTo : (s : svm.sBPF.Isa.StH H) (x : Option ℕ) → NH s → NH (svm.sBPF.Isa.callTo s x)
+  unfolding svm.sBPF.Isa.callTo
+  nh-callTo s none h = refl
+  nh-callTo s (some t) h = bcase (leb svm.sBPF.Isa.MAX_DEPTH (suc (length s.frames))) (λ e. rw e refl) (λ e. rw e h)
+
+  -- only an exit halts
+  pub exec-nh : (C : svm.sBPF.Isa.CfgH H) (s : svm.sBPF.Isa.StH H) (i : Insn) → NH s → isExit i ≡ false → NH (svm.sBPF.Isa.exec C s i)
+  unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.fault isExit
+  exec-nh C s (svm.sBPF.Isa.alu64 op d src) h x = nh-setOpt s d _ h
+  exec-nh C s (svm.sBPF.Isa.alu32 op d src) h x = nh-setOpt s d _ h
+  exec-nh C s (svm.sBPF.Isa.lddw d v) h x = h
+  exec-nh C s (svm.sBPF.Isa.lddw2 v) h x = refl
+  exec-nh C s (svm.sBPF.Isa.ldx w d b off) h x = nh-setOptE s d _ _ h
+  exec-nh C s (svm.sBPF.Isa.stx w b r off) h x = nh-memOptE s _ _ h
+  exec-nh C s (svm.sBPF.Isa.st w b off im) h x = nh-memOptE s _ _ h
+  exec-nh C s (svm.sBPF.Isa.ja off) h x = nh-goto s _ h
+  exec-nh C s (svm.sBPF.Isa.jmp k d src off) h x = nh-branch s _ off h
+  exec-nh C s (svm.sBPF.Isa.jmp32 k d src off) h x = nh-branch s _ off h
+  exec-nh C s (svm.sBPF.Isa.call n) h x = nh-callTo s _ h
+  exec-nh C s (svm.sBPF.Isa.syscall n) h x = nh-sysRet s _ h
+  exec-nh C s (svm.sBPF.Isa.callx d) h x = nh-callTo s _ h
+  exec-nh C s exit h x = svm.sBPF.CorrectI.ff (sym x)
+
+  -- an exit above depth 0 does not halt
+  pub ret-nh : (s : svm.sBPF.Isa.StH H) → NH s → isNil s.frames ≡ false → NH (svm.sBPF.Isa.ret s s.frames)
+  unfolding svm.sBPF.Isa.ret isNil
+  ret-nh s h n = go s.frames refl n
+    where
+      go : (fs : List Frame) → s.frames ≡ fs → isNil fs ≡ false → NH (svm.sBPF.Isa.ret s fs)
+      go [] e q = svm.sBPF.CorrectI.ff (sym q)
+      go (f ∷ fs) e q = h
+
+  pub jt-back : (e : ℕ) → svm.sBPF.Isa.jtgt e 65535 ≡ some e
+  unfolding svm.sBPF.Isa.jtgt
+  jt-back e = rw ((native.Bool.leb-eq-true_iff (65536 - 65535) (suc e)).1 omega) (ap some (let q : suc e - (65536 - 65535) ≡ e = omega in q))
+
+  pub run-nr : (C : svm.sBPF.Isa.CfgH H) (w : svm.sBPF.Isa.StH H) → isRun w.stat ≡ false → (n : ℕ) → svm.sBPF.Isa.run C n w ≡ w
+  run-nr C w h n = svm.sBPF.Proc.run-fix C w (step-nr C w h) n
+
+  -- the exit point holds still
+  pub step-loop : (C : svm.sBPF.Isa.CfgH H) (w : svm.sBPF.Isa.StH H) → svm.sBPF.Hoare.NT C → w.stat ≡ svm.sBPF.Isa.running
+    → fetch C.code w.pc ≡ some (svm.sBPF.Isa.ja 65535) → svm.sBPF.Isa.step C w ≡ w
+  unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.goto
+  step-loop C w nt r f = svm.sBPF.Hoare.step-exec C w _ nt r f ∙ ap (svm.sBPF.Isa.goto w) (jt-back w.pc)
+
+  -- an exit at depth 0 halts, keeping all else
+  pub step-exit0 : (C : svm.sBPF.Isa.CfgH H) (w : svm.sBPF.Isa.StH H) → svm.sBPF.Hoare.NT C → w.stat ≡ svm.sBPF.Isa.running → w.frames ≡ []
+    → fetch C.code w.pc ≡ some exit → svm.sBPF.Isa.step C w ≡ record w { stat = svm.sBPF.Isa.halted }
+  unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.ret
+  step-exit0 C w nt r f fx = svm.sBPF.Hoare.step-exec C w _ nt r fx ∙ rw f refl
+
+  pub step-none : (C : svm.sBPF.Isa.CfgH H) (s : svm.sBPF.Isa.StH H) → s.stat ≡ svm.sBPF.Isa.running → fetch C.code s.pc ≡ none
+    → svm.sBPF.Isa.step C s ≡ record s { stat = svm.sBPF.Isa.faulted }
+  unfolding svm.sBPF.Isa.step
+  step-none C s r f = rw (r, f) refl
+
+  pub and-false-l : {x y : Bool} → (x && y) ≡ false → y ≡ true → x ≡ false
+  and-false-l {x = true} h y = sym y ∙ h
+  and-false-l {x = false} h y = refl
+
+  -- a step from a running state that is no exit at depth 0 does not halt
+  pub step-nh : (C : svm.sBPF.Isa.CfgH H) (s : svm.sBPF.Isa.StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ svm.sBPF.Isa.running
+    → (isNil s.frames && svm.sBPF.Proc.isO isExit (fetch C.code s.pc)) ≡ false → NH (svm.sBPF.Isa.step C s)
+  unfolding isExit svm.sBPF.Isa.exec svm.sBPF.Isa.ret
+  step-nh C s nt r h = go (fetch C.code s.pc) refl
+    where
+      ex-nh : (i : Insn) → isExit i ≡ true → isNil s.frames ≡ false → NH (svm.sBPF.Isa.exec C s i)
+      ex-nh exit x n = ret-nh s (rw r refl) n
+      ex-nh i x n = svm.sBPF.CorrectI.ff x
+      go : (o : Option Insn) → fetch C.code s.pc ≡ o → NH (svm.sBPF.Isa.step C s)
+      go none e = rw (step-none C s r e) refl
+      go (some i) e = rw (svm.sBPF.Hoare.step-exec C s i nt r e) (bcase (isExit i)
+        (λ x. let n : isNil s.frames ≡ false = and-false-l (std.Path.subst (λ o. (isNil s.frames && svm.sBPF.Proc.isO isExit o) ≡ false) e h) x in
+          ex-nh i x n)
+        (λ x. exec-nh C s i (rw r refl) x))

@@ -402,7 +402,7 @@ allP-at f a (suc n) p h l u = svm.sBPF.StepB.bcase (eqb p a)
   (λ e. rw ((native.Bool.eqb-eq-true_iff p a).0 e) (svm.sBPF.Correct.and-l h))
   (λ e. allP-at f (suc a) n p (svm.sBPF.CorrectS.and-r2 {a = f a} h) (omega (l, (native.Bool.eqb-eq-false_iff p a).0 e)) omega)
 
--- ---- the first stop: a run that ends in a stopping state (a fixed point of step) passes through a first one
+-- ---- the first stop: a run that ends in a stopping state passes through a first one (and goes on from there)
 mod _ {H : Type 0} where
   pub run-fix : (C : CfgH H) (u : StH H) → svm.sBPF.Isa.step C u ≡ u → (n : ℕ) → svm.sBPF.Isa.run C n u ≡ u
   unfolding svm.sBPF.Isa.run
@@ -416,16 +416,15 @@ mod _ {H : Type 0} where
   stop-suc C stop s k e q zero l = e
   stop-suc C stop s k e q (suc i) l = q i omega
 
-  pub first-stop : (C : CfgH H) (stop : StH H → Bool) → ((u : StH H) → stop u ≡ true → svm.sBPF.Isa.step C u ≡ u)
-    → (m : ℕ) (s : StH H) → stop (svm.sBPF.Isa.run C m s) ≡ true
-    → (k : ℕ) × (k ≤ m) × (svm.sBPF.Isa.run C m s ≡ svm.sBPF.Isa.run C k s) × (stop (svm.sBPF.Isa.run C k s) ≡ true)
+  pub first-stop : (C : CfgH H) (stop : StH H → Bool) (m : ℕ) (s : StH H) → stop (svm.sBPF.Isa.run C m s) ≡ true
+    → (k : ℕ) × (k ≤ m) × (svm.sBPF.Isa.run C m s ≡ svm.sBPF.Isa.run C (m - k) (svm.sBPF.Isa.run C k s)) × (stop (svm.sBPF.Isa.run C k s) ≡ true)
       × ((i : ℕ) → i < k → stop (svm.sBPF.Isa.run C i s) ≡ false)
   unfolding svm.sBPF.Isa.run
-  first-stop C stop fx zero s h = (0, omega, refl, h, λ i l. absurd (omega l))
-  first-stop C stop fx (suc m) s h = svm.sBPF.StepB.bcase (stop s)
-    (λ e. (0, omega, run-fix C s (fx s e) (suc m), e, λ i l. absurd (omega l)))
-    (λ e. let r = first-stop C stop fx m (svm.sBPF.Isa.step C s) h in
-      (suc r.0, omega r.1, r.2, r.3, stop-suc C stop s r.0 e r.4))
+  first-stop C stop zero s h = (0, omega, refl, h, λ i l. absurd (omega l))
+  first-stop C stop (suc m) s h = svm.sBPF.StepB.bcase (stop s)
+    (λ e. (0, omega, ap (λ n. svm.sBPF.Isa.run C n s) (let q : suc m ≡ suc m - 0 = omega in q), e, λ i l. absurd (omega l)))
+    (λ e. let r = first-stop C stop m (svm.sBPF.Isa.step C s) h in
+      (suc r.0, omega r.1, r.2 ∙ ap (λ n. svm.sBPF.Isa.run C n (svm.sBPF.Isa.run C r.0 (svm.sBPF.Isa.step C s))) (let q : m - r.0 ≡ suc m - suc r.0 = omega in q), r.3, stop-suc C stop s r.0 e r.4))
 
 -- ---- the relation of the reference run to the real one (Half 2a2)
 pub waddC : (x a b : ℕ) → svm.sBPF.Isa.wadd (svm.sBPF.Isa.wadd x a) b ≡ svm.sBPF.Isa.wadd (svm.sBPF.Isa.wadd x b) a
