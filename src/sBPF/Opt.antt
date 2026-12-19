@@ -8,3 +8,4 @@ pub mod Pure
 pub mod MulDivF
 pub mod Pipeline
 pub mod Pilot
+pub mod OraclePilot

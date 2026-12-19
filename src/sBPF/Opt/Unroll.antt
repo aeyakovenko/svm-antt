@@ -1,4 +1,4 @@
--- O1a, Prog → Prog: unroll short loops. `loop n k b` with n ≤ UNR becomes
+-- O1a, Prog → Prog: unroll short loops (UNR = 48: the oracle adapter's 41-word zeroing; mulDivP's 64-step division stays a loop). `loop n k b` with n ≤ UNR becomes
 --   k := 0; b[k:=0]; k := 1; b[k:=1]; …; k := n
 -- where b[k:=j] is b with the counter replaced by the literal j and literal operations folded
 -- (so a write at `8 * k` becomes a write at a literal offset, which `Opt.Fast` can emit without
@@ -14,7 +14,7 @@ from svm.sBPF.Prog use Op, Val, Prog, Env, Loc, PS, ev, exec, binop, setL, iterL
 from svm.sBPF.CorrectP use assigns, wfP, exec-keeps, or-f-l, or-f-r
 
 abbrev pub UNR : ℕ
-UNR = 32
+UNR = 48
 
 -- a binary operation, folded when both operands are literals
 unfoldable pub mkBin : Op → Val → Val → Val

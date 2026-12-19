@@ -1,0 +1,28 @@
+-- The oracle adapter pilot (`sBPF.Oracle`, InitAdapter) through the verified optimizations.
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Logic use ◌⊎◌
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from svm.sBPF.Prog use Prog
+from svm.sBPF.Compile use compile
+from svm.sBPF.Elf use elf
+from svm.sBPF.CorrectP use wfP
+from svm.sBPF.Ins use insProg
+from svm.sBPF.Opt.Unroll use unrollP
+
+pub oracleOpt-wf : svm.sBPF.Opt.Fast.wfO [] (svm.sBPF.Opt.Pipeline.optP svm.sBPF.Oracle.oracleProg) ≡ true
+unfolding svm.sBPF.Opt.Pipeline.optP svm.sBPF.Opt.Fast.wfO svm.sBPF.Opt.Unroll.unrollP svm.sBPF.Opt.Unroll.unr svm.sBPF.Opt.Unroll.sbP svm.sBPF.Opt.Unroll.sbV svm.sBPF.Opt.Unroll.mkBin svm.sBPF.Prog.binop svm.sBPF.Isa.wmul svm.sBPF.Isa.wadd svm.sBPF.Isa.wsub svm.sBPF.Examples.seqs svm.sBPF.Opt.Fast.cpO svm.sBPF.Opt.Fast.condB svm.sBPF.Opt.Fast.condK svm.sBPF.Opt.Fast.condS svm.sBPF.Opt.Fast.isCmp svm.sBPF.Opt.Fast.negc svm.sBPF.Opt.Expr.cvO svm.sBPF.Opt.Expr.simple svm.sBPF.Opt.Expr.ldB svm.sBPF.Opt.Expr.fastR svm.sBPF.Opt.Expr.litOf svm.sBPF.Opt.Keq.kaddrO svm.sBPF.Opt.Fast.post svm.sBPF.Opt.Fast.fastW svm.sBPF.Opt.Fast.midW svm.sBPF.Opt.Fast.bndW svm.sBPF.Opt.Fast.ckW svm.sBPF.Opt.Fast.litOf svm.sBPF.Opt.Fast.isFail svm.sBPF.Opt.Facts.postA svm.sBPF.Opt.Facts.learn svm.sBPF.Opt.Facts.known svm.sBPF.Opt.Facts.imp svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc wfP svm.sBPF.CorrectP.lgOk svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Oracle.oracleProg svm.sBPF.Oracle.initAdapter
+oracleOpt-wf = refl
+
+-- the end-to-end theorem for the optimized binary: compile-ok's statement about oracleProg itself
+pub oracleOpt-ok : (X : svm.sBPF.Sim.Ctx) (C : svm.sBPF.Isa.Cfg) → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64)
+  → svm.sBPF.Correct.CfgOk X C → svm.sBPF.CorrectP.HostOk X C → C.code ≡ svm.sBPF.Opt.Pipeline.compileOpt svm.sBPF.Oracle.oracleProg
+  → (t : svm.sBPF.Isa.St) × svm.sBPF.Hoare.Reach C (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) t × (t.stat ≡ svm.sBPF.Isa.halted)
+    × (((db' : svm.Account.Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.Oracle.oracleProg X.db0 ≡ svm.Account.ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) svm.sBPF.Oracle.oracleProg X.db0 ≡ svm.Account.err (t.regs 0)))
+oracleOpt-ok X C wx lam co ho ec = svm.sBPF.Opt.Pipeline.compileOpt-ok X C svm.sBPF.Oracle.oracleProg wx lam co ho svm.sBPF.Oracle.oracleProg-wf oracleOpt-wf ec
+
+pub oracleOptElf : List ℕ
+unfolding svm.sBPF.Opt.Pipeline.compileOpt svm.sBPF.Opt.Pipeline.optP svm.sBPF.Opt.Fast.compileO svm.sBPF.Opt.Unroll.unrollP svm.sBPF.Opt.Unroll.unr svm.sBPF.Opt.Unroll.sbP svm.sBPF.Opt.Unroll.sbV svm.sBPF.Opt.Unroll.mkBin svm.sBPF.Prog.binop svm.sBPF.Isa.wmul svm.sBPF.Isa.wadd svm.sBPF.Isa.wsub svm.sBPF.Examples.seqs svm.sBPF.Opt.Fast.cpO svm.sBPF.Opt.Fast.condB svm.sBPF.Opt.Fast.condK svm.sBPF.Opt.Fast.condS svm.sBPF.Opt.Fast.isCmp svm.sBPF.Opt.Fast.negc svm.sBPF.Opt.Expr.cvO svm.sBPF.Opt.Expr.simple svm.sBPF.Opt.Expr.ldB svm.sBPF.Opt.Expr.fastR svm.sBPF.Opt.Expr.litOf svm.sBPF.Opt.Keq.kaddrO svm.sBPF.Opt.Fast.post svm.sBPF.Opt.Fast.fastW svm.sBPF.Opt.Fast.midW svm.sBPF.Opt.Fast.bndW svm.sBPF.Opt.Fast.ckW svm.sBPF.Opt.Fast.litOf svm.sBPF.Opt.Fast.isFail svm.sBPF.Opt.Facts.postA svm.sBPF.Opt.Facts.learn svm.sBPF.Opt.Facts.known svm.sBPF.Opt.Facts.imp svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg elf svm.sBPF.Elf.text svm.sBPF.Elf.enc svm.sBPF.Oracle.oracleProg svm.sBPF.Oracle.initAdapter
+oracleOptElf = elf (svm.sBPF.Opt.Pipeline.compileOpt svm.sBPF.Oracle.oracleProg)
