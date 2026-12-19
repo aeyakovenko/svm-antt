@@ -36,7 +36,7 @@ The pilot instance is `svm.sBPF.Opt.Pilot.insOpt-ok` (InsuranceModule ops 3/4/5)
 | O3 | `Opt/MulDivF.antt`, `Opt/Pure.antt` | `mulDivF`: a 64-bit product is one multiply and one divide; a 128-bit one takes a candidate quotient and checks it exactly | `mulDivF-ok`: `MulDiv.mulDivP`'s contract (`MDRes`) | 384 + 73 |
 | — | `Opt/Pipeline.antt`, `Opt/Pilot.antt` | `compileOpt`, its theorem, the pilot instance | | 32 + 41 |
 
-All of `src/sBPF/Opt`: 2,066 lines of code and proof.
+All of `src/sBPF/Opt` (at the insurance milestone): 2,066 lines of code and proof.
 
 ### O1b: checks proved once
 
@@ -153,15 +153,49 @@ The rest, on the 104 cases with event logs (each op pays one 100-CU `sol_log_64_
 | + executable-only write check | 393 | 425 | 841–929 | 5,445–5,871 |
 | + O3 mulDivF (`Ins` adopted it), 128-bit by candidate and check | 393 | 425 | 721–825 | 1,256–1,318 |
 
+## Since then: the oracle adapter, more tiers, CPI
+
+- **Oracle adapter (InitAdapter).** `Opt.OraclePilot.oracleOpt-ok` states compile-ok's conclusion about
+  `Oracle.oracleProg`. The unroll limit is now 48, so the 41-word zeroing is unrolled; mulDivP's 64-step division
+  stays a loop.
+- **More write tiers in Fast.** The new tiers keep only the checks that may still fail, in the source's order:
+  - bounds test only (`bndw-ok`)
+  - executable and bounds tests (`ckw-ok`)
+  - `wkey`: copy only (`wkeyF-ok`), or with the bounds test (`wkeyB-ok`)
+- **Instruction-data length facts.** `fI n` is learned from `req (vle (lit n) ixlen)`. A literal-offset `ixd` read
+  is then two loads (`ixdF-ok`).
+- **Branches.**
+  - `ite v p skip` is one jump over p (`spec-skip`).
+  - A comparison against a literal below 2^31 branches on the immediate, on either side (`cond-immR`, `cond-immL`).
+- **CPI.** `postA F (invoke …) = []`: a CPI kills every fact. `invoke` is not yet `wfP`, so `compileOpt-ok` covers
+  CPI programs exactly when `compile-ok` does.
+
+Oracle, 33 cases: 33/33 identical to `oracleElf` and to lean's `oracle_adapter.so`.
+
+| | `compile` | `compileOpt` | lean-svm |
+|---|---|---|---|
+| InitAdapter success | 3,607–4,060 | **1,029–1,271** | 722–843 |
+| total CU, 33 cases | 56,572 | 20,069 | 14,713 |
+| ELF | 24,960 B | **17,048 B** | 25,152 B |
+
+Insurance, 104 cases: 104/104 identical to `compile`, and 102/104 vs lean (the same two Lean-side edges).
+
+| | `compileOpt` | lean-svm |
+|---|---|---|
+| CloseReceipt | **374** | 408 |
+| CancelWithdraw | **405** | 431 |
+| RequestWithdraw, 64-bit | 669–770 | 731–766 |
+| RequestWithdraw, 128-bit | 1,195–1,254 | 910–939 |
+| ELF | 17,080 B | 28,056 B |
+
 ## Remaining gap and next steps
 
-- **RequestWithdraw.** The rest is mostly fixed cost: the Clock syscall (140 CU), the event log (100) and the
-  prologue walk (~90). What is left to optimize: the NAV branch, about 110 CU, uses `vand` and does not short-circuit;
-  the pool-kind peek, 26 CU; and immediate operands.
-- **The 128-bit path, about 330 CU above lean.** Two limbsP products cost about 120 CU each. A cheaper
-  128-bit compare and register caching of the candidate's locals would close most of it.
-- **Immediate operands.** `alu64 op r1 imm` for literals below 2^31, and `div`/`mod` by a nonzero literal without
-  the zero test.
+- **InitAdapter.** Most of what is left is the zeroing: 41 conditional rounds of about 10 CU. Each round keeps its
+  executable and bounds tests, because facts learned inside a conditional write cannot leave its `ite`. A bulk-zero
+  Prog construct lowered to `sol_memset_` with one bounds check would close most of this. It needs antt-sbf's
+  agreement on the Prog construct.
+- **`req (vand …)` short-circuit.** This needs a no-fail analysis of the operands: about −70 CU on InitAdapter.
+- **The 128-bit mulDiv.** Two limbsP products; about 290 CU above lean.
 
 ## Reproduce
 
