@@ -383,10 +383,9 @@ Discharged for Deposit and Withdraw (op bytes 1 and 2). `InsCpi.insFull-callOk-d
 - `pool-call`: `CallAt`, given that account 9 is Core (client-checkable) and the callee is the world's (`perc.Global.world` runs the module with exactly `coreCallee I P I.ins ix.signers`);
 - `pool-runCode`: the shipped bytes on a Deposit / Withdraw instruction, with no premise left on the callees.
 
-Non-vacuity: `deposit-reach` takes a funded Deposit of 2000 (pool, receipt, Core market / Dex, SPL accounts). `dep-reach` computes the Prog result by refl, and in it the CPI moved the tokens (vault 100 → 2100, source 5000 → 3000: `dep-moved`). The bytes either fault or halt with r0 = 0 and exactly that state imaged. `credit-witness` puts `credit-shape` on the NonVacuity fixture's successful credit.
+Non-vacuity: `deposit-reach` takes a funded Deposit of 2000 (pool, receipt, Core market / Dex, SPL accounts). `dep-reach` computes the Prog result by refl, and in it the CPI moved the tokens (vault 100 → 2100, source 5000 → 3000: `dep-moved`). The bytes either fault or halt with r0 = 0 and exactly that state imaged. `credit-witness` puts `credit-shape` on the NonVacuity fixture's successful credit. `withdraw-reach` does the same for a funded Withdraw: 1000 of 2100 shares; the pool is the market's insurance authority and a PDA of the module. The pool-signed Core payout moves 1000 tokens (`wd-moved`). It holds for any hash `S` of the runtime's PDA derivation. In the Prog model, PDA-ness is the world's classification (`P.isPda` / `pdaOf`), so no concrete SHA is needed.
 
 Open:
 - the fault branch (CU budget bound);
 - InitPool (System CreateAccount reallocates: re-base `Rep` on the post-CPI db);
-- a Withdraw success witness;
 - the bridges from `insFull` to percolator-antt's Deposit / Withdraw / InitPool models.
