@@ -1,0 +1,58 @@
+-- B2: compileT's layout (the bodies at their addresses, each with its trailer) and THE THEOREM compileT-ok.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use length, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, alu64, amov, imm, exit, fetch
+from svm.sBPF.Prog use Prog
+from svm.sBPF.Compile use prologue
+from svm.sBPF.ProcC use cpT, bodyC, addrs, bodies, compileT, len-cpT
+
+abbrev pub TR0 : List Insn
+TR0 = alu64 amov 0 (imm 0) ∷ exit ∷ []
+
+abbrev pub baseT : ℕ → (ℕ → Prog) → Prog → ℕ
+baseT N T p = length prologue + length (cpT N (λ i. 0) p) + 2
+
+abbrev pub AT : ℕ → (ℕ → Prog) → Prog → ℕ → ℕ
+AT N T p = addrs T (baseT N T p)
+
+abbrev pub preT : ℕ → (ℕ → Prog) → Prog → List Insn
+preT N T p = prologue ++ (cpT N (AT N T p) p ++ TR0)
+
+pub len-body : (T : ℕ → Prog) (A : ℕ → ℕ) (j : ℕ) → length (bodyC T A j) ≡ length (bodyC T (λ i. 0) j)
+len-body T A j = native.List.length-append (std.List.map svm.sBPF.Proc.rn (cpT j A (T j))) TR0
+  ∙ ap (λ z. z + 2) (native.List.length-map (cpT j A (T j)) svm.sBPF.Proc.rn ∙ len-cpT j A (λ i. 0) (T j) ∙ sym (native.List.length-map (cpT j (λ i. 0) (T j)) svm.sBPF.Proc.rn))
+  ∙ sym (native.List.length-append (std.List.map svm.sBPF.Proc.rn (cpT j (λ i. 0) (T j))) TR0)
+
+pub len-bodies : (T : ℕ → Prog) (A : ℕ → ℕ) (base j : ℕ) → base + length (bodies T A j) ≡ addrs T base j
+unfolding bodies addrs
+len-bodies T A base zero = omega
+len-bodies T A base (suc j) = ap (λ z. base + z) (native.List.length-append (bodies T A j) (bodyC T A j)) ∙ omega (len-bodies T A base j, len-body T A j)
+
+pub bodies-split : (T : ℕ → Prog) (A : ℕ → ℕ) (N j : ℕ) → j < N → (R : List Insn) × (bodies T A N ≡ bodies T A j ++ (bodyC T A j ++ R))
+unfolding bodies
+bodies-split T A zero j l = absurd (omega l)
+bodies-split T A (suc M) j l = svm.sBPF.StepB.bcase (eqb j M)
+  (λ e. let q : j ≡ M = (native.Bool.eqb-eq-true_iff j M).0 e in rw q ([], ap (λ z. bodies T A M ++ z) (sym (std.List.append-nil (bodyC T A M)))))
+  (λ e. let r = bodies-split T A M j (omega (l, (native.Bool.eqb-eq-false_iff j M).0 e)) in
+    (r.0 ++ bodyC T A M, ap (λ z. z ++ bodyC T A M) r.1 ∙ std.List.append_assoc (bodies T A j) (bodyC T A j ++ r.0) (bodyC T A M)
+      ∙ ap (λ z. bodies T A j ++ z) (std.List.append_assoc (bodyC T A j) r.0 (bodyC T A M))))
+
+pub len-pre : (N : ℕ) (T : ℕ → Prog) (p : Prog) → length (preT N T p) ≡ baseT N T p
+len-pre N T p = native.List.length-append prologue _ ∙ ap (λ z. length prologue + z) (native.List.length-append (cpT N (AT N T p) p) TR0
+  ∙ ap (λ z. z + 2) (len-cpT N (AT N T p) (λ i. 0) p)) ∙ omega
+
+-- the code: the head (prologue, main, epilogue), body 0 .. j-1, body j, the rest
+pub cs-split : (N : ℕ) (T : ℕ → Prog) (p : Prog) (j : ℕ) → j < N
+  → (R : List Insn) × (compileT N T p ≡ (preT N T p ++ bodies T (AT N T p) j) ++ (bodyC T (AT N T p) j ++ R))
+      × (length (preT N T p ++ bodies T (AT N T p) j) ≡ AT N T p j)
+cs-split N T p j l =
+  let A = AT N T p in let r = bodies-split T A N j l in
+  let X = bodyC T A j ++ r.0 in let Y = bodies T A j ++ X in let Cm = cpT N A p in
+  (r.0, ap (λ z. prologue ++ (Cm ++ (TR0 ++ z))) r.1 ∙ sym (ap (λ z. prologue ++ z) (std.List.append_assoc Cm TR0 Y))
+     ∙ sym (std.List.append_assoc prologue (Cm ++ TR0) Y) ∙ sym (std.List.append_assoc (preT N T p) (bodies T A j) X),
+   native.List.length-append (preT N T p) _ ∙ ap (λ z. z + length (bodies T A j)) (len-pre N T p) ∙ len-bodies T A (baseT N T p) j)
