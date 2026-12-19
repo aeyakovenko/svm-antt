@@ -256,3 +256,156 @@ belP-ok B K (log5 a b c d f) h l =
   rw (belV-ok B K a (and-l h) l, belV-ok B K b (and-l r1) l, belV-ok B K c (and-l r2) l, belV-ok B K d (and-l r3) l, belV-ok B K f (and-r {a = belV B d} r3) l) refl
 belP-ok B K (invoke pid ms ds sd) h l = rw (belD-ok B K ds (and-l h) l, belS-ok B K sd (and-r {a = belD B ds} h) l) refl
 belP-ok B K p h l = refl
+
+-- ==== A DEAD LOCAL: a program that never reads local K (nor counts a loop with it, nor passes it to a CPI), whose every
+-- Clock writes its timestamp to K, runs the same whatever the timestamp: the results agree on the db and on every
+-- local but K (`exec-ts`), so its db result does not depend on the timestamp (`runP-ts`)
+unfoldable pub deadK : ℕ → Prog → Bool
+deadK K (seq p q) = deadK K p && deadK K q
+deadK K (set n v) = not (mentV K v)
+deadK K (ite v p q) = not (mentV K v) && (deadK K p && deadK K q)
+deadK K (wfld i w o v) = not (mentV K o) && not (mentV K v)
+deadK K (wlam i v) = not (mentV K v)
+deadK K (loop n k b) = not (eqb k K) && deadK K b
+deadK K (clock a b) = eqb b K
+deadK K (invoke pid ms ds sd) = not (mentD K ds) && not (mentS K sd)
+deadK K p = true
+
+-- the environment at another timestamp
+abbrev pub retime : Env → ℕ → Env
+retime e t = record { ix = e.ix; ts = t; callee = e.callee }
+
+-- locals alike but at K
+abbrev pub AgK : ℕ → Loc → Loc → Type 0
+AgK K L L' = (j : ℕ) → eqb j K ≡ false → L' j ≡ L j
+
+-- results alike: the same error, or states alike on the db and off K
+unfoldable pub RK : ℕ → Res PS → Res PS → Type 0
+RK K (ok a) (ok b) = (b.0 ≡ a.0) × AgK K a.1 b.1
+RK K (err c) (err d) = d ≡ c
+RK K r r' = ⊥
+
+pub nf : {b : Bool} → not b ≡ true → b ≡ false
+nf {b = true} h = absurd (let x : false ≡ true = h in cc)
+nf {b = false} h = refl
+
+pub ev-ag : (e : Env) (t : ℕ) (db : Db) (K : ℕ) (L L' : Loc) (v : Val) → AgK K L L' → mentV K v ≡ false → ev (retime e t) db L' v ≡ ev e db L v
+unfolding mentV ev svm.sBPF.Prog.kref
+ev-ag e t db K L L' (loc n) A h = ap ok (A n h)
+ev-ag e t db K L L' (ixd w o) A h = rw (ev-ag e t db K L L' o A h) refl
+ev-ag e t db K L L' (dat i w o) A h = rw (ev-ag e t db K L L' o A h) refl
+ev-ag e t db K L L' (bin op a b) A h = rw (ev-ag e t db K L L' a A (or-f-l h), ev-ag e t db K L L' b A (or-f-r {a = mentV K a} h)) refl
+ev-ag e t db K L L' v A h = refl
+
+pub evData-ag : (e : Env) (t : ℕ) (db : Db) (K : ℕ) (L L' : Loc) (ds : List DField) → AgK K L L' → mentD K ds ≡ false
+  → evData (retime e t) db L' ds ≡ evData e db L ds
+unfolding mentD evData svm.sBPF.Prog.kref
+evData-ag e t db K L L' [] A h = refl
+evData-ag e t db K L L' (dv w v ∷ ds) A h = rw (ev-ag e t db K L L' v A (or-f-l h), evData-ag e t db K L L' ds A (or-f-r {a = mentV K v} h)) refl
+evData-ag e t db K L L' (dk r ∷ ds) A h = rw (evData-ag e t db K L L' ds A h) refl
+
+pub seedChk-ag : (e : Env) (t : ℕ) (db : Db) (K : ℕ) (L L' : Loc) (sd : List svm.sBPF.Prog.Seed) → AgK K L L' → mentS K sd ≡ false
+  → svm.sBPF.Prog.seedChk (retime e t) db L' sd ≡ svm.sBPF.Prog.seedChk e db L sd
+unfolding mentS svm.sBPF.Prog.seedChk
+seedChk-ag e t db K L L' [] A h = refl
+seedChk-ag e t db K L L' (svm.sBPF.Prog.sVal v ∷ sd) A h = rw (ev-ag e t db K L L' v A (or-f-l h), seedChk-ag e t db K L L' sd A (or-f-r {a = mentV K v} h)) refl
+seedChk-ag e t db K L L' (svm.sBPF.Prog.sKey a ∷ sd) A h = rw (seedChk-ag e t db K L L' sd A h) refl
+seedChk-ag e t db K L L' (svm.sBPF.Prog.sFld a o w ∷ sd) A h = rw (seedChk-ag e t db K L L' sd A h) refl
+seedChk-ag e t db K L L' (svm.sBPF.Prog.sIxd o w ∷ sd) A h = rw (seedChk-ag e t db K L L' sd A h) refl
+
+-- a Res computation without locals, then the locals put back: alike when the locals are
+pub rk-with : (K : ℕ) (L L' : Loc) (r : Res Db) → AgK K L L' → RK K (withDb L r) (withDb L' r)
+unfolding RK withDb
+rk-with K L L' (ok d) A = (refl, A)
+rk-with K L L' (err c) A = refl
+
+pub rk-bind : (K : ℕ) {A : Type 0} (r : Res A) (f g : A → Res PS) → ((a : A) → RK K (f a) (g a)) → RK K (bind r f) (bind r g)
+unfolding RK
+rk-bind K (ok a) f g h = h a
+rk-bind K (err c) f g h = refl
+
+pub rk-seq : (K : ℕ) (r r' : Res PS) (f g : PS → Res PS) → RK K r r' → ((a b : PS) → (b.0 ≡ a.0) → AgK K a.1 b.1 → RK K (f a) (g b))
+  → RK K (bind r f) (bind r' g)
+unfolding RK
+rk-seq K (ok a) (ok b) f g x h = h a b x.0 x.1
+rk-seq K (ok a) (err c) f g x h = absurd x
+rk-seq K (err c) (ok b) f g x h = absurd x
+rk-seq K (err c) (err d) f g x h = x
+
+pub agK-set : (K n y : ℕ) (L L' : Loc) → AgK K L L' → AgK K (setL L n y) (setL L' n y)
+unfolding setL
+agK-set K n y L L' A j h = bcaseB (eqb j n) (λ q. rw q refl) (λ q. rw q (A j h))
+  where
+    bcaseB : {X : Type 0} (b : Bool) → (b ≡ true → X) → (b ≡ false → X) → X
+    bcaseB true x y = x refl
+    bcaseB false x y = y refl
+
+pub agK-setK : (K x y : ℕ) (L L' : Loc) → AgK K L L' → AgK K (setL L K x) (setL L' K y)
+unfolding setL
+agK-setK K x y L L' A j h = rw h (A j h)
+
+pub rk-iter : (K : ℕ) (body body' : PS → Res PS) (n k : ℕ) → eqb k K ≡ false
+  → ((db : Db) (L L' : Loc) → AgK K L L' → RK K (body (db, L)) (body' (db, L')))
+  → (f : ℕ) (db : Db) (L L' : Loc) → AgK K L L' → RK K (iterL body n k f (db, L)) (iterL body' n k f (db, L'))
+unfolding iterL RK
+rk-iter K body body' n k hk hb zero db L L' A = (refl, A)
+rk-iter K body body' n k hk hb (suc f) db L L' A =
+  rw (A k hk) (go (ltb (L k) n) (λ d L1 L2 A1. rk-iter K body body' n k hk hb f d L1 L2 A1))
+  where
+    go : (c : Bool) → ((d : Db) (L1 L2 : Loc) → AgK K L1 L2 → RK K (iterL body n k f (d, L1)) (iterL body' n k f (d, L2)))
+      → RK K (cond c (bind (body (db, L)) (λ u. iterL body n k f (u.0, setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1)))) (ok (db, L)))
+        (cond c (bind (body' (db, L')) (λ u. iterL body' n k f (u.0, setL u.1 k (svm.sBPF.Isa.wadd (u.1 k) 1)))) (ok (db, L')))
+    go true IH = rk-seq K _ _ _ _ (hb db L L' A) (λ a b e0 A2.
+      std.Path.subst (λ (d : Db). RK K (iterL body n k f (a.0, setL a.1 k (svm.sBPF.Isa.wadd (a.1 k) 1))) (iterL body' n k f (d, setL b.1 k (svm.sBPF.Isa.wadd (b.1 k) 1)))) (sym e0)
+        (rw (A2 k hk) (IH a.0 _ _ (agK-set K k _ a.1 b.1 A2))))
+    go false IH = (refl, A)
+
+-- THE DEAD-LOCAL SIMULATION
+pub exec-ts : (e : Env) (t K : ℕ) (p : Prog) → deadK K p ≡ true → (db : Db) (L L' : Loc) → AgK K L L'
+  → RK K (exec e p (db, L)) (exec (retime e t) p (db, L'))
+unfolding deadK exec RK svm.sBPF.Prog.wdata svm.sBPF.Prog.kref svm.sBPF.Prog.canChange
+exec-ts e t K skip h db L L' A = (refl, A)
+exec-ts e t K (fail c) h db L L' A = refl
+exec-ts e t K (seq p q) h db L L' A =
+  rk-seq K _ _ _ _ (exec-ts e t K p (and-l h) db L L' A) (λ a b e0 A2.
+    std.Path.subst (λ (d : Db). RK K (exec e q a) (exec (retime e t) q (d, b.1))) (sym e0) (exec-ts e t K q (and-r {a = deadK K p} h) a.0 a.1 b.1 A2))
+exec-ts e t K (set n v) h db L L' A =
+  rw (ev-ag e t db K L L' v A (nf h)) (rk-bind K (ev e db L v) _ _ (λ y. (refl, agK-set K n y L L' A)))
+exec-ts e t K (ite v p q) h db L L' A =
+  let r = and-r {a = not (mentV K v)} h in
+  let IQ = exec-ts e t K q (and-r {a = deadK K p} r) db L L' A in
+  let IP = exec-ts e t K p (and-l r) db L L' A in
+  rw (ev-ag e t db K L L' v A (nf (and-l h))) (rk-bind K (ev e db L v) _ _ (λ y. go (eqb y 0) IQ IP))
+  where
+    go : (c : Bool) → RK K (exec e q (db, L)) (exec (retime e t) q (db, L')) → RK K (exec e p (db, L)) (exec (retime e t) p (db, L'))
+      → RK K (cond c (exec e q (db, L)) (exec e p (db, L))) (cond c (exec (retime e t) q (db, L')) (exec (retime e t) p (db, L')))
+    go true IQ IP = IQ
+    go false IQ IP = IP
+exec-ts e t K (wfld i w o v) h db L L' A =
+  rw (ev-ag e t db K L L' o A (nf (and-l h)), ev-ag e t db K L L' v A (nf (and-r {a = not (mentV K o)} h)))
+    (rk-bind K (ev e db L o) _ _ (λ off. rk-bind K (ev e db L v) _ _ (λ x. rk-with K L L' _ A)))
+exec-ts e t K (wkey i o r) h db L L' A = rk-bind K (svm.sBPF.Prog.kref e db r) _ _ (λ x. rk-with K L L' _ A)
+exec-ts e t K (wlam i v) h db L L' A =
+  rw (ev-ag e t db K L L' v A (nf h)) (rk-bind K (ev e db L v) _ _ (λ x. rk-bind K (svm.sBPF.Prog.accChk e.ix i) _ _ (λ k. (refl, A))))
+exec-ts e t K (loop n k b) h db L L' A =
+  rk-iter K (λ u. exec e b u) (λ u. exec (retime e t) b u) n k (nf (and-l h))
+    (λ d L1 L2 A1. exec-ts e t K b (and-r {a = not (eqb k K)} h) d L1 L2 A1) n db _ _ (agK-set K k 0 L L' A)
+exec-ts e t K (clock a b) h db L L' A =
+  let bk : b ≡ K = (eqb-eq-true_iff b K).0 h in
+  rw bk (refl, agK-setK K e.ts t _ _ (agK-set K a e.ix.slot L L' A))
+exec-ts e t K (log5 a b c d f) h db L L' A = (refl, A)
+exec-ts e t K (invoke pid ms ds sd) h db L L' A =
+  rw (evData-ag e t db K L L' ds A (nf (and-l h)), seedChk-ag e t db K L L' sd A (nf (and-r {a = not (mentD K ds)} h)))
+    (rk-bind K (svm.sBPF.Prog.metaKeys e.ix ms) _ _ (λ ks. rk-bind K (evData e db L ds) _ _ (λ bs. rk-bind K (svm.sBPF.Prog.accChk e.ix pid) _ _ (λ pk.
+      rk-bind K (svm.sBPF.Prog.seedChk e db L sd) _ _ (λ u. rk-bind K (svm.Cpi.invoke e.callee e.ix.prog (svm.sBPF.Prog.cpiIx e.ix pk ms ks bs) db) _ _ (λ d2. (refl, A)))))))
+
+-- A PROGRAM WITH A DEAD TIMESTAMP LOCAL: its result does not depend on the timestamp
+pub runP-ts : (e : Env) (t K : ℕ) (p : Prog) (db : Db) → deadK K p ≡ true → svm.sBPF.Prog.runP e p db ≡ svm.sBPF.Prog.runP (retime e t) p db
+unfolding svm.sBPF.Prog.runP RK
+runP-ts e t K p db h = go (exec e p (db, λ j. 0)) (exec (retime e t) p (db, λ j. 0)) (exec-ts e t K p h db (λ j. 0) (λ j. 0) (λ j q. refl))
+  where
+    go : (r r' : Res PS) → RK K r r' → bind r (λ s. ok s.0) ≡ bind r' (λ s. ok s.0)
+    go (ok a) (ok b) x = ap ok (sym x.0)
+    go (err c) (err d) x = ap err (sym x)
+    go (ok a) (err d) x = absurd x
+    go (err c) (ok b) x = absurd x
