@@ -1179,3 +1179,44 @@ cp-loop X C n k body o wf h hb db L =
                   (rw (svm.Sbf.Sim.setL-at L k 0 k, svm.Account.eqb-refl k) omega) in
        out-map C s _ _ _ _ _ _ (rw (length-append B (lpT k nb)) omega)
          (λ t z. (z.0, exec-loop X db L n k body ∙ z.1, z.2)) (λ t z. (z.0, exec-loop X db L n k body ∙ z.1)) lr)
+
+pub wf-seq : (p q : Prog) → wfP (seq p q) ≡ true → (wfP p ≡ true) × (wfP q ≡ true)
+unfolding wfP
+wf-seq p q h = (and-l h, and-r {a = wfP p} h)
+
+pub wf-ite : (v : Val) (p q : Prog) → wfP (ite v p q) ≡ true → (wfP p ≡ true) × (wfP q ≡ true)
+unfolding wfP
+wf-ite v p q h = grind_qf h
+
+-- THE STATEMENT THEOREM: every well-formed statement's block refines its semantics
+pub cp-ok : (X : Ctx) (C : Cfg) → WfX X → CfgOk X C → HostOk X C → (p : Prog) (o : ℕ) → wfP p ≡ true → In C o (cp p)
+  → (db : Db) (L : Loc) → Spec C o (cp p) (Rep X db L) (PostS X p db L) (FailS X p db L)
+unfolding cp
+cp-ok X C wx co ho skip o wf h db L = cp-skip X C o db L
+cp-ok X C wx co ho (seq p q) o wf h db L =
+  let w = wf-seq p q wf in
+  cp-seq X C p q o db L (cp-ok X C wx co ho p o w.0 (in-l C o (cp p) (cp q) h) db L)
+    (λ r. cp-ok X C wx co ho q (o + length (cp p)) w.1 (in-r C o (cp p) (cp q) h) r.0 r.1)
+cp-ok X C wx co ho (set n v) o wf h db L = cp-set X C n v o wx co wf h db L
+cp-ok X C wx co ho (ite v p q) o wf h db L =
+  let w = wf-ite v p q wf in
+  let A : List Insn = cv v 0 in
+  let J : List Insn = [ jmp svm.Sbf.Isa.jeq 1 (imm 0) (suc (length (cp p))) ] in
+  let rest : List Insn = cp p ++ (ja (length (cp q)) ∷ cp q) in
+  let hJ : In C (o + length A) (J ++ rest) = in-r C o A (J ++ rest) h in
+  let hR : In C (o + length A + 1) rest = in-r C (o + length A) J rest hJ in
+  cp-ite X C v p q o wx co wf h db L
+    (cp-ok X C wx co ho p (o + length A + 1) w.0 (in-l C (o + length A + 1) (cp p) _ hR) db L)
+    (cp-ok X C wx co ho q (o + length A + 1 + length (cp p) + 1) w.1
+       (in-r C (o + length A + 1 + length (cp p)) [ ja (length (cp q)) ] (cp q) (in-r C (o + length A + 1) (cp p) _ hR)) db L)
+cp-ok X C wx co ho (fail c) o wf h db L = cp-fail X C c o wf h db L
+cp-ok X C wx co ho (wfld i w ofs v) o wf h db L = cp-wfld X C i w ofs v o wx co wf h db L
+cp-ok X C wx co ho (wkey i ofs r) o wf h db L = cp-wkey X C i ofs r o wx co wf h db L
+cp-ok X C wx co ho (wlam i v) o wf h db L = cp-wlam X C i v o wx co wf h db L
+cp-ok X C wx co ho (loop n k b) o wf h db L =
+  let ws = wf-loop n k b wf in
+  let H3 : List Insn = [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp svm.Sbf.Isa.jge 1 (imm n) (length (cp b) + 4) ] in
+  cp-loop X C n k b o wf h
+    (λ db' L'. cp-ok X C wx co ho b (o + 3) ws.4 (in-eq C _ (o + 3) (cp b) (in-l C (o + length H3) (cp b) (lpT k (length (cp b))) (in-r C o H3 _ h)) omega) db' L')
+    db L
+cp-ok X C wx co ho (clock a b) o wf h db L = cp-clock X C a b o wx ho wf h db L
