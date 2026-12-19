@@ -1,7 +1,7 @@
 -- 128-bit mulDiv in Prog, and its proof: `mulDivP a b d dst e` sets local dst to floor(a * b / d), or
 -- fails with e exactly when d = 0 or the quotient does not fit 64 bits (lean-svm `mulDiv64`).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, ltb-eq-false_iff
 from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr, ◌≢◌
@@ -245,3 +245,300 @@ loop-ok e db lo hi z hlo hz0 hz hhi (suc f) j L hf i =
   let hj : j < 64 = omega hf in
   let r = loop-ok e db lo hi z hlo hz0 hz hhi f (suc j) (nextL L) (omega hf) (next-inv lo hi z j L hlo hz0 hz hhi hj i) in
   (r.0, iter-step e db f j L i.2 hj ∙ r.1, r.2, λ m k. r.3 m k ∙ next-keep L m k)
+
+-- ---- stepping lemmas for exec
+pub ex-seq : (e : Env) (p q : Prog) (s t : PS) → exec e p s ≡ ok t → exec e (seq p q) s ≡ exec e q t
+unfolding exec
+ex-seq e p q s t h = rw h refl
+
+pub ex-seq-e : (e : Env) (p q : Prog) (s : PS) (c : ℕ) → exec e p s ≡ err c → exec e (seq p q) s ≡ err c
+unfolding exec
+ex-seq-e e p q s c h = rw h refl
+
+pub ex-set : (e : Env) (n : ℕ) (v : Val) (db : Db) (L : Loc) (x : ℕ) → ev e db L v ≡ ok x → exec e (set n v) (db, L) ≡ ok (db, setL L n x)
+unfolding exec
+ex-set e n v db L x h = rw h refl
+
+pub ex-ite : (e : Env) (v : Val) (p q : Prog) (db : Db) (L : Loc) (b : Bool) → ev e db L v ≡ ok (b2n b)
+  → exec e (ite v p q) (db, L) ≡ cond b (exec e p (db, L)) (exec e q (db, L))
+unfolding exec b2n
+ex-ite e v p q db L true h = rw h refl
+ex-ite e v p q db L false h = rw h refl
+
+pub ex-req-t : (e : Env) (v : Val) (c : ℕ) (db : Db) (L : Loc) (b : Bool) → ev e db L v ≡ ok (b2n b) → b ≡ true → exec e (req v c) (db, L) ≡ ok (db, L)
+unfolding exec
+ex-req-t e v c db L b h t = ex-ite e v skip (fail c) db L b h ∙ cond-t b _ _ t
+
+pub ex-req-f : (e : Env) (v : Val) (c : ℕ) (db : Db) (L : Loc) (b : Bool) → ev e db L v ≡ ok (b2n b) → b ≡ false → exec e (req v c) (db, L) ≡ err c
+unfolding exec
+ex-req-f e v c db L b h f = ex-ite e v skip (fail c) db L b h ∙ ap (λ x. cond x (exec e skip (db, L)) (exec e (fail c) (db, L))) f
+
+-- ---- the limbs
+abbrev pub KK : ℕ
+KK = 4294967296
+
+abbrev pub LOf : ℕ → ℕ → ℕ
+LOf x y = let a0 = binop omod x KK in let a1 = binop odiv x KK in let b0 = binop omod y KK in let b1 = binop odiv y KK in
+  let p00 = binop omul a0 b0 in let p01 = binop omul a0 b1 in let p10 = binop omul a1 b0 in
+  let mid = binop oadd (binop oadd (binop odiv p00 KK) (binop omod p01 KK)) (binop omod p10 KK) in
+  binop oadd (binop omod p00 KK) (binop omul (binop omod mid KK) KK)
+
+abbrev pub HIf : ℕ → ℕ → ℕ
+HIf x y = let a0 = binop omod x KK in let a1 = binop odiv x KK in let b0 = binop omod y KK in let b1 = binop odiv y KK in
+  let p00 = binop omul a0 b0 in let p01 = binop omul a0 b1 in let p10 = binop omul a1 b0 in let p11 = binop omul a1 b1 in
+  let mid = binop oadd (binop oadd (binop odiv p00 KK) (binop omod p01 KK)) (binop omod p10 KK) in
+  binop oadd (binop oadd p11 (binop odiv p01 KK)) (binop oadd (binop odiv p10 KK) (binop odiv mid KK))
+
+pub limbs-core : (x y : ℕ) → x < U → y < U →
+  let a0 = x % KK in let a1 = x / KK in let b0 = y % KK in let b1 = y / KK in
+  let p00 = a0 * b0 in let p01 = a0 * b1 in let p10 = a1 * b0 in let p11 = a1 * b1 in
+  let mid = p00 / KK + p01 % KK + p10 % KK in
+  (p11 + p01 / KK + (p10 / KK + mid / KK)) * U + (p00 % KK + mid % KK * KK) ≡ x * y
+limbs-core x y hx hy =
+  let a0 = x % KK in let a1 = x / KK in let b0 = y % KK in let b1 = y / KK in
+  let ex : x ≡ a1 * KK + a0 = omega in
+  let ey : y ≡ b1 * KK + b0 = omega in
+  let p00 = a0 * b0 in let p01 = a0 * b1 in let p10 = a1 * b0 in let p11 = a1 * b1 in
+  let e00 : p00 ≡ p00 / KK * KK + p00 % KK = omega in
+  let e01 : p01 ≡ p01 / KK * KK + p01 % KK = omega in
+  let e10 : p10 ≡ p10 / KK * KK + p10 % KK = omega in
+  let mid = p00 / KK + p01 % KK + p10 % KK in
+  let em : mid ≡ mid / KK * KK + mid % KK = omega in
+  let xy : x * y ≡ p11 * U + (p01 + p10) * KK + p00 = grind in
+  grind
+
+pub limbs-ok : (x y : ℕ) → x < U → y < U → (HIf x y * U + LOf x y ≡ x * y) × (LOf x y < U)
+unfolding binop wadd wmul
+limbs-ok x y hx hy =
+  let a0 = x % KK in let a1 = x / KK in let b0 = y % KK in let b1 = y / KK in
+  let ha0 : a0 < KK = omega in let ha1 : a1 < KK = omega hx in let hb0 : b0 < KK = omega in let hb1 : b1 < KK = omega hy in
+  let p00 = a0 * b0 in let p01 = a0 * b1 in let p10 = a1 * b0 in let p11 = a1 * b1 in
+  let e00 : p00 % U ≡ p00 = omega (the-lt a0 b0 ha0 hb0) in
+  let e01 : p01 % U ≡ p01 = omega (the-lt a0 b1 ha0 hb1) in
+  let e10 : p10 % U ≡ p10 = omega (the-lt a1 b0 ha1 hb0) in
+  let e11 : p11 % U ≡ p11 = omega (the-lt a1 b1 ha1 hb1) in
+  let mid = p00 / KK + p01 % KK + p10 % KK in
+  let em : (p00 / KK + p01 % KK) % U ≡ p00 / KK + p01 % KK = omega (the-lt a0 b0 ha0 hb0) in
+  let em2 : (p00 / KK + p01 % KK + p10 % KK) % U ≡ mid = omega (the-lt a0 b0 ha0 hb0) in
+  let elo1 : mid % KK * KK % U ≡ mid % KK * KK = omega in
+  let elo : (p00 % KK + mid % KK * KK) % U ≡ p00 % KK + mid % KK * KK = omega in
+  let ehi1 : (p11 + p01 / KK) % U ≡ p11 + p01 / KK = omega (the-le a1 b1 ha1 hb1, the-lt a0 b1 ha0 hb1) in
+  let ehi2 : (p10 / KK + mid / KK) % U ≡ p10 / KK + mid / KK = omega (the-lt a1 b0 ha1 hb0, the-lt a0 b0 ha0 hb0) in
+  let core : (p11 + p01 / KK + (p10 / KK + mid / KK)) * U + (p00 % KK + mid % KK * KK) ≡ x * y = limbs-core x y hx hy in
+  let hxy : x * y < U * U = grind (hx, hy) in
+  let hhi : p11 + p01 / KK + (p10 / KK + mid / KK) < U = grind (core, hxy) in
+  let ehi : (p11 + p01 / KK + (p10 / KK + mid / KK)) % U ≡ p11 + p01 / KK + (p10 / KK + mid / KK) = omega hhi in
+  (rw (e00, e01, e10, e11, em, em2, elo1, elo, ehi1, ehi2, ehi) core, rw (e00, e01, e10, em, em2, elo1, elo) (omega))
+  where
+    the-lt : (a b : ℕ) → a < KK → b < KK → a * b < U
+    the-lt a b x y = grind
+    the-le : (a b : ℕ) → a < KK → b < KK → a * b ≤ 18446744065119617025
+    the-le a b x y = grind
+
+-- the locals after limbsP
+abbrev pub LB : Loc → Loc
+LB L = let L1 = setL L 20 (binop omod (L 37) KK) in
+  let L2 = setL L1 21 (binop odiv (L1 37) KK) in
+  let L3 = setL L2 22 (binop omod (L2 38) KK) in
+  let L4 = setL L3 23 (binop odiv (L3 38) KK) in
+  let L5 = setL L4 24 (binop omul (L4 20) (L4 22)) in
+  let L6 = setL L5 25 (binop omul (L5 20) (L5 23)) in
+  let L7 = setL L6 26 (binop omul (L6 21) (L6 22)) in
+  let L8 = setL L7 27 (binop omul (L7 21) (L7 23)) in
+  let L9 = setL L8 28 (binop oadd (binop oadd (binop odiv (L8 24) KK) (binop omod (L8 25) KK)) (binop omod (L8 26) KK)) in
+  let L10 = setL L9 29 (binop oadd (binop omod (L9 24) KK) (binop omul (binop omod (L9 28) KK) KK)) in
+  setL L10 30 (binop oadd (binop oadd (L10 27) (binop odiv (L10 25) KK)) (binop oadd (binop odiv (L10 26) KK) (binop odiv (L10 28) KK)))
+
+pub ex-limbs : (e : Env) (db : Db) (L : Loc) → exec e limbsP (db, L) ≡ ok (db, LB L)
+unfolding exec ev seqs
+ex-limbs e db L = refl
+
+pub lb-29 : (L : Loc) → LB L 29 ≡ LOf (L 37) (L 38)
+unfolding setL
+lb-29 L = refl
+
+pub lb-30 : (L : Loc) → LB L 30 ≡ HIf (L 37) (L 38)
+unfolding setL
+lb-30 L = refl
+
+pub lb-39 : (L : Loc) → LB L 39 ≡ L 39
+unfolding setL
+lb-39 L = refl
+
+pub ne20 : (m n : ℕ) → m < 20 → 20 ≤ n → eqb m n ≡ false
+ne20 m n a b = (eqb-eq-false_iff m n).1 (λ e. absurd omega)
+
+pub fr20 : (L : Loc) (n v m : ℕ) → m < 20 → 20 ≤ n → setL L n v m ≡ L m
+fr20 L n v m a b = fr L n v m (ne20 m n a b)
+
+pub lb-keep : (L : Loc) (m : ℕ) → m < 20 → LB L m ≡ L m
+lb-keep L m h = fr20 _ 30 _ m h omega ∙ fr20 _ 29 _ m h omega ∙ fr20 _ 28 _ m h omega ∙ fr20 _ 27 _ m h omega
+  ∙ fr20 _ 26 _ m h omega ∙ fr20 _ 25 _ m h omega ∙ fr20 _ 24 _ m h omega ∙ fr20 _ 23 _ m h omega
+  ∙ fr20 _ 22 _ m h omega ∙ fr20 _ 21 _ m h omega ∙ fr20 L 20 _ m h omega
+
+pub keep20 : (m : ℕ) → m < 20 → Keep m
+keep20 m h = (ne20 m 31 h omega, ne20 m 32 h omega, ne20 m 33 h omega, ne20 m 34 h omega, ne20 m 36 h omega)
+
+pub cond-f : {A : Type 0} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond-f b x y h = rw h refl
+
+pub odiv-eq : (a b : ℕ) → 0 < b → binop odiv a b ≡ a / b
+unfolding binop
+odiv-eq a b h = cond-f (eqb b 0) 0 (a / b) ((eqb-eq-false_iff b 0).1 (λ e. absurd omega))
+
+pub setL-same : (L : Loc) (n v : ℕ) → setL L n v n ≡ v
+setL-same L n v = setL-at L n v n ∙ cond-t (eqb n n) v (L n) (svm.Account.eqb-refl n)
+
+pub div-of : (N q r z : ℕ) → 0 < z → r < z → q * z + r ≡ N → N / z ≡ q
+div-of N q r z hz hr e = ap (λ n. n / z) (sym e ∙ native.Nat.add_comm (q * z) r) ∙ native.Nat.add-mul-div_right r q hz ∙ ap (λ n. n + q) (native.Nat.div-eq_of_lt hr) ∙ native.Nat.zero-add q
+
+-- (A) after the limbs, with hi < z: dst := N / z, the locals below 20 other than dst kept
+pub tail-ok : (e : Env) (db : Db) (Lb : Loc) (dst lo hi z N : ℕ) → dst < 20 → Lb 29 ≡ lo → Lb 30 ≡ hi → Lb 39 ≡ z
+  → lo < U → hi * U + lo ≡ N → 0 < z → z < U → hi < z
+  → (L' : Loc) × (exec e (seq divP (seq (set dst (loc 32)) skip)) (db, Lb) ≡ ok (db, L')) × (L' dst ≡ N / z)
+    × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ Lb m)
+unfolding exec ev seqs setL binop b2n
+tail-ok e db Lb dst lo hi z N hd h29 h30 h39 hlo hN hz0 hz hhi = go (eqb hi 0) refl
+  where
+    fin : (La : Loc) → ((m : ℕ) → m < 20 → La m ≡ Lb m) → La 32 ≡ N / z
+      → (L' : Loc) × (exec e (seq (set dst (loc 32)) skip) (db, La) ≡ ok (db, L')) × (L' dst ≡ N / z) × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ Lb m)
+    fin La k v = (setL La dst (La 32), refl, setL-same La dst (La 32) ∙ v,
+      λ m h ne. fr La dst (La 32) m ((eqb-eq-false_iff m dst).1 ne) ∙ k m h)
+    go : (b : Bool) → eqb hi 0 ≡ b
+      → (L' : Loc) × (exec e (seq divP (seq (set dst (loc 32)) skip)) (db, Lb) ≡ ok (db, L')) × (L' dst ≡ N / z) × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ Lb m)
+    go true eb =
+      let h0 : hi ≡ 0 = (native.Bool.eqb-eq-true_iff hi 0).0 eb in
+      let eLo : lo ≡ N = omega (std.Path.subst (λ h. h * U + lo ≡ N) h0 hN) in
+      let La = setL Lb 32 (binop odiv (Lb 29) (Lb 39)) in
+      let ed : exec e divP (db, Lb) ≡ ok (db, La) =
+        ex-ite e (bin ceq (loc 30) (lit 0)) (set 32 (bin odiv (loc 29) (loc 39))) (seqs [ set 31 (loc 30), set 32 (lit 0), loop 64 33 divStep ]) db Lb (eqb (Lb 30) 0) refl ∙ cond-t (eqb (Lb 30) 0) _ _ (ap (λ w. eqb w 0) h30 ∙ eb) in
+      let f = fin La (λ m h. fr20 Lb 32 _ m h omega)
+        (setL-same Lb 32 _ ∙ odiv-eq (Lb 29) (Lb 39) (rw h39 hz0) ∙ rw (h29, h39) (ap (λ n. n / z) eLo)) in
+      (f.0, ex-seq e divP (seq (set dst (loc 32)) skip) (db, Lb) (db, La) ed ∙ f.1, f.2, f.3)
+    go false eb =
+      let hn : (hi ≡ 0 → ⊥) = (eqb-eq-false_iff hi 0).0 eb in
+      let L5 = setL (setL Lb 31 (Lb 30)) 32 0 in
+      let L6 = setL L5 33 0 in
+      let inv0 : LInv lo hi z 0 L6 = (h29, h39, refl, rw h30 hhi, omega (h30, hlo)) in
+      let lp = loop-ok e db lo hi z hlo hz0 hz hhi 64 0 L6 refl inv0 in
+      let eB : exec e (seqs [ set 31 (loc 30), set 32 (lit 0), loop 64 33 divStep ]) (db, Lb) ≡ ok (db, lp.0) =
+        ex-seq e (set 31 (loc 30)) (seqs [ set 32 (lit 0), loop 64 33 divStep ]) (db, Lb) (db, setL Lb 31 (Lb 30)) refl
+        ∙ ex-seq e (set 32 (lit 0)) (seqs [ loop 64 33 divStep ]) (db, setL Lb 31 (Lb 30)) (db, L5) refl
+        ∙ ex-seq e (loop 64 33 divStep) skip (db, L5) (db, lp.0) lp.1 in
+      let ed : exec e divP (db, Lb) ≡ ok (db, lp.0) =
+        ex-ite e (bin ceq (loc 30) (lit 0)) (set 32 (bin odiv (loc 29) (loc 39))) (seqs [ set 31 (loc 30), set 32 (lit 0), loop 64 33 divStep ]) db Lb (eqb (Lb 30) 0) refl ∙ cond-f (eqb (Lb 30) 0) _ _ (ap (λ w. eqb w 0) h30 ∙ eb) ∙ eB in
+      let i64 = lp.2 in
+      let q = div-of N (lp.0 32) (lp.0 31) z hz0 i64.3 (i64.4 ∙ omega hN) in
+      let f = fin lp.0 (λ m h. lp.3 m (keep20 m h) ∙ fr20 L5 33 0 m h omega ∙ fr20 (setL Lb 31 (Lb 30)) 32 0 m h omega ∙ fr20 Lb 31 (Lb 30) m h omega) (sym q) in
+      (f.0, ex-seq e divP (seq (set dst (loc 32)) skip) (db, Lb) (db, lp.0) ed ∙ f.1, f.2, f.3)
+
+-- ==== mulDivP is lean-svm's mulDiv64: floor(x * y / z), failing with ec exactly when z = 0 or the
+-- quotient does not fit 64 bits; it sets only dst among the locals below 20.
+abbrev pub MDRes : Env → Db → Loc → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+MDRes e db L ia ib id dst ec = (L' : Loc)
+  × (exec e (mulDivP (loc ia) (loc ib) (loc id) dst ec) (db, L) ≡ cond (ltb 0 (L id) && ltb (L ia * L ib / L id) U) (ok (db, L')) (err ec))
+  × (L' dst ≡ L ia * L ib / L id) × ((m : ℕ) → m < 20 → (m ≡ dst → ⊥) → L' m ≡ L m)
+
+-- the locals after the three argument copies
+abbrev pub mdL1 : Loc → ℕ → Loc
+mdL1 L ia = setL L 37 (L ia)
+abbrev pub mdL2 : Loc → ℕ → ℕ → Loc
+mdL2 L ia ib = setL (mdL1 L ia) 38 (mdL1 L ia ib)
+abbrev pub mdL3 : Loc → ℕ → ℕ → ℕ → Loc
+mdL3 L ia ib id = setL (mdL2 L ia ib) 39 (mdL2 L ia ib id)
+
+abbrev pub mdT : ℕ → ℕ → Prog
+mdT dst ec = seqs [ limbsP, req (bin clt (loc 30) (loc 39)) ec, divP, set dst (loc 32) ]
+
+pub md-e3 : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ)
+  → exec e (mulDivP (loc ia) (loc ib) (loc id) dst ec) (db, L) ≡ exec e (seq (req (bin cne (loc 39) (lit 0)) ec) (mdT dst ec)) (db, mdL3 L ia ib id)
+unfolding mulDivP seqs exec ev
+md-e3 e db L ia ib id dst ec = refl
+
+pub md-ey : (L : Loc) (ia ib : ℕ) → ib < 20 → mdL1 L ia ib ≡ L ib
+md-ey L ia ib h = fr20 L 37 (L ia) ib h omega
+
+pub md-ez : (L : Loc) (ia ib id : ℕ) → id < 20 → mdL2 L ia ib id ≡ L id
+md-ez L ia ib id h = fr20 (mdL1 L ia) 38 (mdL1 L ia ib) id h omega ∙ fr20 L 37 (L ia) id h omega
+
+pub md-k3 : (L : Loc) (ia ib id m : ℕ) → m < 20 → mdL3 L ia ib id m ≡ L m
+md-k3 L ia ib id m h = fr20 (mdL2 L ia ib) 39 _ m h omega ∙ fr20 (mdL1 L ia) 38 _ m h omega ∙ fr20 L 37 (L ia) m h omega
+
+pub md-39 : (L : Loc) (ia ib id : ℕ) → mdL3 L ia ib id 39 ≡ mdL2 L ia ib id
+md-39 L ia ib id = setL-same (mdL2 L ia ib) 39 _
+
+-- z = 0
+pub md-zero : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → id < 20 → L id ≡ 0 → MDRes e db L ia ib id dst ec
+unfolding exec ev binop b2n
+md-zero e db L ia ib id dst ec hid h0 =
+  let Ld = setL L dst (L ia * L ib / L id) in
+  let z0 : eqb (mdL3 L ia ib id 39) 0 ≡ true = ap (λ w. eqb w 0) (md-39 L ia ib id ∙ md-ez L ia ib id hid ∙ h0) in
+  let er : exec e (req (bin cne (loc 39) (lit 0)) ec) (db, mdL3 L ia ib id) ≡ err ec =
+    ex-req-f e (bin cne (loc 39) (lit 0)) ec db (mdL3 L ia ib id) (not (eqb (mdL3 L ia ib id 39) 0)) refl (ap not z0) in
+  let fl : (ltb 0 (L id) && ltb (L ia * L ib / L id) U) ≡ false = ap (λ b. b && ltb (L ia * L ib / L id) U) ((ltb-eq-false_iff 0 (L id)).1 (omega h0)) in
+  (Ld, md-e3 e db L ia ib id dst ec ∙ ex-seq-e e (req (bin cne (loc 39) (lit 0)) ec) (mdT dst ec) (db, mdL3 L ia ib id) ec er ∙ sym (cond-f _ (ok (db, Ld)) (err ec) fl),
+   setL-same L dst _, λ m h ne. fr L dst _ m ((eqb-eq-false_iff m dst).1 ne))
+
+-- 0 < z: the first require passes; then the limbs
+abbrev pub mdTT : ℕ → ℕ → Prog
+mdTT dst ec = seq divP (seq (set dst (loc 32)) skip)
+
+pub md-pre : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → id < 20 → 0 < L id
+  → exec e (mulDivP (loc ia) (loc ib) (loc id) dst ec) (db, L) ≡ exec e (seq (req (bin clt (loc 30) (loc 39)) ec) (mdTT dst ec)) (db, LB (mdL3 L ia ib id))
+unfolding exec ev binop b2n seqs
+md-pre e db L ia ib id dst ec hid hz =
+  let L3 = mdL3 L ia ib id in
+  let zf : eqb (L3 39) 0 ≡ false = ap (λ w. eqb w 0) (md-39 L ia ib id ∙ md-ez L ia ib id hid) ∙ (eqb-eq-false_iff (L id) 0).1 (λ q. absurd omega) in
+  md-e3 e db L ia ib id dst ec
+  ∙ ex-seq e (req (bin cne (loc 39) (lit 0)) ec) (mdT dst ec) (db, L3) (db, L3)
+      (ex-req-t e (bin cne (loc 39) (lit 0)) ec db L3 (not (eqb (L3 39) 0)) refl (ap not zf))
+  ∙ ex-seq e limbsP (seq (req (bin clt (loc 30) (loc 39)) ec) (mdTT dst ec)) (db, L3) (db, LB L3) (ex-limbs e db L3)
+
+pub md-pos : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → ia < 20 → ib < 20 → id < 20 → dst < 20
+  → L ia < U → L ib < U → L id < U → 0 < L id → MDRes e db L ia ib id dst ec
+unfolding exec ev binop b2n setL
+md-pos e db L ia ib id dst ec ha hb hid hd hx hy hz hz0 = go (ltb (HIf (L ia) (mdL1 L ia ib)) (mdL2 L ia ib id)) refl
+  where
+    go : (b : Bool) → ltb (HIf (L ia) (mdL1 L ia ib)) (mdL2 L ia ib id) ≡ b → MDRes e db L ia ib id dst ec
+    go true eb =
+      let L3 = mdL3 L ia ib id in
+      let x = L ia in let y' = mdL1 L ia ib in let z' = mdL2 L ia ib id in
+      let ey : y' ≡ L ib = md-ey L ia ib hb in
+      let ez : z' ≡ L id = md-ez L ia ib id hid in
+      let lm = limbs-ok x y' hx (rw ey hy) in
+      let hhi : HIf x y' < z' = (ltb-eq-true_iff _ _).0 eb in
+      let tl = tail-ok e db (LB L3) dst (LOf x y') (HIf x y') z' (x * y') hd refl refl refl lm.1 lm.0 (rw ez hz0) (rw ez hz) hhi in
+      let p3 : exec e (seq (req (bin clt (loc 30) (loc 39)) ec) (mdTT dst ec)) (db, LB L3) ≡ exec e (mdTT dst ec) (db, LB L3) =
+        ex-seq e (req (bin clt (loc 30) (loc 39)) ec) (mdTT dst ec) (db, LB L3) (db, LB L3)
+          (ex-req-t e (bin clt (loc 30) (loc 39)) ec db (LB L3) (ltb (HIf x y') z') refl eb) in
+      let fit : x * L ib < U * L id = grind (lm.0, lm.1, hhi, ey, ez) in
+      let wt : (ltb 0 (L id) && ltb (L ia * L ib / L id) U) ≡ true =
+        ap (λ c. c && ltb (L ia * L ib / L id) U) ((ltb-eq-true_iff 0 (L id)).1 hz0)
+        ∙ (ltb-eq-true_iff _ U).1 ((native.Nat.div-lt_iff_lt-mul hz0).1 fit) in
+      (tl.0, md-pre e db L ia ib id dst ec hid hz0 ∙ p3 ∙ tl.1 ∙ sym (cond-t _ (ok (db, tl.0)) (err ec) wt),
+       tl.2 ∙ ap (λ w. x * w / z') ey ∙ ap (λ w. x * L ib / w) ez, λ m h ne. tl.3 m h ne ∙ lb-keep L3 m h ∙ md-k3 L ia ib id m h)
+    go false eb =
+      let L3 = mdL3 L ia ib id in
+      let x = L ia in let y' = mdL1 L ia ib in let z' = mdL2 L ia ib id in
+      let ey : y' ≡ L ib = md-ey L ia ib hb in
+      let ez : z' ≡ L id = md-ez L ia ib id hid in
+      let lm = limbs-ok x y' hx (rw ey hy) in
+      let hge : z' ≤ HIf x y' = (ltb-eq-false_iff _ _).0 eb in
+      let er : exec e (seq (req (bin clt (loc 30) (loc 39)) ec) (mdTT dst ec)) (db, LB L3) ≡ err ec =
+        ex-seq-e e (req (bin clt (loc 30) (loc 39)) ec) (mdTT dst ec) (db, LB L3) ec
+          (ex-req-f e (bin clt (loc 30) (loc 39)) ec db (LB L3) (ltb (HIf x y') z') refl eb) in
+      let big : U * L id ≤ x * L ib = grind (lm.0, hge, ey, ez) in
+      let wf : (ltb 0 (L id) && ltb (L ia * L ib / L id) U) ≡ false =
+        ap (λ c. c && ltb (L ia * L ib / L id) U) ((ltb-eq-true_iff 0 (L id)).1 hz0)
+        ∙ (ltb-eq-false_iff _ U).1 ((native.Nat.le-div_iff_mul-le hz0).1 big) in
+      let Ld = setL L dst (L ia * L ib / L id) in
+      (Ld, md-pre e db L ia ib id dst ec hid hz0 ∙ er ∙ sym (cond-f _ (ok (db, Ld)) (err ec) wf),
+       setL-same L dst _, λ m h ne. fr L dst _ m ((eqb-eq-false_iff m dst).1 ne))
+
+pub mulDivP-ok : (e : Env) (db : Db) (L : Loc) (ia ib id dst ec : ℕ) → ia < 20 → ib < 20 → id < 20 → dst < 20
+  → L ia < U → L ib < U → L id < U → MDRes e db L ia ib id dst ec
+mulDivP-ok e db L ia ib id dst ec ha hb hid hd hx hy hz = go (eqb (L id) 0) refl
+  where
+    go : (b : Bool) → eqb (L id) 0 ≡ b → MDRes e db L ia ib id dst ec
+    go true eb = md-zero e db L ia ib id dst ec hid ((eqb-eq-true_iff _ 0).0 eb)
+    go false eb = md-pos e db L ia ib id dst ec ha hb hid hd hx hy hz (omega ((eqb-eq-false_iff _ 0).0 eb))
