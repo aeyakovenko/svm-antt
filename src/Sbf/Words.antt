@@ -119,3 +119,19 @@ pub cmp-eq : (m : List ℕ) (A B : ℕ)
 cmp-eq m A B =
   rw (eqb-or-zero _ _, eqb-or-zero _ _, eqb-or-zero _ _, eqb-xor-zero _ _, eqb-xor-zero _ _, eqb-xor-zero _ _, eqb-xor-zero _ _,
       and-assoc4 _ _ _ _, eq32-words m m A B, add-zero A, add-zero B) refl
+
+-- the Clock buffer: slot at 0, the unix timestamp at 32
+pub clock-slot : (st : List ℕ) (o slot ts : ℕ) → o + 40 ≤ length st → slot < 18446744073709551616
+  → rd 8 (wr 40 st o (slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts)) o ≡ slot
+clock-slot st o slot ts h a =
+  let e : slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts
+        ≡ slot + 256 ^ 8 * (6277101735386680763835789423207666416102355444464034512896 * ts) = omega in
+  rw (wr-split 8 32 st o _, e, wr-low 8 st o slot _,
+      svm.Bytes.rd-wr_other 8 32 (wr 8 st o slot) (o + 8) _ o (std.Logic.inl omega)) (svm.Bytes.rd-wr_same 8 st o slot (omega h) a)
+
+pub clock-ts : (st : List ℕ) (o slot ts : ℕ) → o + 40 ≤ length st → slot < 18446744073709551616 → ts < 18446744073709551616
+  → rd 8 (wr 40 st o (slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts)) (o + 32) ≡ ts
+clock-ts st o slot ts h a b =
+  let d : (slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts) / 256 ^ 32 ≡ ts =
+    add-mul-div_left slot ts {y = 115792089237316195423570985008687907853269984665640564039457584007913129639936} omega ∙ rw (let z : slot / 115792089237316195423570985008687907853269984665640564039457584007913129639936 ≡ 0 = omega in z) (zero-add ts) in
+  rw (wr-split 32 8 st o _, d) (svm.Bytes.rd-wr_same 8 (wr 32 st o _) (o + 32) ts (rw (svm.Bytes.length-wr 32 st o _) omega) b)

@@ -206,3 +206,73 @@ cp-wlam X C i v o wx co wf h db L =
         co _ 8 true ∙ svm.Sbf.Layout.inOk-hdr X.ix X.db0 X.ix.prog (svm.Sbf.Correct.fi X i) 72 8 true f.0 f.2 omega,
         ((db', L), unfold exec in ev-ok-bind X db L v _ x z.1.1 ∙ rw (svm.Sbf.Correct.accChk-ok X.ix i hi) refl,
          (z.0.0, z.0.1, z.0.2, rw z.0.3 im, z.0.4, same-lam X db k x z.0.5 xl, z.0.6))))))
+
+-- ---- the Clock syscall
+abbrev pub VCLK : Ctx → ℕ
+VCLK X = X.ix.slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * X.ts
+
+-- the host's sol_get_clock_sysvar writes the Clock at r1 (here the frame's scratch area) and returns 0
+abbrev pub HostOk : Ctx → Cfg → Type 0
+HostOk X C = (rs : ℕ → ℕ) (m : Mem) → rs 1 ≡ 8589934592 + svm.Sbf.Compile.SCRB
+  → C.host svm.Sbf.Host.H_CLOCK rs m ≡ svm.Sbf.Isa.sysOk 0 (record m { stack = wr 40 m.stack svm.Sbf.Compile.SCRB (VCLK X) })
+
+pub spec-sys : (C : Cfg) (o h : ℕ) (P Q R : St → Type 0) → In C o [ svm.Sbf.Isa.syscall h ]
+  → ((s : St) → P s → (s.stat ≡ running) × (r : ℕ) × (m : Mem) × (C.host h s.regs s.mem ≡ svm.Sbf.Isa.sysOk r m)
+       × Q (record s { pc = suc s.pc; regs = setR s.regs 0 r; mem = m }))
+  → Spec C o [ svm.Sbf.Isa.syscall h ] P Q R
+unfolding svm.Sbf.Isa.fetch
+spec-sys C o h P Q R hh k =
+  spec-one C o [ svm.Sbf.Isa.syscall h ] (svm.Sbf.Isa.syscall h) _ _ _ hh omega refl (λ s e p.
+    let q = k s p in let ex = svm.Sbf.Hoare.exec-sys C s h q.1 q.2 q.3 in (q.0, rw ex (ap suc e ∙ omega), rw ex q.4))
+
+pub cp-clock : (X : Ctx) (C : Cfg) (a b o : ℕ) → WfX X → HostOk X C → wfP (clock a b) ≡ true → In C o (cp (clock a b))
+  → (db : Db) (L : Loc) → Spec C o (cp (clock a b)) (Rep X db L) (PostS X (clock a b) db L) (FailS X (clock a b) db L)
+unfolding cp wfP setR
+cp-clock X C a b o wx ho wf h db L =
+  let SC = svm.Sbf.Compile.SCRB in
+  let al : a < 192 = lt-of (and-l wf) in let bl : b < 192 = lt-of (and-r wf) in
+  let sl : X.ix.slot < U64 = X.ix.slot_ok in
+  let c0 : List Insn = [ alu64 amov 1 (reg 10) ] in
+  let c1 : List Insn = [ alu64 asub 1 (imm (4096 - SC)) ] in
+  let c2 : List Insn = [ svm.Sbf.Isa.syscall svm.Sbf.Host.H_CLOCK ] in
+  let c3 : List Insn = [ ldx 8 1 10 (61440 + SC) ] in
+  let c4 : List Insn = [ stx 8 10 1 (61440 + 8 * a) ] in
+  let c5 : List Insn = [ ldx 8 1 10 (61440 + (SC + 32)) ] in
+  let c6 : List Insn = [ stx 8 10 1 (61440 + 8 * b) ] in
+  let r5 : List Insn = c5 ++ c6 in let r4 : List Insn = c4 ++ r5 in let r3 : List Insn = c3 ++ r4 in
+  let r2 : List Insn = c2 ++ r3 in let r1 : List Insn = c1 ++ r2 in
+  let L1 = svm.Sbf.Prog.setL L a X.ix.slot in
+  let L2 = svm.Sbf.Prog.setL L1 b X.ts in
+  let h1 = in-r C o c0 r1 h in let h2 = in-r C (o + 1) c1 r2 h1 in let h3 = in-r C (o + 1 + 1) c2 r3 h2 in
+  let h4 = in-r C (o + 1 + 1 + 1) c3 r4 h3 in let h5 = in-r C (o + 1 + 1 + 1 + 1) c4 r5 h4 in let h6 = in-r C (o + 1 + 1 + 1 + 1 + 1) c5 c6 h5 in
+  let Q2 : St → Type 0 = λ t. Rep X db L t × (t.mem.stack ≡ t.mem.stack) × (t.regs 1 ≡ 8589934592 + SC) in
+  let Q3 : St → Type 0 = λ t. Rep X db L t × (rd 8 t.mem.stack SC ≡ X.ix.slot) × (rd 8 t.mem.stack (SC + 32) ≡ X.ts) in
+  spec-seq C o c0 r1 _ (λ t. Rep X db L t × (t.regs 1 ≡ TOP)) _ _
+    (spec-alu C o amov 1 (reg 10) _ _ _ (in-l C o c0 r1 h) (λ s z.
+       (z.0, TOP, unfold svm.Sbf.Isa.alu svm.Sbf.Isa.operand in rw z.2 refl, (rep-reg X db L s (suc s.pc) 1 TOP (λ q. absurd omega) z, refl))))
+  (spec-seq C (o + 1) c1 r2 _ Q2 _ _
+    (spec-alu C (o + 1) asub 1 (imm (4096 - SC)) _ _ _ (in-l C (o + 1) c1 r2 h1) (λ s z.
+       (z.0.0, 8589934592 + SC, unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw z.1 (svm.Sbf.Correct.alu-sub-le TOP (4096 - SC) omega omega),
+        (rep-reg X db L s (suc s.pc) 1 (8589934592 + SC) (λ q. absurd omega) z.0, refl, refl))))
+  (spec-seq C (o + 1 + 1) c2 r3 _ Q3 _ _
+    (spec-sys C (o + 1 + 1) svm.Sbf.Host.H_CLOCK _ _ _ (in-l C (o + 1 + 1) c2 r3 h2) (λ s z.
+       let ln : length s.mem.stack ≡ svm.Sbf.Isa.STACK_SIZE = z.0.4.0 in
+       (z.0.0, 0, record s.mem { stack = wr 40 s.mem.stack SC (VCLK X) }, ho s.regs s.mem z.2,
+        ((z.0.0, z.0.1, z.0.2, z.0.3, svm.Sbf.Sim.frm-wr X L s.mem.stack 40 SC (VCLK X) (inr omega) z.0.4, z.0.5, z.0.6),
+         svm.Sbf.Words.clock-slot s.mem.stack SC X.ix.slot X.ts (rw ln omega) sl,
+         svm.Sbf.Words.clock-ts s.mem.stack SC X.ix.slot X.ts (rw ln omega) sl wx.5))))
+  (spec-seq C (o + 1 + 1 + 1) c3 r4 _ (λ t. Q3 t × (t.regs 1 ≡ X.ix.slot)) _ _
+    (spec-ldf X C db L (o + 1 + 1 + 1) 1 SC _ _ _ omega (in-l C (o + 1 + 1 + 1) c3 r4 h3) (λ s z.
+       (z.0, ((rep-reg X db L s (suc s.pc) 1 (rd 8 s.mem.stack SC) (λ q. absurd omega) z.0, z.1, z.2), z.1))))
+  (spec-seq C (o + 1 + 1 + 1 + 1) c4 r5 _ (λ t. Rep X db L1 t × (rd 8 t.mem.stack (SC + 32) ≡ X.ts)) _ _
+    (spec-stf X C db L (o + 1 + 1 + 1 + 1) 1 (8 * a) _ _ _ (omega al) (in-l C (o + 1 + 1 + 1 + 1) c4 r5 h4) (λ s z.
+       (z.0.0, (std.Path.subst (λ v. Rep X db (svm.Sbf.Prog.setL L a v) (record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack (8 * a) (s.regs 1) } }))
+                  z.1 (rep-loc X db L s (suc s.pc) a (s.regs 1) al (rw z.1 sl) z.0.0),
+         svm.Bytes.rd-wr_other 8 8 s.mem.stack (8 * a) _ (SC + 32) (inr omega) ∙ z.0.2))))
+  (spec-seq C (o + 1 + 1 + 1 + 1 + 1) c5 c6 _ (λ t. Rep X db L1 t × (t.regs 1 ≡ X.ts)) _ _
+    (spec-ldf X C db L1 (o + 1 + 1 + 1 + 1 + 1) 1 (SC + 32) _ _ _ omega (in-l C (o + 1 + 1 + 1 + 1 + 1) c5 c6 h5) (λ s z.
+       (z.0, (rep-reg X db L1 s (suc s.pc) 1 (rd 8 s.mem.stack (SC + 32)) (λ q. absurd omega) z.0, z.1))))
+    (spec-stf X C db L1 (o + 1 + 1 + 1 + 1 + 1 + 1) 1 (8 * b) _ _ _ (omega bl) h6 (λ s z.
+       (z.0, ((db, L2), unfold exec in refl,
+         std.Path.subst (λ v. Rep X db (svm.Sbf.Prog.setL L1 b v) (record s { pc = suc s.pc; mem = record s.mem { stack = wr 8 s.mem.stack (8 * b) (s.regs 1) } }))
+           z.1 (rep-loc X db L1 s (suc s.pc) b (s.regs 1) bl (rw z.1 wx.5) z.0))))))))))
