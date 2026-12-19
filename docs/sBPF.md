@@ -137,6 +137,7 @@ and duplicate stubs).
 | `Serial.image` | Agave's serialized parameter layout (shared with the app proofs) | svm-antt; differential tests |
 | `Elf` | instruction encoding and the ELF file (not inside the theorem: the theorem is over `List Insn`) | LiteSVM loads and runs every emitted ELF; differential tests |
 | `Prog` semantics | the meaning of programs | it is the specification |
+| callees of CPIs | Core and SPL Token run as their percolator-antt / svm-antt models (`perc.Global.coreCallee`, `svm.Spl.tokenProgram`), not as their deployed bytes | Core in Prog (later) replaces Core's model by certified bytes; SPL Token stays a model. Differential tests and the devnet runs swap only the InsuranceModule ELF |
 
 ### Size (lines of AnTT)
 
@@ -375,6 +376,15 @@ Premises, at the accounts the program actually reaches (path-sensitive `CallOkI`
 - `CallOkI`, at each invoke: the callee's `okAll` / `restrict`, i.e. `svm.Cpi.invoke`'s boundary;
 - `CallOkI`, at each invoke: `Keeps`, stated on `svm.Cpi.invoke`'s result. The callee keeps the lengths and executable flags of what it got writable and leaves the instruction's other accounts alone.
 
+Discharged for Deposit and Withdraw (op bytes 1 and 2). `InsCpi.insFull-callOk-dep` / `insFull-callOk-wd` reduce the whole module's `CallOkI` to the one Core CPI (`DepCall` / `WdCall`). percolator-antt `src/Bin/InsCall.antt` proves those from the callee models:
+- `credit-shape` / `debit-shape`: Core 8/24 (TransferChecked, then the adds) and 9/25 (the subtractions, then the vault-PDA-signed TransferChecked) change only data bytes, of accounts passed writable that the caller does not own (`svm.Shape.BL` / `FPW`);
+- `pool-call`: `CallAt`, given that account 9 is Core (client-checkable) and the callee is the world's (`perc.Global.world` runs the module with exactly `coreCallee I P I.ins ix.signers`);
+- `pool-runCode`: the shipped bytes on a Deposit / Withdraw instruction, with no premise left on the callees.
+
+Non-vacuity: `deposit-reach` takes a funded Deposit of 2000 (pool, receipt, Core market / Dex, SPL accounts). `dep-reach` computes the Prog result by refl, and in it the CPI moved the tokens (vault 100 → 2100, source 5000 → 3000: `dep-moved`). The bytes either fault or halt with r0 = 0 and exactly that state imaged. `credit-witness` puts `credit-shape` on the NonVacuity fixture's successful credit.
+
 Open:
-- discharging `CallOkI` for Core 8/9/24/25, SPL Token transfer and System (InitPool reallocates: re-base `Rep` on the post-CPI db);
+- the fault branch (CU budget bound);
+- InitPool (System CreateAccount reallocates: re-base `Rep` on the post-CPI db);
+- a Withdraw success witness;
 - the bridges from `insFull` to percolator-antt's Deposit / Withdraw / InitPool models.
