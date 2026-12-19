@@ -608,3 +608,17 @@ isDup-k ix k h = mem-take (native.List.get_or ix.accs k 0) ix.accs k h
 
 pub unfolding SPEC = (ex, exE, exC, evL, kL, wdataL, failOf, accT, iteL, iterLg, anyB, svm.sBPF.Examples.seqs, svm.sBPF.Prog.binop, svm.sBPF.Prog.b2n,
   svm.sBPF.Prog.fits, svm.sBPF.Prog.setL, svm.sBPF.Prog.canChange, svm.Contract.apply, svm.Contract.apply1)
+
+-- ---- dispatch on an opcode held in local n: `ite (n = k1) p1 (ite (n = k2) p2 … d)` runs the handler of its value
+unfoldable pub dispatchP : ℕ → List (ℕ × Prog) → Prog → Prog
+dispatchP n [] d = d
+dispatchP n ((k, p) ∷ cs) d = svm.sBPF.Prog.ite (svm.sBPF.Prog.bin svm.sBPF.Prog.ceq (svm.sBPF.Prog.loc n) (svm.sBPF.Prog.lit k)) p (dispatchP n cs d)
+
+unfoldable pub pick : ℕ → List (ℕ × Prog) → Prog → Prog
+pick x [] d = d
+pick x ((k, p) ∷ cs) d = cond (eqb x k) p (pick x cs d)
+
+pub exec-dispatch : (e : Env) (n : ℕ) (cs : List (ℕ × Prog)) (d : Prog) (s : PS) → exec e (dispatchP n cs d) s ≡ exec e (pick (s.1 n) cs d) s
+unfolding dispatchP pick exec svm.sBPF.Prog.ev svm.sBPF.Prog.binop svm.sBPF.Prog.b2n
+exec-dispatch e n [] d s = refl
+exec-dispatch e n ((k, p) ∷ cs) d s = svm.sBPF.StepB.bcase (eqb (s.1 n) k) (λ q. rw q refl) (λ q. rw q (exec-dispatch e n cs d s))
