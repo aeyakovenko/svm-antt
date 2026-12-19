@@ -21,6 +21,7 @@ from svm.Runtime.Mem use load, storeAt
 from svm.Runtime.Err use INVALID_ARGUMENT, INVALID_REALLOC, UNSUPPORTED_PROGRAM_ID, CALL_DEPTH
 from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
 from svm.Runtime.Pda use Sha
+from svm.Runtime.Exec use syncIn
 
 pub record PS : Type 0 where
   pub live : Db
@@ -76,14 +77,7 @@ unfoldable pub translate : (ℕ → ℕ) → (ℕ → Out) → List ℕ → Res 
 translate n0 h [] = ok 0
 translate n0 h (k ∷ ks) = cond (leb (h k).len (n0 k + MAX_INCREASE)) (translate n0 h ks) (err INVALID_REALLOC)
 
--- update_callee_account, with the caller's privileges (program `p`, writable set `ws`)
-unfoldable pub syncIn : ℕ → List ℕ → (ℕ → Out) → List ℕ → Db → Res Db
-syncIn p ws h [] db = ok db
-syncIn p ws h (k ∷ ks) db = let w = mem k ws in
-  bind (setLam p w (db k) (h k).lam) (λ a1.
-  bind (cond (eqb (length a1.bytes) (h k).len) (ok a1) (setLenU p w a1 (h k).len)) (λ a2.
-  bind (cond (eqb a2.owner (h k).own) (ok a2) (setOwnU p w a2 (h k).own)) (λ a3.
-  syncIn p ws h ks (upd db k a3))))
+-- update_callee_account: `svm.Runtime.Exec.syncIn` (the one `chain-foreignOk` is proved over)
 
 -- update_caller_account for the accounts the callee got writable
 unfoldable pub syncOut : (ℕ → ℕ) → List ℕ → Db → (ℕ → Out) → List ℕ → Res (ℕ → Out)
