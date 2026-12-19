@@ -57,7 +57,7 @@ to a newer LiteSVM.
 | `Runtime.Frame` | `FRun`: `Exec.Run` where each CPI carries the callee's instruction, with writable keys among the caller's. `Invoke.cpi-writable` gives that for every CPI that passes Agave's checks, and `CpiStep` builds the callee instruction with exactly those keys. `FChain n` covers nested CPIs; each callee is an sBPF `FRun` or any builtin (`BRun`). | **`svm.Trace.Frame` over CPI chains**: stores, the CPI pre-sync and every builtin step change only writable accounts (`store-frame`, `syncIn-frame`, `brun-frame`), and so does every run and chain (`frun-frame`, `fchain-frame`, `top-frame`). |
 | `Runtime.CpiDecode` | `sol_invoke_signed_c`'s C structures read from memory over `MemI`: SolInstruction (40 B), metas (16 B; flag bytes above 1 → InvalidArgument), data, signer seeds (VmSlices; at most 16 signers), account infos (56 B; at most 255; the array must end below MM_INPUT), and the SIMD-0459 pointer test `ptrOk` (key/lamports/owner/data pointers = the serialized addresses; the data_len field below MM_INPUT). It feeds `CpiStep.cpiStep`. | — (untested until the machine integration) |
 | `Runtime.CpiGlue` | `sol_invoke_signed_c` at machine level: the `RtH.cpi` hook decodes the C structures from `Mem` (`CpiDecode`) and builds the account view. The borrowed lamports and owner come from `RtH.acc`; data is live in the image at the serialization-time slot positions, and header values are read from the image. It runs `CpiStep.cpiStep` with the SIMD-0459 info pointer test, writes the callee-writable accounts' headers and data back into the image and changed info data_len fields into memory, and recomputes the region table (`regions`: slot positions from `db0`, data mapped to the current length). `rtFault` / `rtFaultCode` are Agave's access-violation handler and its error codes for the machine's fault hook. | — (tested: the rustc-built puppet ELF on `sBPF.Isa.run`, below) |
-| `Runtime.CpiImage` | The CPI's write-back on the serialized input, and the two-sided host clause for compiled `invoke` (antt-sbf's `CpiOk`). Contents: block-list splicing (`putL-head`, `putL-shift`, `putL4`), the image around one slot (`image-form`), `image-cong`, `syncOut` with kept lengths (`syncOut-kept`, `syncOut-ok`), and `Stages`, which says the host-side stages before the call pass (CU charges, `cpiChecks`, info translation, stack push). | `back-image`: over `Serial.image ix db`, writing one account `a` back (owner, lamports, data_len, data at its slot) gives `image ix (upd db k a)`, provided `a` keeps its length and executable flag. `backAll-image` extends this to every written-back account. `rtCpi-image`: given input `image ix db`, a decoded request (one info per meta, pointers right, current lengths), and `cpiDb ≡ ok v` with lengths and executable flags kept on the writable metas, the host returns 0 with input `image ix v.live`, borrowed accounts `v.live`, and region table `regions ix db0 v.live`. `cpiDb-err` / `rtCpi-err`: given `Stages`, a callee that fails with `c` makes the host abort with `c`. `cpiDb-ok`: given `Stages`, a callee that succeeds with `post` and grows nothing past the allowance makes cpiDb succeed with `v.live ≡ post`. Together with `CpiStep.cpiDb-invoke`, the host's CPI matches `svm.Cpi.invoke` in both directions. |
+| `Runtime.CpiImage` | The CPI's write-back on the serialized input, and the two-sided host clause for compiled `invoke` (antt-sbf's `CpiOk`). Contents: block-list splicing (`putL-head`, `putL-shift`, `putL4`), the image around one slot (`image-form`), `image-cong`, `syncOut` with kept lengths (`syncOut-kept`, `syncOut-ok`), and `Stages`, which says the host-side stages before the call pass (CU charges, `cpiChecks`, info translation, stack push). | `back-image`: over `Serial.image ix db`, writing one account `a` back (owner, lamports, data_len, data at its slot) gives `image ix (upd db k a)`, provided `a` keeps its length and executable flag. `backAll-image` extends this to every written-back account. `rtCpi-image`: given input `image ix db`, a decoded request (one info per meta, pointers right, current lengths), and `cpiDb ≡ ok v` with lengths and executable flags kept on the writable metas, the host returns 0 with input `image ix v.live`, borrowed accounts `v.live`, and region table `regions ix db0 v.live`. `cpiDb-err` / `rtCpi-err`: given `Stages`, a callee that fails with `c` makes the host abort with `c`. `cpiDb-ok`: given `Stages`, a callee that succeeds with `post` and grows nothing past the allowance makes cpiDb succeed with `v.live ≡ post`. Together with `CpiStep.cpiDb-invoke`, the host's CPI matches `svm.Cpi.invoke` in both directions. `cpiDb-invoke-ref` is the same bridge for any callee runner (machine code, models) whose results refine a Db-level callee. |
 | `Runtime.Splice` | Writing a byte list by splicing. | `putL-wr`: splicing the little-endian bytes of v is `Bytes.wr`, so the host writes long buffers linearly while the Clock write stays literally `wr` (`rtHost-clock`; `rtHost-log64` for antt-sbf's log clause). |
 | `Runtime.Pda` | `create_program_address` and `try_find_program_address` (bumps 255 down to 1; 0 is never tried). | Unless SHA-256 collides on the two preimages, a PDA determines its program (`pda-prog`). |
 | `Runtime.Invoke` | CPI checks (cpi.rs:773-891, invoke_context.rs:275-304 and 349-496). Signer seeds are derived with the caller's id. Pass 1: every meta must be a transaction account. Pass 2: in meta order, with duplicate flags OR-ed, the key must be a caller account and no writable or signer escalation is allowed. Then the program id must be a caller account. `push` checks reentrancy, then balance, then depth 5. | No privilege escalation (`cpi-writable`, `cpi-signer`). Reentrancy only as direct self-recursion; depth below 5 (`push-ok`). A CPI never signs for another program's PDA unless SHA-256 collides with one of this CPI's seed lists (`signPdas-foreign`). Every checked CPI satisfies `svm.Trace.sigOk` for a `World` that classifies this CPI's PDAs as the caller's (`cpi-sigOk`). |
@@ -108,7 +108,7 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 | D10 | `Spl` | 5 error codes (frozen 9 vs 17; uninitialized dest Custom(9) vs `UninitializedAccount`; read-only source `InvalidAccountData` vs runtime `ReadonlyDataModified`; short data `InvalidInstructionData` vs Custom(12); two accounts vs `NotEnoughAccountKeys`) | p-token as deployed | error code only | **fixed** in 055cf48; all 16 token vectors agree |
 | D11 | `Spl` | classic SPL Token | p-token (`ptokFjwy…` active) | tested equal on Transfer and TransferChecked | — |
 | D12 | `sBPF.Load.changeable` | requires `not executable` | `can_data_be_changed` in 4.3.2 checks writable and owner only (instruction_accounts.rs:332-341) | harmless (executable accounts are never writable at message level) | cite or drop; sent to antt-sbf |
-| D13 | `sBPF.Load` | a store past data_len faults | grows a changeable account to data_len + 10240 (transaction.rs:518-610); afterwards loads past data_len succeed (tested: `pup-grow-store-then-load`) | under-approximation, intentional: compiled code never stores past data_len | state "stricter than Agave"; sent to antt-sbf |
+| D13 | `sBPF.Load`, `Runtime.sBPFHost` (syscall writes) | a store or syscall write past data_len faults (InvalidRealloc through the fault-code hook) | grows a changeable account to data_len + 10240 (transaction.rs:518-610); afterwards loads past data_len succeed | under-approximation, intentional: compiled code never stores past data_len | the 7 known `--machine` differences (`pup-grow-*`, `pup-store-past-reserved`, `pup-store-straddle-reserved`, `sca-memcpy-past-len-owned*`) |
 | D14 | `sBPF.Isa` host (and `sBPF.Host.stdHost`, which also skips the 8-byte alignment check that Agave applies to the Clock pointer; tested: sc-clock-unaligned) | stateless `host : ℕ → (ℕ→ℕ) → Mem → SysRes`; `inOk` fixed per run | CPI, return data and CU need host state; a callee's realloc remaps the caller's region (cpi.rs:867-888) | blocks R1 | parameterize `Cfg`/`St`/`SysRes` by a host-state type (proposal to antt-sbf; arbitration requested) |
 | D15 | everywhere except `Runtime.Budget` | no compute budget | 1.4M CU per transaction; 200k default per non-builtin instruction; 1 CU per sBPF instruction; syscall costs (invoke 946, PDA 1500 per attempt, sha256 85 + …); `ComputationalBudgetExceeded`, or `ProgramFailedToComplete` for the instruction meter | over-approximation: liveness claims need a CU bound | `Runtime.Budget` provides the meter and `charges-fit`; the per-instruction meter lives with the machine (D14) |
 | D16 | `Account.Ix` | Clock slot only | Clock also has `unix_timestamp`, `epoch` and others (40 bytes; Percolator reads slot and ts) | missing input | `sBPF.Host.clockMem` takes ts; `Ix` should carry it |
@@ -131,11 +131,12 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 * Fees and the fee payer; nonce accounts; address lookup tables; precompiles; sysvar accounts
   other than Clock and Rent; System instructions other than CreateAccount, Assign, Transfer and
   Allocate (`System.UNMODELED`).
-* `Runtime.sBPFHost` wires `Runtime.Sys` into the machine; the CPI's C-ABI decoding and image write-back are not yet written. Return data
-  across a CPI is modeled only in the difftest model: reset at every instruction start, and the
-  caller sees what the callee subtree set last (tested). `sol_invoke_signed_c`'s decoding of
-  `SolInstruction`, metas and seeds from memory is not modeled; the difftest puppet builds
-  these structures itself.
+* Grow-on-store: Agave grows a writable, program-owned account when a store (or a syscall's
+  write) lands past data_len inside the 10 KiB reserve. The machine refuses that access and
+  reports InvalidRealloc through the fault-code hook. This is stricter than Agave; compiled code
+  never relies on it. Proved code goes through `sol_invoke_signed_c` as C ABI
+  (`CpiDecode`, `CpiGlue`, `CpiImage`); return data across a CPI is reset at every instruction
+  start, and the caller sees what the callee subtree set last (tested).
 
 ## Differential testing (tools/difftest) — tested, not proved
 
@@ -185,16 +186,48 @@ follows and succeeds.
 With `--machine` the model runs the puppet's OWN ELF: the harness decodes the rustc-built sBPF v3
 binary into `sBPF.Isa` instructions. It runs on antt-sbf's machine (`Isa.run`) with the stateful
 host (`sBPFHost.rtCfg`) and the machine-level CPI (`CpiGlue.rtCpi`), from `Serial.image`, and ends
-with the runtime's deserialization of the image. This tests the syscall host, the C-ABI decoder
-and the CPI glue on real sBPF memory, and also tests the machine itself on compiler output. It
-takes about 10-15 s per puppet vector. Known machine-level gaps:
-* A memory fault leaves `ecode = 0` (ProgramFailedToComplete). Agave maps a fault inside account
-  data to AccountDataTooSmall, InvalidRealloc, ReadonlyDataModified or ExternalAccountDataModified.
-  The proposed fix is a fault-code hook in `CfgH`, with `CpiGlue.rtFaultCode` as its host side.
-* No grow-on-store: the machine refuses a store past data_len, so the `pup-grow-*` vectors and
-  `pup-store-past-reserved` fault. That is stricter than Agave by design (`sBPF.Load`).
-* rustc's output contains `callx` (0x8d), which `Isa.Insn` lacks; the harness emits a faulting
-  slot. It is proposed to antt-sbf.
+with the runtime's deserialization of the image. This tests the syscall host, the C-ABI decoder,
+the CPI glue and the fault-code hook on real sBPF memory, and it also tests the machine on
+compiler output (rustc's `callx` included). A vector takes about 5-15 s; nested runs (CPI depth 4-5)
+take about 50 s and need `antt nf --memory-limit 48GiB`.
+
+Result: 174 of 181 vectors and all 10 CU pairs agree. The other 7 are the known D13 class (no
+grow-on-store). The runs found three glue bugs, all fixed:
+* a callee's result was read back over the caller's non-instruction accounts (4942d02);
+* a fault inside account data reported ProgramFailedToComplete instead of Agave's code (now the
+  `faultCode` hook, rt-callx, merged 68f2052);
+* a syscall's refused write (memcpy into a read-only or foreign account) did not use that code
+  (`sBPFHost.rdV`/`wrV` now take the host's fault code).
+
+## End-to-end InsuranceModule (`--fixtures`)
+
+`--fixtures FILE [--program ELF]` runs antt-sbf's harness fixtures (`tools/sbpf/cases/*.json`).
+Every program of a fixture (the InsuranceModule, and the Core it calls) is loaded into LiteSVM.
+For the model, each program's ELF is decoded onto `sBPF.Isa` and registered in
+`Runtime.Machine.runOn`. System and SPL Token run as models (`System.run`, `Spl.transfer` /
+`transferChecked`). Deposit and Withdraw therefore run Ins -> Core -> SPL Token on the machine,
+including PDA-signed CPIs. The model needs PDA hashes as a table, so `seed_hints` supplies
+candidate signer seeds and keeps those whose address is a fixture account. The candidates are a
+tag (`ins_pool`, `buf_pool`, `dvlt`, `pvlt`), an account key, up to two u64 words, and the
+canonical bump. What is compared: status, error code, and every account's lamports, owner, length
+and data checksum. Logs, events and CU are not compared; antt-sbf's harness compares those between
+binaries.
+
+Results (LiteSVM 0.18.4, live mainnet features). Each case runs the Ins ELF named below with the
+Core ELF that its fixture names:
+
+| fixtures | InsuranceModule ELF | Core ELF | agree | success paths |
+|---|---|---|---|---|
+| `ins-cpi-r16.json` (73) | lean r16 `frozen-85709e4/insurance_module.so` (6602dad3…) | `frozen-85709e4/percolator.so` (a79323f1…) | 73/73 | 24 |
+| `ins-cpi-r16.json` (73) | AnTT `insFullElf` at c2eb333 (cc8ab93d…, docs/sBPF.md) | same | 73/73 | 24 |
+| `ins-cpi-up.json` (73) | lean `frozen-5803a0d/insurance_module.so` (3a192ca5…) | `frozen-5803a0d/percolator.so` (642e7ef2…) | 73/73 | 24 |
+| `ins-subset.json` (104, ops 3-5) | lean r16 | — | 104/104 | — |
+
+The success paths are Deposit (Ins → Core → SPL Token, with the owner's signature forwarded),
+Withdraw (Ins → Core signed by the pool PDA, then Core → SPL Token signed by the vault PDA),
+InitPool (three System CPIs signed by the pool PDA), RequestWithdraw and CancelWithdraw. Each
+Deposit or Withdraw vector takes about 50 s.
+
 
 ## Reproduce
 
