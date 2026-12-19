@@ -5,7 +5,7 @@ import os, re, subprocess, sys
 
 src, name, out = sys.argv[1:4]
 antt = os.environ.get("ANTT", "antt")
-r = subprocess.run([antt, "nf", src, name], capture_output=True, text=True)
+r = subprocess.run([antt, "nf", "--whole", src, name], capture_output=True, text=True)
 if r.returncode != 0:
     sys.exit(f"antt nf failed ({r.returncode}):\n{r.stderr}{r.stdout}")
 toks = r.stdout.replace("\n", " ").split("∷")

@@ -82,5 +82,41 @@ case("wd-e-vault-ro", D, wd(1000), over={"vault": {"writable": False}})
 case("wd-e-tokprog", D, wd(1000), metas=["pool", "receipt", "owner", "dex", "mkt", "srcTok", "mint", "vault", "hex:" + "11" * 32, "perc"])
 case("wd-ok-dead-ro", D, wd(1000), over={"mkt": {"owner": "00" * 32}, "dex": {"writable": False}})
 
+# ---- InitPool (op 0), on markets whose insuranceAuth is the pool PDA (made by the Lean Core, pool not created)
+def icase(name, pre, data, metas=None, over=None, drop=None, payer_sig=True):
+    A = pre["accounts"]; over = over or {}
+    accs = []
+    for n, (sg, wr) in (("funder", (payer_sig, True)), ("mkt", (False, False)), ("dex", (False, False)), ("mint", (False, False))):
+        a = A[n]
+        d = {"name": n, "owner": "hex:" + a["owner"], "lamports": a["lamports"], "data": a["data"], "signer": sg, "writable": wr}
+        if n != "funder": d["key"] = "hex:" + a["key"]
+        d.update(over.get(n, {})); accs.append(d)
+    accs.append({"name": "pool", "key": "hex:" + A["pool"]["key"], "owner": "hex:" + "00" * 32, "lamports": 0, "data": "",
+                 "signer": False, "writable": True})
+    m = metas or ["pool", "funder", "mkt", "dex", "mint", "perc", "hex:" + "00" * 32]
+    if drop is not None: m = m[:drop]
+    C.append({"name": name, "data": data.hex(), "accounts": accs, "metas": m,
+              "programs": [{"name": "perc", "path": core, "key": "hex:" + A["perc"]["key"]}],
+              "clock": {"slot": snap["slot2"] + 400, "unix_timestamp": 1700000000}})
+P0, P1 = snap["pre0"], snap["pre100"]
+ini = lambda bump, cd=160, rent=2_500_000, extra=b"": bytes([0, bump]) + u64(cd) + u64(rent) + extra
+icase("init-ok", P0, ini(P0["bump"]))
+icase("init-ok-delay", P1, ini(P1["bump"], extra=u64(100)))
+icase("init-ok-delay-kind0", P1, ini(P1["bump"], extra=u64(100) + b"\x00"))
+icase("init-e-delay-missing", P1, ini(P1["bump"]))
+icase("init-e-bump", P0, ini((P0["bump"] + 255) % 256))
+icase("init-e-short", P0, ini(P0["bump"])[:17])
+icase("init-e-6acc", P0, ini(P0["bump"]), drop=6)
+icase("init-e-alias", P0, ini(P0["bump"]), metas=["pool", "funder", "mkt", "dex", "mint", "perc", "mkt"])
+icase("init-e-sysprog", P0, ini(P0["bump"]), metas=["pool", "funder", "mkt", "dex", "mint", "perc", "hex:" + "33" * 32])
+icase("init-e-payer-nosig", P0, ini(P0["bump"]), payer_sig=False)
+icase("init-e-rent", P0, ini(P0["bump"], rent=2_060_159))
+icase("init-e-cooldown", P0, ini(P0["bump"], cd=1_512_001))
+icase("init-e-kind", P1, ini(P1["bump"], extra=u64(100) + b"\x02"))
+icase("init-e-kind-buf-auth", P1, ini(P1["bump"], extra=u64(100) + b"\x01"))
+icase("init-e-authmm", {"accounts": dict(P0["accounts"], pool=P1["accounts"]["pool"])}, ini(P0["bump"]))
+icase("init-e-mkt-foreign", P0, ini(P0["bump"]), over={"mkt": {"owner": "hex:" + "00" * 32}})
+icase("init-e-mintmm", P0, ini(P0["bump"]), metas=["pool", "funder", "mkt", "dex", "hex:" + "44" * 32, "perc", "hex:" + "00" * 32])
+
 json.dump({"features": "mainnet", "cases": C}, open(sys.argv[3], "w"), indent=1)
 print(len(C), "cases")

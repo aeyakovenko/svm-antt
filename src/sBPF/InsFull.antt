@@ -6,7 +6,7 @@ from Prim.Native.Nat use ℕ
 from std.Bool use Bool, true, false
 from std.List use List, [], ◌∷◌
 from std.Path use refl, ◌≡◌
-from svm.sBPF.Prog use Prog, Val, KRef, Seed, sLit, sKey, sFld, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, kLit, oadd, osub, omul, odiv, omod, oand, oor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
+from svm.sBPF.Prog use Prog, Val, KRef, Seed, sVal, sKey, sFld, sIxd, DField, dv, dk, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, kLit, oadd, osub, omul, odiv, omod, oand, oor, oshl, oshr, ceq, clt, cle, cne, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke
 from svm.sBPF.Compile use compile
 from svm.sBPF.Elf use elf
 from svm.sBPF.Examples use seqs, req
@@ -85,7 +85,7 @@ depositL =
   , ite (veq (loc 14) (lit 0)) (set 18 (loc 16)) (ite (vle (loc 15) (loc 16)) (set 18 (loc 15)) (set 18 (loc 16)))
   , wfld 1 8 (lit 128) (loc 18)
   , ite (veq (loc 1) (lit 0)) (set 17 (lit 8)) (set 17 (lit 24))
-  , invoke 9 (coreMetas 2) [ (1, loc 17), (8, loc 4) ] []
+  , invoke 9 (coreMetas 2) [ dv 1 (loc 17), dv 8 (loc 4) ] []
   , log5 (lit 52) (loc 4) (loc 10) (loc 11) (loc 7) ]
 
 unfoldable pub depositP : Prog
@@ -103,8 +103,8 @@ TAG_BUF = 0x6C6F6F705F667562
 
 -- the pool PDA signer: seeds tag, market key, cooldown (pool 8), [delay (pool 152)], bump (pool 4)
 abbrev pub wInvoke : ℕ → Bool → Prog
-wInvoke tag dl = invoke 9 (coreMetas 0) [ (1, loc 19), (8, loc 13) ]
-  (std.Bool.cond dl [ sLit tag, sKey 4, sFld 0 8 8, sFld 0 152 8, sFld 0 4 1 ] [ sLit tag, sKey 4, sFld 0 8 8, sFld 0 4 1 ])
+wInvoke tag dl = invoke 9 (coreMetas 0) [ dv 1 (loc 19), dv 8 (loc 13) ]
+  (std.Bool.cond dl [ sVal (lit tag), sKey 4, sFld 0 8 8, sFld 0 152 8, sFld 0 4 1 ] [ sVal (lit tag), sKey 4, sFld 0 8 8, sFld 0 4 1 ])
 
 abbrev pub withdrawL : List Prog
 withdrawL =
@@ -170,17 +170,75 @@ withdrawL =
 unfoldable pub withdrawP : Prog
 withdrawP = seqs withdrawL
 
--- the entrypoint (InitPool, op 0, not yet)
+-- ---- Op 0 InitPool. Accounts: 0 pool (W, the PDA), 1 payer (S, W), 2 mkt, 3 dex, 4 quoteMint, 5 percProg,
+-- 6 System program. Data [0, bump u8, cooldown u64, rent u64 (, delay u64 (, kind u8))].
+-- Locals: 4 bump, 5 cooldown, 6 rent, 7 delay, 8 kind, 9 marketId, 10 tmp, 19 loop.
+abbrev pub E_INCORRECT_PROGRAM : ℕ
+E_INCORRECT_PROGRAM = 30064771072
+abbrev pub E_ALREADY_INIT : ℕ
+E_ALREADY_INIT = 38654705664
+
+-- the System program instructions, signed by the pool PDA (seeds as lean-svm's writeInsPoolPdaSeedsD)
+abbrev pub iSeeds : ℕ → Bool → List Seed
+iSeeds tag dl = std.Bool.cond dl [ sVal (lit tag), sKey 2, sIxd 2 8, sVal (loc 7), sIxd 1 1 ] [ sVal (lit tag), sKey 2, sIxd 2 8, sIxd 1 1 ]
+
+abbrev pub sysSigned : List DField → Prog
+sysSigned ds = ite (veq (loc 8) (lit 0))
+  (ite (vne (loc 7) (lit 0)) (invoke 6 [ (0, 1, 1) ] ds (iSeeds TAG_INS true)) (invoke 6 [ (0, 1, 1) ] ds (iSeeds TAG_INS false)))
+  (ite (vne (loc 7) (lit 0)) (invoke 6 [ (0, 1, 1) ] ds (iSeeds TAG_BUF true)) (invoke 6 [ (0, 1, 1) ] ds (iSeeds TAG_BUF false)))
+
+abbrev pub initL : List Prog
+initL =
+  [ req (vle (lit 7) nacc) E_KEYS
+  , req (vnot (keq (kKey 1) (kKey 0))) E_ALIAS
+  , req (vnot (vor (keq (kKey 2) (kKey 0)) (keq (kKey 2) (kKey 1)))) E_ALIAS
+  , req (vnot (vor (keq (kKey 3) (kKey 0)) (vor (keq (kKey 3) (kKey 1)) (keq (kKey 3) (kKey 2))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 4) (kKey 0)) (vor (keq (kKey 4) (kKey 1)) (vor (keq (kKey 4) (kKey 2)) (keq (kKey 4) (kKey 3)))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 5) (kKey 0)) (vor (keq (kKey 5) (kKey 1)) (vor (keq (kKey 5) (kKey 2)) (vor (keq (kKey 5) (kKey 3)) (keq (kKey 5) (kKey 4))))))) E_ALIAS
+  , req (vnot (vor (keq (kKey 6) (kKey 0)) (vor (keq (kKey 6) (kKey 1)) (vor (keq (kKey 6) (kKey 2)) (vor (keq (kKey 6) (kKey 3)) (vor (keq (kKey 6) (kKey 4)) (keq (kKey 6) (kKey 5)))))))) E_ALIAS
+  , req (vle (lit 18) ixlen) E_IXDATA
+  , req (signer 1) E_SIG, req (writable 0) E_ACCDATA, req (writable 1) E_ACCDATA
+  , req (keq (kKey 6) (kLit 0)) E_INCORRECT_PROGRAM
+  , req (vnot (signer 0)) E_PARAMS
+  , set 4 (ixd 1 (lit 1)), set 5 (ixd 8 (lit 2)), set 6 (ixd 8 (lit 10))
+  , ite (vle (lit 26) ixlen) (set 7 (ixd 8 (lit 18))) skip
+  , ite (vle (lit 27) ixlen) (set 8 (ixd 1 (lit 26))) skip
+  , req (vle (loc 8) (lit 1)) E_PARAMS, req (vle (loc 5) (lit 1512000)) E_PARAMS
+  , req (vle (loc 7) (lit 1512000)) E_PARAMS, req (vle (lit 2060160) (loc 6)) E_PARAMS
+  , req (keq (kOwner 0) (kKey 6)) E_ALREADY_INIT, req (veq (dlen 0) (lit 0)) E_ALREADY_INIT
+  , req (keq (kOwner 2) (kKey 5)) E_OWNER, req (vle (lit 464) (dlen 2)) E_ACCDATA
+  , req (veq (dat 2 4 (lit 0)) (lit MAGIC_MARKET)) E_MAGIC
+  , set 9 (dat 2 8 (lit 8))
+  , req (keq (kFld 2 16) (kKey 3)) 501
+  , ite (veq (loc 8) (lit 0)) (req (keq (kFld 2 368) (kKey 0)) 506) (req (keq (kFld 2 408) (kKey 0)) 506)
+  , req (keq (kOwner 3) (kKey 5)) E_OWNER, req (vle (lit 136) (dlen 3)) E_ACCDATA
+  , req (veq (dat 3 4 (lit 0)) (lit 1480934480)) E_MAGIC
+  , req (keq (kFld 3 8) (kKey 4)) 503
+  , ite (vlt (lam 0) (loc 6))
+      (seq (set 10 (bin osub (loc 6) (lam 0))) (invoke 6 [ (1, 1, 1), (0, 1, 0) ] [ dv 4 (lit 2), dv 8 (loc 10) ] [])) skip
+  , sysSigned [ dv 4 (lit 8), dv 8 (lit 168) ]
+  , sysSigned [ dv 4 (lit 1), dk kProg ]
+  , loop 21 19 (wfld 0 8 (bin omul (loc 19) (lit 8)) (lit 0))
+  , wfld 0 4 (lit 0) (lit MAGIC_INS_POOL), wfld 0 1 (lit 4) (loc 4), wfld 0 1 (lit 5) (loc 8)
+  , wfld 0 8 (lit 8) (loc 5), wfld 0 8 (lit 16) (lit 0), wfld 0 8 (lit 152) (loc 7), wfld 0 8 (lit 160) (loc 9)
+  , wkey 0 24 (kKey 5), wkey 0 56 (kKey 3), wkey 0 88 (kKey 2), wkey 0 120 (kKey 4)
+  , log5 (lit 51) (loc 5) (loc 4) (loc 7) (lit 0) ]
+
+unfoldable pub initP : Prog
+initP = seqs initL
+
+-- the entrypoint
 unfoldable pub insFull : Prog
 insFull = seqs
   [ req (vle (lit 1) ixlen) E_IXDATA
   , set 0 (ixd 1 (lit 0))
-  , ite (veq (loc 0) (lit 1)) depositP
+  , ite (veq (loc 0) (lit 0)) initP
+      (ite (veq (loc 0) (lit 1)) depositP
       (ite (veq (loc 0) (lit 2)) withdrawP
       (ite (veq (loc 0) (lit 3)) closeP
         (ite (veq (loc 0) (lit 4)) requestP
-          (ite (veq (loc 0) (lit 5)) cancelP (fail E_INSTR))))) ]
+          (ite (veq (loc 0) (lit 5)) cancelP (fail E_INSTR)))))) ]
 
 pub insFullElf : List ℕ
-unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insFull depositP withdrawP closeP cancelP requestP mulDivF svm.sBPF.MulDiv.mulDivP seqs
+unfolding compile svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc svm.sBPF.Compile.lgArg svm.sBPF.Compile.cpInvoke svm.sBPF.Compile.cpMetas svm.sBPF.Compile.cpData svm.sBPF.Compile.cpSeeds svm.sBPF.Compile.dataLen elf svm.sBPF.Elf.text svm.sBPF.Elf.enc insFull initP depositP withdrawP closeP cancelP requestP mulDivF svm.sBPF.MulDiv.mulDivP seqs
 insFullElf = elf (compile insFull)

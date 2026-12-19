@@ -14,7 +14,7 @@ from native.Bool use eqb
 from std.Bool use cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.sBPF.Isa use Insn, Src, Cnd, reg, imm, alu64, lddw, lddw2, ldx, stx, st, ja, jmp, syscall, exit, Cnd, jeq, jne, jgt, jge, jlt, jle, aadd, asub, amul, adiv, amod, aand, aor, axor, alsh, ashr, amov
-from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, kLit, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke, Seed, sLit, sKey, sFld, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
+from svm.sBPF.Prog use Op, KRef, Val, Prog, oadd, osub, omul, odiv, omod, oand, oor, oxor, oshl, oshr, ceq, cne, clt, cle, kKey, kOwner, kProg, kFld, kIxd, kLit, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock, log5, invoke, Seed, sVal, sKey, sFld, sIxd, DField, dv, dk, E_IXDATA, E_SMALL, E_KEYS, E_IMMUTABLE
 
 from svm.sBPF.Host use H_CLOCK, H_LOG64, H_INVOKE
 
@@ -173,25 +173,30 @@ unfoldable pub cpMetas : ℕ → List (ℕ × ℕ × ℕ) → List Insn
 cpMetas j [] = []
 cpMetas j ((i, w, g) ∷ ms) = cpMeta j i w g ++ cpMetas (suc j) ms
 
-unfoldable pub dataLen : List (ℕ × Val) → ℕ
+unfoldable pub dataLen : List DField → ℕ
 dataLen [] = 0
-dataLen ((w, v) ∷ ds) = w + dataLen ds
+dataLen (dv w v ∷ ds) = w + dataLen ds
+dataLen (dk r ∷ ds) = 32 + dataLen ds
 
-unfoldable pub cpData : ℕ → List (ℕ × Val) → List Insn
+unfoldable pub cpData : ℕ → List DField → List Insn
 cpData off [] = []
-cpData off ((w, v) ∷ ds) = cv v 0 ++ (stx w 10 1 (fo (DTB + off)) ∷ cpData (off + w) ds)
+cpData off (dv w v ∷ ds) = cv v 0 ++ (stx w 10 1 (fo (DTB + off)) ∷ cpData (off + w) ds)
+cpData off (dk r ∷ ds) = kaddr r ++ ([ ldx 8 3 2 0, stx 8 10 3 (fo (DTB + off)), ldx 8 3 2 8, stx 8 10 3 (fo (DTB + off + 8))
+  , ldx 8 3 2 16, stx 8 10 3 (fo (DTB + off + 16)), ldx 8 3 2 24, stx 8 10 3 (fo (DTB + off + 24)) ] ++ cpData (off + 32) ds)
 
 -- seed k (its slice at SVB + 16 k); literal seeds are stored at SLB + 8 n
 unfoldable pub cpSeeds : ℕ → ℕ → List Seed → List Insn
 cpSeeds k n [] = []
-cpSeeds k n (sLit v ∷ sd) = ldi 3 v ++ (stx 8 10 3 (fo (SLB + 8 * n)) ∷ (faddr 3 (SLB + 8 * n)
+cpSeeds k n (sVal v ∷ sd) = cv v 0 ++ (stx 8 10 1 (fo (SLB + 8 * n)) ∷ (faddr 3 (SLB + 8 * n)
   ++ (stx 8 10 3 (fo (SVB + 16 * k)) ∷ (st 8 10 (fo (SVB + 16 * k + 8)) 8 ∷ cpSeeds (suc k) (suc n) sd))))
+cpSeeds k n (sIxd o w ∷ sd) = ldx 8 2 10 (fo IXDB) ∷ (alu64 aadd 2 (imm o) ∷ (stx 8 10 2 (fo (SVB + 16 * k))
+  ∷ (st 8 10 (fo (SVB + 16 * k + 8)) w ∷ cpSeeds (suc k) n sd)))
 cpSeeds k n (sKey a ∷ sd) = accAddr a ++ (alu64 aadd 2 (imm 8) ∷ (stx 8 10 2 (fo (SVB + 16 * k))
   ∷ (st 8 10 (fo (SVB + 16 * k + 8)) 32 ∷ cpSeeds (suc k) n sd)))
 cpSeeds k n (sFld a o w ∷ sd) = accAddr a ++ (alu64 aadd 2 (imm (88 + o)) ∷ (stx 8 10 2 (fo (SVB + 16 * k))
   ∷ (st 8 10 (fo (SVB + 16 * k + 8)) w ∷ cpSeeds (suc k) n sd)))
 
-unfoldable pub cpInvoke : ℕ → List (ℕ × ℕ × ℕ) → List (ℕ × Val) → List Seed → List Insn
+unfoldable pub cpInvoke : ℕ → List (ℕ × ℕ × ℕ) → List DField → List Seed → List Insn
 cpInvoke pid ms ds sd = cpMetas 0 ms ++ (cpData 0 ds ++ (accAddr pid
   ++ ([ alu64 aadd 2 (imm 8), stx 8 10 2 (fo CPIB) ] ++ (faddr 3 MTB ++ ([ stx 8 10 3 (fo (CPIB + 8)), st 8 10 (fo (CPIB + 16)) (length ms) ]
   ++ (faddr 3 DTB ++ ([ stx 8 10 3 (fo (CPIB + 24)), st 8 10 (fo (CPIB + 32)) (dataLen ds) ]

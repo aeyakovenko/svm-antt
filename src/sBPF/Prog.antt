@@ -59,11 +59,18 @@ pub data Val : Type 0 where
   keq : KRef → KRef → Val     -- 1 if the two 32-byte values are equal, else 0
   bin : Op → Val → Val → Val
 
--- a PDA seed: a u64 literal (8 bytes), an account's key (32), or a field of an account's data
+-- a PDA seed: a value as 8 LE bytes, an account's key (32), a field of an account's data, or bytes of
+-- the instruction data
 pub data Seed : Type 0 where
-  sLit : ℕ → Seed
+  sVal : Val → Seed
   sKey : ℕ → Seed
   sFld : ℕ → ℕ → ℕ → Seed      -- account, offset, width
+  sIxd : ℕ → ℕ → Seed          -- offset, width
+
+-- a field of a CPI's instruction data: a value at a width (1..8), or a 32-byte value
+pub data DField : Type 0 where
+  dv : ℕ → Val → DField
+  dk : KRef → DField
 
 pub data Prog : Type 0 where
   skip : Prog
@@ -79,7 +86,7 @@ pub data Prog : Type 0 where
   log5 : Val → Val → Val → Val → Val → Prog  -- sol_log_64_(a, b, c, d, e): an event; no effect on the state
   -- CPI: callee program (account index), metas (account, writable 0/1, signer 0/1), instruction data
   -- as (width, value) fields, the PDA signer's seeds (empty: no PDA signer)
-  invoke : ℕ → List (ℕ × ℕ × ℕ) → List (ℕ × Val) → List Seed → Prog
+  invoke : ℕ → List (ℕ × ℕ × ℕ) → List DField → List Seed → Prog
 
 -- what a run sees besides the accounts: the instruction and the Clock's unix timestamp
 pub record Env : Type 0 where
@@ -170,9 +177,10 @@ metaKeys ix [] = ok []
 metaKeys ix ((i, w, g) ∷ ms) = bind (accChk ix i) (λ k. bind (metaKeys ix ms) (λ ks. ok (k ∷ ks)))
 
 -- the instruction data: each field little-endian at its width
-unfoldable pub evData : Env → Db → Loc → List (ℕ × Val) → Res (List ℕ)
+unfoldable pub evData : Env → Db → Loc → List DField → Res (List ℕ)
 evData e db l [] = ok []
-evData e db l ((w, v) ∷ ds) = bind (ev e db l v) (λ x. bind (evData e db l ds) (λ bs. ok (std.List.◌++◌ (svm.Bytes.le w x) bs)))
+evData e db l (dv w v ∷ ds) = bind (ev e db l v) (λ x. bind (evData e db l ds) (λ bs. ok (std.List.◌++◌ (svm.Bytes.le w x) bs)))
+evData e db l (dk r ∷ ds) = bind (kref e db r) (λ x. bind (evData e db l ds) (λ bs. ok (std.List.◌++◌ (svm.Bytes.le 32 x) bs)))
 
 unfoldable pub pick : ℕ → List (ℕ × ℕ × ℕ) → List ℕ → List ℕ
 pick f [] ks = []
