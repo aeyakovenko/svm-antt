@@ -196,7 +196,7 @@ them on both binaries with SIMD-0460 on:
 * The one difference: a market account with the right owner and no data. 85709e4 faults (AccountDataTooSmall),
   while percolator-lean dae6a4c (#234, after 85709e4) reads it as a dead market, as percolator-antt's
   model and this program do. Baseline note: frozen-cee92d2 is empty, so 85709e4 is the baseline.
-* ELF: 23,840 B vs 28,056 B (r16) and 27,944 B (upstream ea503af, after #234): 102/104 and 103/104 cases identical.
+* ELF: see "Builds" below (sizes change with the compiler and antt-opt's mulDivF); 102/104 (r16) and 103/104 (upstream ea503af) cases identical.
 * CU (AnTT vs lean): CloseReceipt 1,051 vs 408; CancelWithdraw 553 vs 431; RequestWithdraw 1,368 vs 766
   (64-bit product), about 5,900-6,300 vs 910-940 with a full 128-bit product. The gap is the compiler's
   generality: every data write re-checks writable / owner (a 32-byte compare) / bounds, and CloseReceipt
@@ -329,3 +329,15 @@ CU: InitPool 6.3K vs 4.5K, Deposit 6.9K vs 4.6K, Withdraw 6.2K vs 4.7K.
 `invoke`'s proof plan: an encoding lemma (mine) shows that after the compiled stores, antt-rt's
 `CpiDecode.decodeC` reads the intended request. With `Runtime.CpiGlue.rtCpi-cpiDb` and a link from
 `CpiStep.cpiDb` to `svm.Cpi.invoke` (antt-rt), the host's `sol_invoke_signed_c` is the Prog semantics.
+
+## Builds (reproducible: `tools/sbpf/emit <src> <name> out.so` on a clone of origin/main; the commit is given)
+
+| build | target | commit | size | sha256 |
+|---|---|---|---|---|
+| ops 3-5, plain compile (devnet-tested 42/42) | `src/sBPF/Ins.antt insElf` | f9b6e11 | 23,320 B | 09a84d47… |
+| ops 3-5, plain compile | `src/sBPF/Ins.antt insElf` | c2eb333 | 32,416 B | 20d0d7b1d32f265911eca292d9bbe92a905291a345f19e4c73c44fc5210c7238 |
+| ops 3-5, compileOpt (insOpt-ok) | `src/sBPF/Opt/Pilot.antt insOptElf` | c2eb333 | 17,080 B | 2bdcf484ea0b0bb4af483d8672de0bdec08946b8ee349b1a58c2eb5722896d1b |
+| ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | 1b7af25 | 180,592 B | 74d8793fdfab5d5eeecbb8d2e8d90fe0698700cb87cdd9ed117150cede1ccf45 |
+| ops 0-5 (tested, 0-2 not certified) | `src/sBPF/InsFull.antt insFullElf` | c2eb333 | 181,912 B | cc8ab93d55c72cff04a7f205e92d55551c73f38c54b0bc50cf1d031d9bf28983 |
+
+All the ops 3-5 builds give the same results on the 104 cases. The ops 0-5 builds give the same results on the 73 CPI cases.
