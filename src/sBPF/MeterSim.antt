@@ -1,0 +1,293 @@
+-- THE METER, BY SIMULATION: the metered machine (Machine.rtCfgM: 1 CU per instruction on HS.cu) runs as
+-- the unmetered one (rtCfg) with the meter d instructions lower, while the meter lasts; it faults early
+-- only where the unmetered run ends with less than its instruction count left, or faults itself.
+-- The host's part (HostLaw): a syscall on a lower meter answers as on the higher one, the meter
+-- lowered alike, or refuses.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.sBPF.Isa use Insn, Cfg, St, CfgH, StH, Stat, running, halted, faulted, SysRes, sysOk, sysErr, step, run, fetch, exec, Mem
+from svm.Runtime.sBPFHost use RtH, rtCfg, rtHostC
+from svm.Runtime.Machine use rtCfgM
+from svm.sBPF.Lift use up, dn
+
+-- the meter d lower
+abbrev pub hdn : RtH → ℕ → RtH
+hdn h d = record h { hs = record h.hs { cu = h.hs.cu - d } }
+
+abbrev pub sdn : StH RtH → ℕ → StH RtH
+sdn s d = up (dn s) (hdn s.hs d)
+
+-- the reference machine of a host state: its region table and fault codes (its host is never asked)
+abbrev pub C1h : List Insn → List ℕ → RtH → Cfg
+C1h code ro h = record { code = code; ro = ro; tick = λ u. some u; inOk = λ u. h.inOk; host = λ n rs m u. sysErr 0; faultCode = λ u a w b. h.fault h.acc a w b }
+
+unfoldable pub isSys : Insn → Bool
+isSys (svm.sBPF.Isa.syscall n) = true
+isSys i = false
+
+pub setOptE-up : (t : St) (h : RtH) (d e : ℕ) (x : Option ℕ) → svm.sBPF.Isa.setOptE (up t h) d e x ≡ up (svm.sBPF.Isa.setOptE t d e x) h
+unfolding svm.sBPF.Isa.setOptE
+setOptE-up t h d e (some v) = refl
+setOptE-up t h d e none = refl
+
+pub memOptE-up : (t : St) (h : RtH) (e : ℕ) (x : Option Mem) → svm.sBPF.Isa.memOptE (up t h) e x ≡ up (svm.sBPF.Isa.memOptE t e x) h
+unfolding svm.sBPF.Isa.memOptE
+memOptE-up t h e (some m) = refl
+memOptE-up t h e none = refl
+
+-- an instruction other than a syscall: the host state rides along untouched
+pub exec-up : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (t : St) (h : RtH) (i : Insn) → isSys i ≡ false
+  → exec (rtCfg S code ro) (up t h) i ≡ up (exec (C1h code ro h) t i) h
+unfolding exec isSys svm.sBPF.Isa.fault
+exec-up S code ro t h (svm.sBPF.Isa.alu64 op d src) e = svm.sBPF.Lift.setOpt-u t h d _
+exec-up S code ro t h (svm.sBPF.Isa.alu32 op d src) e = svm.sBPF.Lift.setOpt-u t h d _
+exec-up S code ro t h (svm.sBPF.Isa.lddw d v) e = refl
+exec-up S code ro t h (svm.sBPF.Isa.lddw2 v) e = refl
+exec-up S code ro t h (svm.sBPF.Isa.ldx w d b off) e =
+  rw (svm.sBPF.Lift.load-u (C1h code ro h) (rtCfg S code ro) h refl (λ o w2 st. refl) t.mem w (svm.sBPF.Isa.wadd (t.regs b) (svm.sBPF.Isa.sext16 off))) (setOptE-up t h d _ _)
+exec-up S code ro t h (svm.sBPF.Isa.stx w b r off) e =
+  rw (svm.sBPF.Lift.store-u (C1h code ro h) (rtCfg S code ro) h (λ o w2 st. refl) t.mem w (svm.sBPF.Isa.wadd (t.regs b) (svm.sBPF.Isa.sext16 off)) (t.regs r)) (memOptE-up t h _ _)
+exec-up S code ro t h (svm.sBPF.Isa.st w b off i) e =
+  rw (svm.sBPF.Lift.store-u (C1h code ro h) (rtCfg S code ro) h (λ o w2 st. refl) t.mem w (svm.sBPF.Isa.wadd (t.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i)) (memOptE-up t h _ _)
+exec-up S code ro t h (svm.sBPF.Isa.ja off) e = svm.sBPF.Lift.goto-u t h _
+exec-up S code ro t h (svm.sBPF.Isa.jmp k d src off) e = svm.sBPF.Lift.branch-u t h _ off
+exec-up S code ro t h (svm.sBPF.Isa.jmp32 k d src off) e = svm.sBPF.Lift.branch-u t h _ off
+exec-up S code ro t h (svm.sBPF.Isa.call i) e = svm.sBPF.Lift.callTo-u t h _
+exec-up S code ro t h (svm.sBPF.Isa.callx d) e = svm.sBPF.Lift.callTo-u t h _
+exec-up S code ro t h svm.sBPF.Isa.exit e = svm.sBPF.Lift.ret-u t h t.frames
+exec-up S code ro t h (svm.sBPF.Isa.syscall n) e = absurd (svm.sBPF.CorrectI.ff (sym e))
+
+-- ---- the host's part: on a meter d lower a syscall answers alike (the meter d lower) or refuses;
+-- answering, it never raises the meter and keeps P
+unfoldable pub HLr : (RtH → Type 0) → SysRes RtH → SysRes RtH → RtH → ℕ → Type 0
+HLr P (sysOk r m' h') R' h d = (h'.hs.cu ≤ h.hs.cu) × P h'
+  × (((d ≤ h'.hs.cu) × (R' ≡ sysOk r m' (hdn h' d))) ⊎ ((h'.hs.cu < d) × (e : ℕ) × (R' ≡ sysErr e)))
+HLr P (sysErr e) R' h d = (e' : ℕ) × (R' ≡ sysErr e')
+
+abbrev pub HostLaw : svm.Runtime.Pda.Sha → List ℕ → (ℕ → Bool) → (RtH → Type 0) → Type 0
+HostLaw S ro A P = (n : ℕ) (rs : ℕ → ℕ) (m : Mem) (h : RtH) (d : ℕ) → A n ≡ true → P h → d ≤ h.hs.cu
+  → HLr P (rtHostC S ro n rs m h) (rtHostC S ro n rs m (hdn h d)) h d
+
+-- the code's syscalls are among A
+abbrev pub SysIn : List Insn → (ℕ → Bool) → Type 0
+SysIn code A = (p n : ℕ) → fetch code p ≡ some (svm.sBPF.Isa.syscall n) → A n ≡ true
+
+pub up-dn : (s : StH RtH) → up (dn s) s.hs ≡ s
+up-dn s = refl
+
+pub stepC-run : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (s : StH RtH) (i : Insn) → s.stat ≡ running → fetch code s.pc ≡ some i
+  → step (rtCfg S code ro) s ≡ exec (rtCfg S code ro) s i
+stepC-run S code ro s i r f = svm.sBPF.Hoare.step-exec (rtCfg S code ro) s i (λ u. refl) r f
+
+pub load-MC : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (h : RtH) (m : Mem) (w a : ℕ)
+  → svm.sBPF.Isa.load (rtCfgM S code ro) h m w a ≡ svm.sBPF.Isa.load (rtCfg S code ro) h m w a
+unfolding svm.sBPF.Isa.load
+load-MC S code ro h m w a = go (a / 4294967296) refl
+  where
+    go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.load (rtCfgM S code ro) h m w a ≡ svm.sBPF.Isa.load (rtCfg S code ro) h m w a
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e refl
+    go (suc (suc (suc zero))) e = rw e refl
+    go (suc (suc (suc (suc zero)))) e = rw e refl
+    go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+pub store-MC : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (h : RtH) (m : Mem) (w a v : ℕ)
+  → svm.sBPF.Isa.store (rtCfgM S code ro) h m w a v ≡ svm.sBPF.Isa.store (rtCfg S code ro) h m w a v
+unfolding svm.sBPF.Isa.store
+store-MC S code ro h m w a v = go (a / 4294967296) refl
+  where
+    go : (r : ℕ) → a / 4294967296 ≡ r → svm.sBPF.Isa.store (rtCfgM S code ro) h m w a v ≡ svm.sBPF.Isa.store (rtCfg S code ro) h m w a v
+    go zero e = rw e refl
+    go (suc zero) e = rw e refl
+    go (suc (suc zero)) e = rw e refl
+    go (suc (suc (suc zero))) e = rw e refl
+    go (suc (suc (suc (suc zero)))) e = rw e refl
+    go (suc (suc (suc (suc (suc k))))) e = rw e refl
+
+-- the meter is charged by `step`; an instruction executes alike on both machines
+pub exec-MC : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (x : StH RtH) (i : Insn) → exec (rtCfgM S code ro) x i ≡ exec (rtCfg S code ro) x i
+unfolding exec
+exec-MC S code ro x (svm.sBPF.Isa.alu64 op d src) = refl
+exec-MC S code ro x (svm.sBPF.Isa.alu32 op d src) = refl
+exec-MC S code ro x (svm.sBPF.Isa.lddw d v) = refl
+exec-MC S code ro x (svm.sBPF.Isa.lddw2 v) = refl
+exec-MC S code ro x (svm.sBPF.Isa.ldx w d b off) = rw (load-MC S code ro x.hs x.mem w (svm.sBPF.Isa.wadd (x.regs b) (svm.sBPF.Isa.sext16 off))) refl
+exec-MC S code ro x (svm.sBPF.Isa.stx w b r off) = rw (store-MC S code ro x.hs x.mem w (svm.sBPF.Isa.wadd (x.regs b) (svm.sBPF.Isa.sext16 off)) (x.regs r)) refl
+exec-MC S code ro x (svm.sBPF.Isa.st w b off i) = rw (store-MC S code ro x.hs x.mem w (svm.sBPF.Isa.wadd (x.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i)) refl
+exec-MC S code ro x (svm.sBPF.Isa.ja off) = refl
+exec-MC S code ro x (svm.sBPF.Isa.jmp k d src off) = refl
+exec-MC S code ro x (svm.sBPF.Isa.jmp32 k d src off) = refl
+exec-MC S code ro x (svm.sBPF.Isa.call i) = refl
+exec-MC S code ro x (svm.sBPF.Isa.callx d) = refl
+exec-MC S code ro x svm.sBPF.Isa.exit = refl
+exec-MC S code ro x (svm.sBPF.Isa.syscall n) = refl
+
+pub stepM-on : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (s : StH RtH) (d : ℕ) (i : Insn) → s.stat ≡ running → fetch code s.pc ≡ some i
+  → eqb (s.hs.hs.cu - d) 0 ≡ false → step (rtCfgM S code ro) (sdn s d) ≡ exec (rtCfg S code ro) (sdn s (d + 1)) i
+unfolding step
+stepM-on S code ro s d i r f z =
+  let e : s.hs.hs.cu - d - 1 ≡ s.hs.hs.cu - (d + 1) = omega in
+  rw (r, f, z) (exec-MC S code ro _ i ∙ ap (λ c. exec (rtCfg S code ro)
+    (record { pc = s.pc; regs = s.regs; mem = s.mem; frames = s.frames; stat = running; hs = record s.hs { hs = record s.hs.hs { cu = c } }; ecode = s.ecode }) i) e)
+
+pub stepM-out : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (s : StH RtH) (d : ℕ) (i : Insn) → s.stat ≡ running → fetch code s.pc ≡ some i
+  → eqb (s.hs.hs.cu - d) 0 ≡ true → (step (rtCfgM S code ro) (sdn s d)).stat ≡ faulted
+unfolding step
+stepM-out S code ro s d i r f z = rw (r, f, z) refl
+
+pub step-none : (c : CfgH RtH) (s : StH RtH) → s.stat ≡ running → fetch c.code s.pc ≡ none → step c s ≡ record s { stat = faulted }
+unfolding step
+step-none c s r f = rw (r, f) refl
+
+pub sys-of : (i : Insn) → isSys i ≡ true → (n : ℕ) × (i ≡ svm.sBPF.Isa.syscall n)
+unfolding isSys
+sys-of (svm.sBPF.Isa.syscall n) e = (n, refl)
+sys-of (svm.sBPF.Isa.alu64 op d src) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.alu32 op d src) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.lddw d v) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.lddw2 v) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.ldx w d b off) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.stx w b r off) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.st w b off i) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.ja off) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.jmp k d src off) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.jmp32 k d src off) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.call i) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of (svm.sBPF.Isa.callx d) e = absurd (svm.sBPF.CorrectI.ff e)
+sys-of svm.sBPF.Isa.exit e = absurd (svm.sBPF.CorrectI.ff e)
+
+pub sysRet-dn : (s : StH RtH) (d r : ℕ) (m : Mem) (h : RtH) → svm.sBPF.Isa.sysRet (sdn s d) (sysOk r m (hdn h d)) ≡ sdn (svm.sBPF.Isa.sysRet s (sysOk r m h)) d
+unfolding svm.sBPF.Isa.sysRet
+sysRet-dn s d r m h = refl
+
+pub sysRet-err : (s : StH RtH) (e : ℕ) → (svm.sBPF.Isa.sysRet s (sysErr e)).stat ≡ faulted
+unfolding svm.sBPF.Isa.sysRet
+sysRet-err s e = refl
+
+-- ---- ONE STEP
+abbrev pub R1 : svm.Runtime.Pda.Sha → List Insn → List ℕ → StH RtH → ℕ → Type 0
+R1 S code ro s d =
+  ((δ : ℕ) × (δ ≤ 1) × (step (rtCfgM S code ro) (sdn s d) ≡ sdn (step (rtCfg S code ro) s) (d + δ)) × (d + δ ≤ (step (rtCfg S code ro) s).hs.hs.cu))
+  ⊎ (((step (rtCfgM S code ro) (sdn s d)).stat ≡ faulted)
+     × (((step (rtCfg S code ro) s).hs.hs.cu < 1 + d) ⊎ ((step (rtCfg S code ro) s).stat ≡ faulted)))
+
+-- the unmetered step never raises the meter and keeps P
+pub step-keep : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (A : ℕ → Bool) (P : RtH → Type 0) → HostLaw S ro A P → SysIn code A
+  → (s : StH RtH) → P s.hs → ((step (rtCfg S code ro) s).hs.hs.cu ≤ s.hs.hs.cu) × P (step (rtCfg S code ro) s).hs
+unfolding svm.sBPF.Isa.sysRet HLr svm.sBPF.StepB.isRunS
+step-keep S code ro A P L si s p = go s.stat refl (fetch code s.pc) refl
+  where
+    go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → fetch code s.pc ≡ o
+      → ((step (rtCfg S code ro) s).hs.hs.cu ≤ s.hs.hs.cu) × P (step (rtCfg S code ro) s).hs
+    go halted e o f = rw (svm.sBPF.StepB.step-still (rtCfg S code ro) s (rw e refl)) (omega, p)
+    go faulted e o f = rw (svm.sBPF.StepB.step-still (rtCfg S code ro) s (rw e refl)) (omega, p)
+    go running e none f = rw (step-none (rtCfg S code ro) s e f) (omega, p)
+    go running e (some i) f = rw (stepC-run S code ro s i e f) (go2 i f (isSys i) refl)
+      where
+        go2 : (i : Insn) → fetch code s.pc ≡ some i → (b : Bool) → isSys i ≡ b
+          → ((exec (rtCfg S code ro) s i).hs.hs.cu ≤ s.hs.hs.cu) × P (exec (rtCfg S code ro) s i).hs
+        go2 i f false b = rw (exec-up S code ro (dn s) s.hs i b) (omega, p)
+        go2 i f true b =
+          let q = sys-of i b in
+          rw q.1 (go3 q.0 (rw q.1 at f) (rtHostC S ro q.0 s.regs s.mem s.hs) refl)
+          where
+            go3 : (n : ℕ) → fetch code s.pc ≡ some (svm.sBPF.Isa.syscall n) → (R : SysRes RtH) → rtHostC S ro n s.regs s.mem s.hs ≡ R
+              → ((exec (rtCfg S code ro) s (svm.sBPF.Isa.syscall n)).hs.hs.cu ≤ s.hs.hs.cu) × P (exec (rtCfg S code ro) s (svm.sBPF.Isa.syscall n)).hs
+            go3 n fn (sysOk r m h') eR = let l = rw eR at (L n s.regs s.mem s.hs 0 (si s.pc n fn) p omega) in unfold exec in rw eR (l.0, l.1)
+            go3 n fn (sysErr e2) eR = unfold exec in rw eR (omega, p)
+
+pub sdn-0 : (s : StH RtH) (d : ℕ) → sdn s d ≡ sdn s (d + 0)
+sdn-0 s d = ap (sdn s) omega
+
+pub sim1 : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (A : ℕ → Bool) (P : RtH → Type 0) → HostLaw S ro A P → SysIn code A
+  → (s : StH RtH) (d : ℕ) → P s.hs → d ≤ s.hs.hs.cu → R1 S code ro s d
+unfolding svm.sBPF.Isa.sysRet HLr svm.sBPF.StepB.isRunS
+sim1 S code ro A P L si s d p dl = go s.stat refl (fetch code s.pc) refl
+  where
+    go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → fetch code s.pc ≡ o → R1 S code ro s d
+    go halted e o f =
+      let a = svm.sBPF.StepB.step-still (rtCfgM S code ro) (sdn s d) (rw e refl) in
+      let b = svm.sBPF.StepB.step-still (rtCfg S code ro) s (rw e refl) in
+      inl (0, omega, a ∙ sdn-0 s d ∙ ap (λ z. sdn z (d + 0)) (sym b), rw b omega)
+    go faulted e o f =
+      let a = svm.sBPF.StepB.step-still (rtCfgM S code ro) (sdn s d) (rw e refl) in
+      let b = svm.sBPF.StepB.step-still (rtCfg S code ro) s (rw e refl) in
+      inl (0, omega, a ∙ sdn-0 s d ∙ ap (λ z. sdn z (d + 0)) (sym b), rw b omega)
+    go running e none f =
+      let a = step-none (rtCfgM S code ro) (sdn s d) e f in
+      let b = step-none (rtCfg S code ro) s e f in
+      inl (0, omega, a ∙ ap (λ k. sdn (record s { stat = faulted }) k) (let z : d ≡ d + 0 = omega in z) ∙ ap (λ z. sdn z (d + 0)) (sym b), rw b omega)
+    go running e (some i) f = svm.sBPF.StepB.bcase (eqb (s.hs.hs.cu - d) 0)
+      (λ z. let k = step-keep S code ro A P L si s p in
+        inr (stepM-out S code ro s d i e f z, inl (omega (k.0, (eqb-eq-true_iff _ _).0 z))))
+      (λ z. let a = stepM-on S code ro s d i e f z in
+        let b = stepC-run S code ro s i e f in
+        let nz : d + 1 ≤ s.hs.hs.cu = omega (dl, (eqb-eq-false_iff _ _).0 z) in
+        go2 i f a b nz (isSys i) refl)
+      where
+        go2 : (i : Insn) → fetch code s.pc ≡ some i
+          → step (rtCfgM S code ro) (sdn s d) ≡ exec (rtCfg S code ro) (sdn s (d + 1)) i
+          → step (rtCfg S code ro) s ≡ exec (rtCfg S code ro) s i → d + 1 ≤ s.hs.hs.cu
+          → (b : Bool) → isSys i ≡ b → R1 S code ro s d
+        go2 i f a b nz false q =
+          let x1 = exec-up S code ro (dn s) (hdn s.hs (d + 1)) i q in
+          let x2 = exec-up S code ro (dn s) s.hs i q in
+          inl (1, omega, a ∙ x1 ∙ ap (λ z. sdn z (d + 1)) (sym (b ∙ x2)), rw (b ∙ x2) nz)
+        go2 i f a b nz true q =
+          let w = sys-of i q in
+          go3 w.0 (rw w.1 at f) (rw w.1 at a) (rw w.1 at b) (rtHostC S ro w.0 s.regs s.mem s.hs) refl
+          where
+            go3 : (n : ℕ) → fetch code s.pc ≡ some (svm.sBPF.Isa.syscall n)
+              → step (rtCfgM S code ro) (sdn s d) ≡ exec (rtCfg S code ro) (sdn s (d + 1)) (svm.sBPF.Isa.syscall n)
+              → step (rtCfg S code ro) s ≡ exec (rtCfg S code ro) s (svm.sBPF.Isa.syscall n)
+              → (R : SysRes RtH) → rtHostC S ro n s.regs s.mem s.hs ≡ R → R1 S code ro s d
+            go3 n fn a b (sysOk r m h') eR =
+              let l = rw eR at (L n s.regs s.mem s.hs (d + 1) (si s.pc n fn) p nz) in
+              let bC : step (rtCfg S code ro) s ≡ svm.sBPF.Isa.sysRet s (sysOk r m h') = b ∙ unfold exec in rw eR refl in
+              elim l.2
+                [ inl y ↦ inl (1, omega, a ∙ (unfold exec in rw y.1 (sysRet-dn s (d + 1) r m h')) ∙ ap (λ z. sdn z (d + 1)) (sym bC), rw bC y.0)
+                | inr y ↦ inr (rw a (unfold exec in rw y.2 (sysRet-err (sdn s (d + 1)) y.1)), inl (rw bC (omega y.0))) ]
+            go3 n fn a b (sysErr e2) eR =
+              let l = rw eR at (L n s.regs s.mem s.hs (d + 1) (si s.pc n fn) p nz) in
+              inr (rw a (unfold exec in rw l.1 (sysRet-err (sdn s (d + 1)) l.0)), inr (rw b (unfold exec in rw eR (sysRet-err s e2))))
+
+pub run-keep : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (A : ℕ → Bool) (P : RtH → Type 0) → HostLaw S ro A P → SysIn code A
+  → (n : ℕ) (s : StH RtH) → P s.hs → ((run (rtCfg S code ro) n s).hs.hs.cu ≤ s.hs.hs.cu) × P (run (rtCfg S code ro) n s).hs
+unfolding run
+run-keep S code ro A P L si zero s p = (omega, p)
+run-keep S code ro A P L si (suc n) s p =
+  let k = step-keep S code ro A P L si s p in
+  let r = run-keep S code ro A P L si n (step (rtCfg S code ro) s) k.1 in
+  (omega (r.0, k.0), r.1)
+
+-- ---- THE RUN: the metered run from the meter d lower is the unmetered run k ≤ n lower still, or it
+-- faults where the unmetered run ends with less than n + d left, or faults too
+abbrev pub RN : svm.Runtime.Pda.Sha → List Insn → List ℕ → ℕ → StH RtH → ℕ → Type 0
+RN S code ro n s d =
+  ((k : ℕ) × (k ≤ n) × (run (rtCfgM S code ro) n (sdn s d) ≡ sdn (run (rtCfg S code ro) n s) (d + k)))
+  ⊎ (((run (rtCfgM S code ro) n (sdn s d)).stat ≡ faulted)
+     × (((run (rtCfg S code ro) n s).hs.hs.cu < n + d) ⊎ ((run (rtCfg S code ro) n s).stat ≡ faulted)))
+
+pub simN : (S : svm.Runtime.Pda.Sha) (code : List Insn) (ro : List ℕ) (A : ℕ → Bool) (P : RtH → Type 0) → HostLaw S ro A P → SysIn code A
+  → (n : ℕ) (s : StH RtH) (d : ℕ) → P s.hs → d ≤ s.hs.hs.cu → RN S code ro n s d
+unfolding run
+simN S code ro A P L si zero s d p dl = inl (0, omega, sdn-0 s d)
+simN S code ro A P L si (suc n) s d p dl =
+  let k1 = step-keep S code ro A P L si s p in
+  go (sim1 S code ro A P L si s d p dl) k1 (λ d2 dl2. simN S code ro A P L si n (step (rtCfg S code ro) s) d2 k1.1 dl2)
+  where
+    go : R1 S code ro s d → ((step (rtCfg S code ro) s).hs.hs.cu ≤ s.hs.hs.cu) × P (step (rtCfg S code ro) s).hs
+      → ((d2 : ℕ) → d2 ≤ (step (rtCfg S code ro) s).hs.hs.cu → RN S code ro n (step (rtCfg S code ro) s) d2) → RN S code ro (suc n) s d
+    go (inl (dt, le, e1, dl1)) k1 ih = elim (ih (d + dt) dl1)
+      [ inl q ↦ inl (dt + q.0, omega (le, q.1), ap (run (rtCfgM S code ro) n) e1 ∙ q.2 ∙ ap (sdn (run (rtCfg S code ro) n (step (rtCfg S code ro) s))) omega)
+      | inr q ↦ inr (rw e1 q.0, elim q.1 [ inl c ↦ inl (omega (c, le)) | inr c ↦ inr c ]) ]
+    go (inr (f, c)) k1 ih =
+      inr (svm.sBPF.Lift.run-fst (rtCfgM S code ro) n _ f,
+           elim c [ inl c1 ↦ inl (omega (c1, (run-keep S code ro A P L si n (step (rtCfg S code ro) s) k1.1).0))
+                  | inr c2 ↦ inr (svm.sBPF.Lift.run-fst (rtCfg S code ro) n _ c2) ])

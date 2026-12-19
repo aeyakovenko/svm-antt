@@ -40,4 +40,5 @@ pub mod InsBridgeW
 pub mod Core
 pub mod InsCpi
 pub mod WdStrict
+pub mod MeterSim
 pub mod Meter
