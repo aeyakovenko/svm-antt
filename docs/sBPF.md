@@ -142,15 +142,19 @@ and duplicate stubs).
 
 | module | LOC | | module | LOC |
 |---|---|---|---|---|
-| Isa | 319 | | Hoare | 389 |
+| Isa | 348 | | Hoare | 389 |
 | Load | 57 | | Words | 137 |
 | Prog | 168 | | Layout | 237 |
-| Host | 37 | | Sim | 167 |
+| Host | 40 | | Sim | 167 |
 | Compile | 164 | | Correct | 1175 |
 | Elf | 109 | | CorrectP | 1227 |
 | IsaTest, Examples, Diff | 192 | | Prologue | 706 |
+| Ins (pilot Prog) | 228 | | MulDiv (128-bit mulDiv + proof) | 544 |
+| InsSpec (generated copy) | 261 | | InsBridge | 763 |
+| InsCert | 38 | | Oracle (parked) | 154 |
 
-Whole repository `antt check --no-cache src`: about 4 s.
+Whole repository `antt check --no-cache src`: about 2.5 s (54 modules, ~1630 declarations, including
+antt-rt's Runtime and the Opt modules).
 
 ## Status
 
@@ -212,6 +216,26 @@ The bridge found a bug that testing had missed. CloseReceipt wrote the tombstone
 receipt ends the transaction with 0 lamports, so its data is dropped. It is visible only to later
 instructions of the same transaction. Fixed.
 
-What is not in the chain: the ELF wrapper (`Elf.elf`: instruction encoding, headers). The theorem is over
-`List Insn`. The ELF is trusted and tested: LiteSVM loads it and every case behaves as the model says.
+What is not in the chain:
+* The ELF wrapper (`Elf.elf`: instruction encoding, headers). The theorem is over `List Insn`. The ELF is
+  trusted and tested two ways. LiteSVM loads it and every case behaves as the model says. Its ELF header,
+  program header, section headers and `.shstrtab` are byte-identical to lean-svm's `insurance_module.so`
+  (strict sBPF v3 profile: e_flags 3, one PT_LOAD R+X at 2^32, entry 2^32, `.text` + `.shstrtab`), except
+  the size-dependent fields.
+* Program logs. The Lean binary logs one event per op (`sol_log_64_`: 54 CloseReceipt, 55 RequestWithdraw,
+  56 CancelWithdraw; percolator-cli `events.ts` decodes them). The Contract model has no logs, so neither the
+  bridge nor `abtest` (status, error, accounts) sees them. This program does NOT log them yet. That is a
+  known gap and blocks a byte-for-byte swap.
+
+Tests against the Lean binary (`tools/sbpf/ins-cases`, 100 cases, SIMD-0460 on, LiteSVM 0.18.4):
+* single faults: one per check;
+* 37 double faults, where two checks fail at once and the first in Lean's order must win, so check order is
+  pinned against the binary and not only the model;
+* zero-account cases.
+
+98 behave identically. The two differences are both in the Lean binary:
+* the #234 edge (above), fixed upstream after 85709e4;
+* RequestWithdraw with zero accounts aborts (ProgramFailedToComplete, all 200,000 CU), where percolator-antt's
+  model and this program return NotEnoughAccountKeys. Lean's `peekPoolKind` evaluates `(← dataLen pool)`
+  before its `n >= 1` guard. Both outcomes fail with no state change.
 `ins-certified`'s ops 0-2 return invalidInstruction here; they need CPI.
