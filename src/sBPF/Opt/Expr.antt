@@ -28,7 +28,7 @@ from svm.sBPF.Sim use Ctx, envOf, Rep, Tmp, TOP, MMI, ld-frame, rep-reg, setR-sa
 from svm.sBPF.Prog use Op, Val, Loc, ev, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin
 from svm.sBPF.Compile use cv, opc, ldi, NACCB, IXLENB, TMPB
 from svm.sBPF.Correct use WfX, CfgOk, wfV, isW, Pre, PostV, FailV, RS, XY, cv-ok, and-l, and-r, lt-of, ev-lt, ev-bin, ev-bin-erra, ev-bin-errb, opc-ok, spec-stf, spec-ldf, spec-alu, rs-reg
-from svm.sBPF.Opt.Facts use Fact, FOk, fN, fL, holds, known, known-ok
+from svm.sBPF.Opt.Facts use Fact, FOk, fN, fL, fI, holds, known, known-ok
 
 unfoldable pub simple : Val → Bool
 simple (lit n) = true
@@ -57,8 +57,14 @@ unfoldable pub litOf : Val → ℕ
 litOf (lit n) = n
 litOf v = 0
 
+-- instruction data at a literal offset known in range
+unfoldable pub fastI : List Fact → ℕ → Val → Bool
+fastI F w (lit n) = known F (fI (n + w)) && ltb n 32768
+fastI F w o = false
+
 unfoldable pub cvO : List Fact → Val → ℕ → List Insn
 cvO F (bin op a b) d = cond (simple b) (cvO F a d ++ ldB b) (opG (cvO F a d) (cvO F b (suc d)) d) ++ opc op
+cvO F (ixd w o) d = cond (fastI F w o) (ldx 8 2 10 (61440 + svm.sBPF.Compile.IXDB) ∷ (ldx w 1 2 (litOf o) ∷ [])) (cv (ixd w o) d)
 cvO F (dat i w o) d = cond (fastR F i w o) (hdrF i w (88 + litOf o)) (cv (dat i w o) d)
 cvO F (dlen i) d = cond (known F (fN (suc i))) (hdrF i 8 80) (cv (dlen i) d)
 cvO F (lam i) d = cond (known F (fN (suc i))) (hdrF i 8 72) (cv (lam i) d)
@@ -236,6 +242,40 @@ datF-ok X C db L T d o i w n R wx co il hi ww nl lw h =
                  let e : slotAddr ix db j + (88 + n) ≡ svm.Serial.dataAddr ix db j + n = unfold svm.Serial.dataAddr in omega in e)
                (svm.Serial.rd-data ix db j w n f.0 f.2 (rw f.1 lwd) ∙ ap (λ kk. svm.Account.fld w db kk n) f.1)))))))
 
+-- instruction data at a literal offset known in range: its address, one load
+pub ixdF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o w n : ℕ) (R : St → Type 0) → WfX X → CfgOk X C
+  → isW w ≡ true → n < 32768 → n + w ≤ ixLen X.ix → In C o (ldx 8 2 10 (61440 + svm.sBPF.Compile.IXDB) ∷ (ldx w 1 2 n ∷ []))
+  → Spec C o (ldx 8 2 10 (61440 + svm.sBPF.Compile.IXDB) ∷ (ldx w 1 2 n ∷ [])) (Pre X db L T d) (PostV X db L T d (ixd w (lit n))) R
+ixdF-ok X C db L T d o w n R wx co ww nl lw h =
+  let ix = X.ix in
+  let c0 : List Insn = [ ldx 8 2 10 (61440 + svm.sBPF.Compile.IXDB) ] in
+  let c1 : List Insn = [ ldx w 1 2 n ] in
+  let xo = svm.sBPF.Layout.ixdOff ix X.db0 in
+  spec-seq C o c0 c1 _ (λ t. Pre X db L T d t × (t.regs 2 ≡ MMI + xo)) _ _
+    (spec-ldf X C db L o 2 svm.sBPF.Compile.IXDB _ _ _ omega (in-l C o c0 c1 h) (λ s p.
+       (p.0, ((rep-reg X db L s (suc s.pc) 2 _ (λ z. absurd omega) p.0, p.1), setR-same s.regs 2 _ ∙ p.0.4.5))))
+    (svm.sBPF.Correct.spec-ldin C (o + 1) w 1 2 n _ _ _ (in-r C o c0 c1 h) (λ s p.
+       let li = svm.sBPF.Layout.length-image ix X.db0 in
+       let sm = p.0.0.5 in
+       let ad : xo + n ≡ 8 + length (svm.Serial.slots ix X.db0 0 (nAccs ix)) + (8 + n) = omega in
+       (p.0.0.0, xo, p.1, nl, omega (li, wx.1, lw),
+        rw (p.0.0.3, svm.sBPF.Correct.len-image-eq X db sm) (omega (li, lw)),
+        co _ w false ∙ rw ad (svm.sBPF.Layout.inOk-tr ix X.db0 ix.prog (8 + n) w false (omega lw)),
+        (rep-reg X db L s (suc s.pc) 1 (rd w s.mem.input (xo + n)) (λ z. absurd omega) p.0.0, p.0.1,
+         svm.sBPF.Correct.ev-ixd X db L w (lit n) n (unfold ev in refl)
+           ∙ svm.sBPF.Correct.cond-t (leb (n + w) (ixLen X.ix)) (ok (rd w X.ix.ixd n)) (err svm.sBPF.Prog.E_IXDATA) ((leb-eq-true_iff (n + w) _).1 lw)
+           ∙ ap ok (sym (setR-same s.regs 1 _ ∙ rw (p.0.0.3, ← svm.sBPF.Correct.ixd-eq X db sm) (svm.sBPF.Layout.rd-ixd ix db w n lw)))))))
+
+pub ixdO-ok : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (w : ℕ) (ov : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ)
+  → wfV (ixd w ov) d ≡ true → (c : Bool) → fastI F w ov ≡ c
+  → In C o (cond c (ldx 8 2 10 (61440 + svm.sBPF.Compile.IXDB) ∷ (ldx w 1 2 (litOf ov) ∷ [])) (cv (ixd w ov) d))
+  → Spec C o (cond c (ldx 8 2 10 (61440 + svm.sBPF.Compile.IXDB) ∷ (ldx w 1 2 (litOf ov) ∷ [])) (cv (ixd w ov) d)) (Pre X db L T d) (PostV X db L T d (ixd w ov)) (FailV X db L (ixd w ov))
+unfolding fastI litOf wfV
+ixdO-ok X C F wx co f w (lit n) d o db L T wf true e h =
+  ixdF-ok X C db L T d o w n _ wx co (and-l wf) (lt-of (and-r {a = known F (fI (n + w))} e)) (known-ok X F (fI (n + w)) (and-l e) f) h
+ixdO-ok X C F wx co f w ov d o db L T wf true e h = absurd cc
+ixdO-ok X C F wx co f w ov d o db L T wf false e h = cv-ok X C (ixd w ov) d o wx co wf h db L T
+
 pub hdrO-ok : (X : Ctx) (C : Cfg) (F : List Fact) → WfX X → CfgOk X C → FOk X F → (i w p : ℕ) (v : Val) (d o : ℕ) (db : Db) (L : Loc) (T : ℕ → ℕ)
   → wfV v d ≡ true → i < 64 → p + w ≤ 88 → (c : Bool) → known F (fN (suc i)) ≡ c → In C o (cond c (hdrF i w p) (cv v d))
   → (i < nAccs X.ix → svm.sBPF.Sim.Same X.db0 db → ev (envOf X) db L v ≡ ok (rd w (image X.ix db) (slotAddr X.ix db (svm.sBPF.Correct.fi X i) + p)))
@@ -280,6 +320,7 @@ cvO-ok X C F wx co f (bin op a b) d o wf h db L T =
          (λ t p. p.0)
          (spec-hyp C (o + length Oc) (opc op) _ _ _ ((ev (envOf X) db L a ≡ ok x) × (ev (envOf X) db L b ≡ ok y) × (x < U64) × (y < U64)) (λ fy.
             opc-ok X C db L T d (o + length Oc) op x y (FailV X db L (bin op a b)) fy.2 fy.3 (in-r C o Oc (opc op) h))))))
+cvO-ok X C F wx co f (ixd w ov) d o wf h db L T = ixdO-ok X C F wx co f w ov d o db L T wf (fastI F w ov) refl h
 cvO-ok X C F wx co f (dat i w ov) d o wf h db L T = datO-ok X C F wx co f i w ov d o db L T wf (fastR F i w ov) refl h
 cvO-ok X C F wx co f (dlen i) d o wf h db L T =
   hdrO-ok X C F wx co f i 8 80 (dlen i) d o db L T wf (lt-of wf) omega (known F (fN (suc i))) refl h (λ hi sm.

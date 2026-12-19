@@ -21,6 +21,7 @@ pub data Fact : Type 0 where
   fO : ℕ → Fact            -- account i is owned by the program
   fX : ℕ → Fact            -- account i is not executable
   fL : ℕ → ℕ → Fact        -- account i has at least n data bytes
+  fI : ℕ → Fact            -- the instruction data has at least n bytes
 
 abbrev pub holds : Ctx → Fact → Type 0
 holds X (fN n) = n ≤ nAccs X.ix
@@ -28,6 +29,7 @@ holds X (fW i) = isWritable X.ix i ≡ true
 holds X (fO i) = (X.db0 (key X.ix i)).owner ≡ X.ix.prog
 holds X (fX i) = (X.db0 (key X.ix i)).executable ≡ false
 holds X (fL i n) = n ≤ length (X.db0 (key X.ix i)).bytes
+holds X (fI n) = n ≤ svm.Account.ixLen X.ix
 
 abbrev pub FOk : Ctx → List Fact → Type 0
 FOk X [] = Unit {0}
@@ -44,6 +46,7 @@ imp (fW i) (fW j) = eqb i j
 imp (fO i) (fO j) = eqb i j
 imp (fX i) (fX j) = eqb i j
 imp (fL i n) (fL j m) = eqb i j && leb m n
+imp (fI n) (fI m) = leb m n
 imp a b = false
 
 pub imp-ok : (X : Ctx) (a b : Fact) → imp a b ≡ true → holds X a → holds X b
@@ -56,6 +59,7 @@ imp-ok X (fL i n) (fL j m) h ha =
   let e = (eqb-eq-true_iff i j).0 (svm.sBPF.Correct.and-l h) in
   let z = (leb-eq-true_iff m n).0 (svm.sBPF.Correct.and-r {a = eqb i j} h) in
   rw (sym e) (omega (z, ha))
+imp-ok X (fI n) (fI m) h ha = let z = (leb-eq-true_iff m n).0 h in omega
 imp-ok X a b h ha = absurd cc
 
 unfoldable pub known : List Fact → Fact → Bool
@@ -78,6 +82,7 @@ learn (keq (kOwner i) kProg) = fO i ∷ (fN (suc i) ∷ [])
 learn (bin cle (lit n) nacc) = fN n ∷ []
 learn (bin ceq (dlen i) (lit n)) = fL i n ∷ (fN (suc i) ∷ [])
 learn (bin cle (lit n) (dlen i)) = fL i n ∷ (fN (suc i) ∷ [])
+learn (bin cle (lit n) ixlen) = fI n ∷ []
 learn v = []
 
 pub okN : {a b : ℕ} → ◌≡◌ {A = Res ℕ} (ok a) (ok b) → a ≡ b
@@ -117,6 +122,8 @@ learn-ok X db L (bin cle (lit n) (dlen i)) x sm h hx =
   let en : n ≤ t1.0 = (leb-eq-true_iff n t1.0).0 (b2n-t _ x (okN t1.2) hx) in
   let ln : length (db (key X.ix i)).bytes ≡ t1.0 = ap (λ k. length (db k).bytes) (sym a.1) ∙ okN t2.2 in
   (rw (sym ((sm (key X.ix i)).0), ln) en, (omega a.0, tt))
+learn-ok X db L (bin cle (lit n) ixlen) x sm h hx =
+  let z = (leb-eq-true_iff n (svm.Account.ixLen X.ix)).0 (b2n-t _ x (okN h) hx) in (z, tt)
 learn-ok X db L v x sm h hx = tt
 
 -- ---- what a statement that succeeded establishes (its own checks, not those inside it)
