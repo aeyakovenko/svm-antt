@@ -31,8 +31,8 @@ The pilot instance is `svm.sBPF.Opt.Pilot.insOpt-ok` (InsuranceModule ops 3/4/5)
 | pass | module | what it does | proof | LOC |
 |---|---|---|---|---|
 | O1a | `Opt/Unroll.antt` | Prog → Prog. A `loop n k b` with n ≤ 32 becomes straight-line rounds; round j has the counter replaced by the literal j and literal operations folded, so `8*k` offsets become literals | `exec-unrollP`: from every state, `exec` of the unrolled program equals `exec` of the program | 173 |
-| O1b | `Opt/Facts.antt`, `Opt/Fast.antt` | fact-directed code generation `cpO F p` (below) | `cpO-ok`: the statement of `cp-ok` for `cpO`'s blocks | 186 + 451 |
-| O2 | `Opt/Expr.antt` (+ `Fast`) | expression and branch emitters: `cvO F v d` | `cvO-ok`: the statement of `cv-ok` for `cvO`'s blocks | 361 |
+| O1b | `Opt/Facts.antt`, `Opt/Fast.antt` | fact-directed code generation `cpO F p` (below) | `cpO-ok`: the statement of `cp-ok` for `cpO`'s blocks | 186 + 431 |
+| O2 | `Opt/Expr.antt` (+ `Fast`) | expression and branch emitters: `cvO F v d` | `cvO-ok`: the statement of `cv-ok` for `cvO`'s blocks | 303 |
 | O3 | `Opt/MulDivF.antt` | `mulDivF`: mulDiv with one multiply and one divide when the product fits 64 bits, else `MulDiv.mulDivP` | `mulDivF-ok`: mulDivP's contract (`MDRes`) | 92 |
 | — | `Opt/Pipeline.antt`, `Opt/Pilot.antt` | `compileOpt`, its theorem, the pilot instance | | 32 + 41 |
 
