@@ -107,25 +107,25 @@ spec-one C o c i P Q R h lt f k s e p =
 pub exec-alu64 : (C : Cfg) (s : St) (op : svm.sBPF.Isa.Alu) (d : ℕ) (src : svm.sBPF.Isa.Src) (v : ℕ)
   → svm.sBPF.Isa.alu op (s.regs d) (svm.sBPF.Isa.operand s.regs src) ≡ some v
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.alu64 op d src) ≡ record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs d v }
-unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.setOptE
 exec-alu64 C s op d src v h = rw h refl
 
 pub exec-ldx : (C : Cfg) (s : St) (w d b off v : ℕ)
   → svm.sBPF.Isa.load C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) ≡ some v
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.ldx w d b off) ≡ record s { pc = suc s.pc; regs = svm.sBPF.Isa.setR s.regs d v }
-unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.setOptE
 exec-ldx C s w d b off v h = rw h refl
 
 pub exec-stx : (C : Cfg) (s : St) (w b r off : ℕ) (m : svm.sBPF.Isa.Mem)
   → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (s.regs r) ≡ some m
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = m }
-unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.memOpt
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.memOpt svm.sBPF.Isa.memOptE
 exec-stx C s w b r off m h = rw h refl
 
 pub exec-st : (C : Cfg) (s : St) (w b off i : ℕ) (m : svm.sBPF.Isa.Mem)
   → svm.sBPF.Isa.store C svm.sBPF.Isa.u0 s.mem w (svm.sBPF.Isa.wadd (s.regs b) (svm.sBPF.Isa.sext16 off)) (svm.sBPF.Isa.sext32 i) ≡ some m
   → svm.sBPF.Isa.exec C s (svm.sBPF.Isa.st w b off i) ≡ record s { pc = suc s.pc; mem = m }
-unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.memOpt
+unfolding svm.sBPF.Isa.exec svm.sBPF.Isa.memOpt svm.sBPF.Isa.memOptE
 exec-st C s w b off i m h = rw h refl
 
 pub exec-lddw : (C : Cfg) (s : St) (d v : ℕ)

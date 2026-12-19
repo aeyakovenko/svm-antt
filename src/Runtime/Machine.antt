@@ -19,7 +19,7 @@ from svm.Runtime.Sys use PFC
 from svm.Runtime.Budget use charge
 from std.Bool use ◌&&◌
 from svm.Runtime.sBPFHost use RtH, rtCfg
-from svm.Runtime.CpiGlue use slotOf, regions, rtCpi
+from svm.Runtime.CpiGlue use slotOf, regions, rtCpi, rtFaultCode
 
 pub record Code : Type 0 where
   pub code : List svm.sBPF.Isa.Insn
@@ -47,7 +47,8 @@ runCode S clock c fuel call tx stack cu ix db =
   let rt0 : RtH = record
     { hs = record { cu = cu; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] }
     ; inOk = regions ix db db; acc = db
-    ; cpi = rtCpi S call tx stack c.ro ix db } in
+    ; cpi = rtCpi S call tx stack c.ro ix db
+    ; fault = rtFaultCode ix db } in
   endM ix db (svm.sBPF.Isa.run (rtCfg S c.code c.ro) fuel (record (svm.sBPF.Isa.startH rt0 (svm.Serial.image ix db)) { pc = c.entry }))
 
 -- the registry run: sBPF programs on the machine (`reg`); other programs by a model (`models`:

@@ -7,7 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌
 from native.List use length, replicate
 from std.List use List, [], ◌∷◌, ◌++◌
 from svm.Bytes use le
-from svm.sBPF.Isa use Insn, Alu, Cnd, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, exit, aadd, asub, amul, adiv, aor, aand, alsh, ashr, aneg, amod, axor, amov, asar, jeq, jgt, jge, jset, jne, jsgt, jsge, jlt, jle, jslt, jsle
+from svm.sBPF.Isa use Insn, Alu, Cnd, Src, reg, imm, alu64, alu32, lddw, lddw2, ldx, stx, st, ja, jmp, jmp32, call, syscall, callx, exit, aadd, asub, amul, adiv, aor, aand, alsh, ashr, aneg, amod, axor, amov, asar, jeq, jgt, jge, jset, jne, jsgt, jsge, jlt, jle, jslt, jsle
 
 unfoldable pub aluBase : Alu → ℕ
 aluBase aadd = 0
@@ -76,6 +76,7 @@ enc (jmp32 c d s off) = raw (jmpBase c + 6 + isReg s) d (srcReg s) off (srcImm s
 enc (call i) = raw 133 0 1 0 i
 enc (syscall h) = raw 133 0 0 0 h
 enc exit = raw 149 0 0 0 0
+enc (callx d) = raw 141 d 0 0 0
 
 unfoldable pub text : List Insn → List ℕ
 text [] = []

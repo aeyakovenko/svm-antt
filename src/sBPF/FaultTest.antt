@@ -25,17 +25,17 @@ abbrev inside : List Insn
 inside = [ ldx 8 0 1 104, exit ]
 
 abbrev runSt : List Insn → svm.sBPF.Isa.St
-runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0 }) 4 (start (image ix0 db0))
+runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0 }) 4 (start (image ix0 db0))
 
 abbrev runIt : List Insn → Stat × ℕ
 runIt c = ((runSt c).stat, (runSt c).regs 0)
 
 pub past-faults : (runIt past).0 ≡ faulted
-unfolding run svm.sBPF.Isa.step start svm.sBPF.Isa.fetch svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.load svm.sBPF.Isa.inside svm.sBPF.Isa.wadd svm.sBPF.Isa.sext16 svm.sBPF.Isa.regs0 svm.sBPF.Isa.setR image inOk svm.sBPF.Load.segs svm.sBPF.Load.segsFrom svm.sBPF.Load.anySeg svm.sBPF.Load.inSeg svm.sBPF.Load.changeable svm.Bytes.le svm.Bytes.wr native.List.replicate svm.Serial.slots svm.Serial.slotAt svm.Account.isDup svm.Account.mem svm.Serial.fullSlot svm.Serial.slotHdr svm.Serial.slotTail
+unfolding run svm.sBPF.Isa.step start svm.sBPF.Isa.fetch svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.setOptE svm.sBPF.Isa.memOptE svm.sBPF.Isa.load svm.sBPF.Isa.inside svm.sBPF.Isa.wadd svm.sBPF.Isa.sext16 svm.sBPF.Isa.regs0 svm.sBPF.Isa.setR image inOk svm.sBPF.Load.segs svm.sBPF.Load.segsFrom svm.sBPF.Load.anySeg svm.sBPF.Load.inSeg svm.sBPF.Load.changeable svm.Bytes.le svm.Bytes.wr native.List.replicate svm.Serial.slots svm.Serial.slotAt svm.Account.isDup svm.Account.mem svm.Serial.fullSlot svm.Serial.slotHdr svm.Serial.slotTail
 past-faults = refl
 
 pub inside-halts : runIt inside ≡ (halted, 0)
-unfolding run svm.sBPF.Isa.step start svm.sBPF.Isa.fetch svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.load svm.sBPF.Isa.inside svm.sBPF.Isa.wadd svm.sBPF.Isa.sext16 svm.sBPF.Isa.regs0 svm.sBPF.Isa.setR svm.sBPF.Isa.ret image inOk svm.sBPF.Load.segs svm.sBPF.Load.segsFrom svm.sBPF.Load.anySeg svm.sBPF.Load.inSeg svm.sBPF.Load.changeable svm.Bytes.le svm.Bytes.wr native.List.replicate svm.Serial.slots svm.Serial.slotAt svm.Account.isDup svm.Account.mem svm.Serial.fullSlot svm.Serial.slotHdr svm.Serial.slotTail svm.Bytes.rd svm.Bytes.byte
+unfolding run svm.sBPF.Isa.step start svm.sBPF.Isa.fetch svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.setOptE svm.sBPF.Isa.memOptE svm.sBPF.Isa.load svm.sBPF.Isa.inside svm.sBPF.Isa.wadd svm.sBPF.Isa.sext16 svm.sBPF.Isa.regs0 svm.sBPF.Isa.setR svm.sBPF.Isa.ret image inOk svm.sBPF.Load.segs svm.sBPF.Load.segsFrom svm.sBPF.Load.anySeg svm.sBPF.Load.inSeg svm.sBPF.Load.changeable svm.Bytes.le svm.Bytes.wr native.List.replicate svm.Serial.slots svm.Serial.slotAt svm.Account.isDup svm.Account.mem svm.Serial.fullSlot svm.Serial.slotHdr svm.Serial.slotTail svm.Bytes.rd svm.Bytes.byte
 inside-halts = refl
 
 pub pastElf : List ℕ
