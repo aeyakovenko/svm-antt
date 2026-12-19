@@ -17,7 +17,7 @@
 --      from the INFO's (so a caller that announced a new length in the info, but not in the
 --      header, gets its header length back at its own deserialization: tested, cpi-info-len-*).
 -- Tested against LiteSVM through the difftest puppet (tools/difftest), which calls this function.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌≤◌
 from native.Bool use leb, eqb
 from native.List use length
 from std.Bool use Bool, true, false, cond
@@ -176,3 +176,17 @@ cpiDb-invoke S callee tx stack ix n0 cu rp ret0 db cid ms dat seeds v hc e =
   let cb : callee (cixOf ix cid ms dat) db ≡ ok c8.0 = ap (λ d. callee (cixOf ix cid ms dat) d) d1 ∙ c8.1 in
   let h = hc c8.0 cb in
   unfold svm.Cpi.invoke in rw (cb, h.0, h.1, lv) refl
+
+-- the post-sync succeeds when no writable account grew past its realloc limit, the meter unchanged
+pub syncOut-ok : (n0 : ℕ → ℕ) (ws : List ℕ) (db : Db) (v : View) (ks : List ℕ)
+  → ((k : ℕ) → mem k ws ≡ true → length (db k).bytes ≤ n0 k + MAX_INCREASE) → (v' : View) × (syncOut n0 ws db v ks ≡ ok v') × (v'.cu ≡ v.cu)
+unfolding syncOut
+syncOut-ok n0 ws db v [] h = (v, refl, refl)
+syncOut-ok n0 ws db v (k ∷ ks) h = svm.sBPF.Tail.by-cases (mem k ws)
+  (λ q. let le : leb (length (db k).bytes) (n0 k + MAX_INCREASE) ≡ true = (native.Bool.leb-eq-true_iff _ _).1 (h k q) in
+    svm.sBPF.Tail.by-cases (eqb (length (db k).bytes) (v.ilen k))
+      (λ q2. let r = syncOut-ok n0 ws db (record v { hdr = setO v.hdr k (record (v.hdr k) { lam = (db k).lamports; own = (db k).owner }) }) ks h in
+        (r.0, rw (q, le, q2) r.1, r.2))
+      (λ q2. let r = syncOut-ok n0 ws db (record v { hdr = setO v.hdr k (record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }); ilen = setN v.ilen k (length (db k).bytes) }) ks h in
+        (r.0, rw (q, le, q2) r.1, r.2)))
+  (λ q. let r = syncOut-ok n0 ws db v ks h in (r.0, rw q r.1, r.2))
