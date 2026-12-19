@@ -5,7 +5,33 @@ verified against, written in [AnTT](https://github.com/anthropics/rattle) — th
 Anthropic's Rattle (research preview). It ports the essentials of
 [lean-svm](https://github.com/aeyakovenko/lean-svm) (`LeanSVM/Verify/World.lean` and friends, rev
 `ce3aca1`) and is where the generic lemmas live, so that program proofs
-([percolator-rattle](https://github.com/aeyakovenko/percolator-rattle)) stay short.
+([percolator-antt](https://github.com/aeyakovenko/percolator-antt)) stay short.
+
+## The proof chain: program model → `Prog` → sBPF instructions
+
+This is the guarantee svm-antt provides, and the only one it aims to provide. A program's model says what each
+instruction computes (for example `payout = min(⌊burn·cash/S⌋, cap)`). The chain proves that the sBPF instructions
+the compiler emits compute exactly that: the same result accounts, the same error code. Each link is a checked
+theorem with no axioms.
+
+| # | Link | Theorem (file) | Proved for |
+|---|---|---|---|
+| 1 | **Model = `Prog` program** (the bridge) | per program; e.g. `withdraw-bridge` (percolator-antt `src/Prog/InsBridgeW.antt`), with `withdraw-same` (`src/Bin/Ins.antt`, by `refl`) | each program, once |
+| 2 | **Arithmetic library** | `mulDivP-ok` (`src/sBPF/MulDiv.antt`), `mulDivF-ok` (`src/sBPF/Opt/MulDivF.antt`): the 128-bit multiply-divide written in `Prog` is exactly ⌊x·y/z⌋, or fails exactly on z = 0 / overflow | every use |
+| 3 | **`Prog` → sBPF instructions** (the compiler) | `compile-ok` (`src/sBPF/Prologue.antt`), `compile-ok-full` (`src/sBPF/Tail.antt`, on mainnet's serialized input incl. the SIMD-0449 tail): for every well-formed `Prog` program, the compiled instructions halt with the program's committed accounts imaged in the input region (r0 = 0), or with exactly its error code | **every program, proved once** |
+| 4 | **Optimizer** | `compileOpt-ok` (`src/sBPF/Opt/Pipeline.antt`): same conclusion as `compile-ok`, about the source program | every program |
+| 5 | **Cross-program calls** | `cpi-step` (`src/sBPF/CpiRun.antt`) with `CpiEnc` / `CpiDec` and the runtime's `rtCpi-cpiDb` / `rtCpi-image`: the emitted call sequence performs exactly the `Prog` call's account effects on the Agave runtime model | every program |
+| 6 | **Runtime + compute** | `Lift` / `RtLift`, `Meter.runCodeM-S` (`src/sBPF/Meter.antt`): the run on the Agave runtime model (stateful host, SIMD-0460 region table, syscalls, a 1-CU-per-instruction meter) is the proved run, and it halts within a static budget | every program |
+| 7 | **Composed, per program** | e.g. `withdraw-bytes-world` (percolator-antt `src/Bin/InsCall.antt`): the compiled insurance program, run on the metered machine, halts with exactly what the model world's withdraw produces | each program |
+
+**Trusted base:** the AnTT checker; the sBPF v3 instruction semantics (`src/sBPF/Isa.antt`), the memory-region table
+and serialized-input layout (`Load`, `Serial`), and the syscall answers (`HostOk`) — validated by `tools/difftest`
+against LiteSVM with the live mainnet feature set; the loader placing the ELF's `.text` as the instruction stream.
+The ELF file itself can be compared byte for byte with the compiler's output.
+
+**Status:** links 2–6 are generic. Links 1 and 7 exist for the Percolator InsuranceModule (ops 1–5) in
+[percolator-antt](https://github.com/aeyakovenko/percolator-antt); Core and the other Percolator programs are in
+progress, using the same pattern.
 
 ## What is modeled (slice 1)
 
