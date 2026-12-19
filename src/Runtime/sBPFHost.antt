@@ -136,7 +136,7 @@ rtHostC S ro h rs m st = cond (eqb h H_INVOKE)
 -- the machine configuration of a program: code, rodata, this host; the input permission is read
 -- from the host state
 abbrev pub rtCfg : Sha → List svm.sBPF.Isa.Insn → List ℕ → CfgH RtH
-rtCfg S code ro = record { code = code; ro = ro; inOk = λ st. st.inOk; host = rtHostC S ro; faultCode = λ st a w s. st.fault st.acc a w s }
+rtCfg S code ro = record { code = code; ro = ro; tick = λ st. std.Option.some st; inOk = λ st. st.inOk; host = rtHostC S ro; faultCode = λ st a w s. st.fault st.acc a w s }
 
 -- ---- the Clock syscall meets antt-sbf's `HostOk` shape (svm.sBPF.CorrectP)
 

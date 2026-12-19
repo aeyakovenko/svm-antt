@@ -10,7 +10,7 @@ abbrev noHost : ℕ → (ℕ → ℕ) → Mem → One → SysRes One
 noHost h rs m u = sysErr 0
 
 abbrev cfg : List Insn → Cfg
-cfg code = record { code = code; ro = []; inOk = λ u o w s. true; host = noHost; faultCode = λ u a w s. 0 }
+cfg code = record { code = code; ro = []; inOk = λ u o w s. true; host = noHost; faultCode = λ u a w s. 0; tick = λ u. std.Option.some u }
 
 abbrev outcome : St → Stat × ℕ
 outcome s = (s.stat, s.regs 0)

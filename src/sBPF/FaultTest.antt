@@ -25,7 +25,7 @@ abbrev inside : List Insn
 inside = [ ldx 8 0 1 104, exit ]
 
 abbrev runSt : List Insn → svm.sBPF.Isa.St
-runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0 }) 4 (start (image ix0 db0))
+runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0; faultCode = λ u a w s. 0; tick = λ u. std.Option.some u }) 4 (start (image ix0 db0))
 
 abbrev runIt : List Insn → Stat × ℕ
 runIt c = ((runSt c).stat, (runSt c).regs 0)

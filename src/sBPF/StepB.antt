@@ -136,12 +136,12 @@ abbrev pub FA : List Insn → ℕ → Type 0
 FA cs o = (p : ℕ) (i : Insn) → o ≤ p → fetch cs p ≡ some i → fwdI i ≡ true
 
 mod _ {H : Type 0} where
-  pub step-fw : (C : CfgH H) (o : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o → Fw s (step C s)
+  pub step-fw : (C : CfgH H) (o : ℕ) (s : StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o → Fw s (step C s)
   unfolding step isRunS
-  step-fw C o s r f hp hc = go (fetch C.code s.pc) refl
+  step-fw C o s nt r f hp hc = go (fetch C.code s.pc) refl
     where
       go : (x : Option Insn) → fetch C.code s.pc ≡ x → Fw s (step C s)
-      go (some i) e = rw (svm.sBPF.Hoare.step-exec C s i r e) (exec-fw C s i (hc s.pc i hp e) f)
+      go (some i) e = rw (svm.sBPF.Hoare.step-exec C s i nt r e) (exec-fw C s i (hc s.pc i hp e) f)
       go none e = rw (r, e) (λ z. ffs z)
 
 pub isRunS-t : (x : Stat) → isRunS x ≡ true → x ≡ running
@@ -167,16 +167,16 @@ mod _ {H : Type 0} where
 
 
   -- a run through forward code that is still running moved the pc at least one per step
-  pub run-pc : (C : CfgH H) (o n : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o
+  pub run-pc : (C : CfgH H) (o n : ℕ) (s : StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o
     → isRunS (run C n s).stat ≡ true → (s.pc + n ≤ (run C n s).pc) × ((run C n s).frames ≡ [])
   unfolding run
-  run-pc C o zero s r f hp hc h = (omega, f)
-  run-pc C o (suc n) s r f hp hc h =
+  run-pc C o zero s nt r f hp hc h = (omega, f)
+  run-pc C o (suc n) s nt r f hp hc h =
     let s1 = step C s in
-    let fw = step-fw C o s r f hp hc in
+    let fw = step-fw C o s nt r f hp hc in
     svm.sBPF.Tail.by-cases (isRunS s1.stat)
       (λ q. let w = fw q in
-        let ih = run-pc C o n s1 (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h in
+        let ih = run-pc C o n s1 nt (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h in
         (omega (w.0, ih.0), ih.1))
       (λ q. ffs (sym q ∙ sym (ap (λ t. isRunS t.stat) (run-still C n s1 q)) ∙ h))
 
@@ -245,28 +245,28 @@ mod _ {H : Type 0} where
   exec-halt C s (callx d) r h f = ffs h
   exec-halt C s exit r h f = rw f (λ e. refl)
 
-  pub step-halt : (C : CfgH H) (o : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o → Hp s (step C s)
+  pub step-halt : (C : CfgH H) (o : ℕ) (s : StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o → Hp s (step C s)
   unfolding step stc
-  step-halt C o s r f hp hc = go (fetch C.code s.pc) refl
+  step-halt C o s nt r f hp hc = go (fetch C.code s.pc) refl
     where
       go : (x : Option Insn) → fetch C.code s.pc ≡ x → Hp s (step C s)
-      go (some i) e = rw (svm.sBPF.Hoare.step-exec C s i r e) (exec-halt C s i r (hc s.pc i hp e) f)
+      go (some i) e = rw (svm.sBPF.Hoare.step-exec C s i nt r e) (exec-halt C s i r (hc s.pc i hp e) f)
       go none e = rw (r, e) (λ z. fh z)
 
   -- a run through forward code that halts: its first halt, within one step per pc moved
-  pub run-halt : (C : CfgH H) (o n : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o
+  pub run-halt : (C : CfgH H) (o n : ℕ) (s : StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o
     → (run C n s).stat ≡ halted → (m : ℕ) × (run C m s ≡ run C n s) × (s.pc + m ≤ suc (run C n s).pc)
   unfolding run stc isRunS
-  run-halt C o zero s r f hp hc h = absurd (let z : 0 ≡ 1 = ap stc (sym r ∙ h) in omega z)
-  run-halt C o (suc n) s r f hp hc h =
+  run-halt C o zero s nt r f hp hc h = absurd (let z : 0 ≡ 1 = ap stc (sym r ∙ h) in omega z)
+  run-halt C o (suc n) s nt r f hp hc h =
     let s1 = step C s in
     svm.sBPF.Tail.by-cases (isRunS s1.stat)
-      (λ q. let w = step-fw C o s r f hp hc q in
-        let ih = run-halt C o n s1 (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h in
+      (λ q. let w = step-fw C o s nt r f hp hc q in
+        let ih = run-halt C o n s1 nt (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h in
         (suc ih.0, ih.1, omega (w.0, ih.2)))
       (λ q. let st : run C n s1 ≡ s1 = run-still C n s1 q in
         let hh : s1.stat ≡ halted = sym (ap (λ t. t.stat) st) ∙ h in
-        let pc1 : s1.pc ≡ s.pc = step-halt C o s r f hp hc hh in
+        let pc1 : s1.pc ≡ s.pc = step-halt C o s nt r f hp hc hh in
         (1, sym st, omega (ap (λ t. t.pc) st, pc1)))
 
 pub fetch-take : (cs : List Insn) (N p : ℕ) (i : Insn) → fetch (take N cs) p ≡ some i → fetch cs p ≡ some i
@@ -278,14 +278,14 @@ fetch-take (x ∷ xs) (suc N) (suc p) i e = fetch-take xs N p i e
 
 mod _ {H : Type 0} where
   -- a run on the code truncated after a forward segment that does not fault is the run on the whole code
-  pub trunc-run : (C : CfgH H) (N o n : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc
+  pub trunc-run : (C : CfgH H) (N o n : ℕ) (s : StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc
     → FA (take N C.code) o → ((run (record C { code = take N C.code }) n s).stat ≡ faulted → ⊥)
     → run C n s ≡ run (record C { code = take N C.code }) n s
   unfolding run isRunS stc
-  trunc-run C N o zero s r f hp hc nf = refl
-  trunc-run C N o (suc n) s r f hp hc nf =
+  trunc-run C N o zero s nt r f hp hc nf = refl
+  trunc-run C N o (suc n) s nt r f hp hc nf =
     let Ct = record C { code = take N C.code } in
-    go (λ s' r' f' hp' nf'. trunc-run C N o n s' r' f' hp' hc nf') (fetch Ct.code s.pc) refl
+    go (λ s' r' f' hp' nf'. trunc-run C N o n s' nt r' f' hp' hc nf') (fetch Ct.code s.pc) refl
     where
       go : ((s' : StH H) → s'.stat ≡ running → s'.frames ≡ [] → o ≤ s'.pc → ((run (record C { code = take N C.code }) n s').stat ≡ faulted → ⊥)
              → run C n s' ≡ run (record C { code = take N C.code }) n s')
@@ -293,10 +293,10 @@ mod _ {H : Type 0} where
       go ih (some i) e =
         let Ct = record C { code = take N C.code } in
         let fi : fwdI i ≡ true = hc s.pc i hp e in
-        let same : step C s ≡ step Ct s = svm.sBPF.Hoare.step-exec C s i r (fetch-take C.code N s.pc i e) ∙ sym (exec-code C (take N C.code) s i fi)
-          ∙ sym (svm.sBPF.Hoare.step-exec Ct s i r e) in
+        let same : step C s ≡ step Ct s = svm.sBPF.Hoare.step-exec C s i nt r (fetch-take C.code N s.pc i e) ∙ sym (exec-code C (take N C.code) s i fi)
+          ∙ sym (svm.sBPF.Hoare.step-exec Ct s i nt r e) in
         rw same (svm.sBPF.Tail.by-cases (isRunS (step Ct s).stat)
-          (λ q. let w = step-fw Ct o s r f hp hc q in ih (step Ct s) (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) nf)
+          (λ q. let w = step-fw Ct o s nt r f hp hc q in ih (step Ct s) (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) nf)
           (λ q. rw (run-still C n (step Ct s) q, run-still Ct n (step Ct s) q) refl))
       go ih none e =
         let Ct = record C { code = take N C.code } in
@@ -313,7 +313,7 @@ mod _ {H : Type 0} where
     let lt : p < o + length c = native.Nat.lt_of_lt_of_le (fetch-len (take (o + length c) C.code) p i e) (len-take-le (o + length c) C.code) in
     let j = p - o in
     let ej : o + j ≡ p = omega hp in
-    fetch-fwdC c j i hc (sym (hin j (omega lt)) ∙ ap (fetch C.code) ej ∙ fetch-take C.code (o + length c) p i e)
+    fetch-fwdC c j i hc (sym (hin.0 j (omega lt)) ∙ ap (fetch C.code) ej ∙ fetch-take C.code (o + length c) p i e)
 
   pub fhA : {A : Type 0} → faulted ≡ halted → A
   unfolding stc
@@ -327,17 +327,17 @@ mod _ {H : Type 0} where
       go (some i) e = fetch-len C.code s.pc i e
       go none e = fhA (sym (rw (r, e) refl) ∙ h)
 
-  pub run-halt-len : (C : CfgH H) (o n : ℕ) (s : StH H) → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o
+  pub run-halt-len : (C : CfgH H) (o n : ℕ) (s : StH H) → svm.sBPF.Hoare.NT C → s.stat ≡ running → s.frames ≡ [] → o ≤ s.pc → FA C.code o
     → (run C n s).stat ≡ halted → (run C n s).pc < length C.code
   unfolding run stc isRunS
-  run-halt-len C o zero s r f hp hc h = absurd (let z : 0 ≡ 1 = ap stc (sym r ∙ h) in omega z)
-  run-halt-len C o (suc n) s r f hp hc h =
+  run-halt-len C o zero s nt r f hp hc h = absurd (let z : 0 ≡ 1 = ap stc (sym r ∙ h) in omega z)
+  run-halt-len C o (suc n) s nt r f hp hc h =
     let s1 = step C s in
     svm.sBPF.Tail.by-cases (isRunS s1.stat)
-      (λ q. let w = step-fw C o s r f hp hc q in run-halt-len C o n s1 (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h)
+      (λ q. let w = step-fw C o s nt r f hp hc q in run-halt-len C o n s1 nt (isRunS-t _ q) (w.1 ∙ f) (omega (hp, w.0)) hc h)
       (λ q. let st : run C n s1 ≡ s1 = run-still C n s1 q in
         let hh : s1.stat ≡ halted = sym (ap (λ t. t.stat) st) ∙ h in
-        rw (st, step-halt C o s r f hp hc hh) (step-halt-len C s r hh))
+        rw (st, step-halt C o s nt r f hp hc hh) (step-halt-len C s r hh))
 
   -- ==== A FORWARD SEGMENT'S SPEC, BOUNDED: a Spec proved on the code truncated after the segment, whose
   -- post states are running (at the end) or halted, holds on the whole code within length c steps
@@ -352,6 +352,7 @@ mod _ {H : Type 0} where
     let N = o + length c in
     let Ct = record C { code = take N C.code } in
     let fa : FA (take N C.code) o = fa-trunc C o c hin hc in
+    let nt = hin.1 in
     let ps = hp s p in
     let z = sp s pc p in
     let t = z.0 in
@@ -361,16 +362,16 @@ mod _ {H : Type 0} where
     elim z.2
       [ inl q ↦
           let ir : isRunS t.stat ≡ true = hq t q.1 in
-          let rp = run-pc Ct o n s ps.0 ps.1 (omega pc) fa (rw rn ir) in
+          let rp = run-pc Ct o n s nt ps.0 ps.1 (omega pc) fa (rw rn ir) in
           (t, n, omega (rp.0, ap (λ u. u.pc) rn, q.0, pc),
-           trunc-run C N o n s ps.0 ps.1 (omega pc) fa (λ e. nfo t.stat (inl ir) (rw (sym rn) e)) ∙ rn, inl q)
+           trunc-run C N o n s nt ps.0 ps.1 (omega pc) fa (λ e. nfo t.stat (inl ir) (rw (sym rn) e)) ∙ rn, inl q)
       | inr q ↦
           let hh : t.stat ≡ halted = hr t q in
-          let rh2 = run-halt Ct o n s ps.0 ps.1 (omega pc) fa (rw rn hh) in
-          let lt = run-halt-len Ct o n s ps.0 ps.1 (omega pc) fa (rw rn hh) in
+          let rh2 = run-halt Ct o n s nt ps.0 ps.1 (omega pc) fa (rw rn hh) in
+          let lt = run-halt-len Ct o n s nt ps.0 ps.1 (omega pc) fa (rw rn hh) in
           let tl : length (take N C.code) ≤ N = len-take-le N C.code in
           (t, rh2.0, omega (rh2.2, lt, tl, ap (λ u. u.pc) rn, pc),
-           trunc-run C N o rh2.0 s ps.0 ps.1 (omega pc) fa (λ e. nfo t.stat (inr hh) (rw (sym (rh2.1 ∙ rn)) e)) ∙ rh2.1 ∙ rn, inr q) ]
+           trunc-run C N o rh2.0 s nt ps.0 ps.1 (omega pc) fa (λ e. nfo t.stat (inr hh) (rw (sym (rh2.1 ∙ rn)) e)) ∙ rh2.1 ∙ rn, inr q) ]
     where
       go : (x : Stat) → (isRunS x ≡ true) ⊎ (x ≡ halted) → x ≡ faulted → ⊥
       go x (inl h) e = ffs (sym (ap isRunS e) ∙ h)

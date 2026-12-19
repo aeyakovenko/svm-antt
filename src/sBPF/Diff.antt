@@ -36,7 +36,7 @@ sumM ix db s ks = go s.stat
     go running = 3 ∷ []
 
 unfoldable pub runM : Prog → Ix → Db → ℕ → ℕ → St
-runM p ix db ts n = run (record { code = compile p; ro = []; inOk = λ u. inOk ix db ix.prog; host = stdHost ix.slot ts; faultCode = λ u a w s. 0 }) n (start (image ix db))
+runM p ix db ts n = run (record { code = compile p; ro = []; inOk = λ u. inOk ix db ix.prog; host = stdHost ix.slot ts; tick = λ u. std.Option.some u; faultCode = λ u a w s. 0 }) n (start (image ix db))
 
 unfoldable pub isRun : Stat → Bool
 isRun running = std.Bool.true
@@ -49,4 +49,4 @@ stepsM p ix db ts n = go n (start (image ix db))
   where
     go : ℕ → St → ℕ
     go zero s = 0
-    go (suc k) s = cond (isRun s.stat) (suc (go k (svm.sBPF.Isa.step (record { code = compile p; ro = []; inOk = λ u. inOk ix db ix.prog; host = stdHost ix.slot ts; faultCode = λ u a w s. 0 }) s))) 0
+    go (suc k) s = cond (isRun s.stat) (suc (go k (svm.sBPF.Isa.step (record { code = compile p; ro = []; inOk = λ u. inOk ix db ix.prog; host = stdHost ix.slot ts; tick = λ u. std.Option.some u; faultCode = λ u a w s. 0 }) s))) 0

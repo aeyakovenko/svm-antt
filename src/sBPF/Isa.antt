@@ -172,6 +172,9 @@ pub record CfgH (H : Type 0) : Type 0 where
   -- access violation inside account data to AccountDataTooSmall / InvalidRealloc /
   -- ReadonlyDataModified / ExternalAccountDataModified (vm.rs 386-447); 0 elsewhere
   pub faultCode : H → ℕ → ℕ → Bool → ℕ
+  -- the instruction meter, charged before every instruction: the host state after the charge, or none
+  -- when the meter is spent (the instruction faults); the identity where no meter is modelled
+  pub tick : H → Option H
 
 abbrev pub Cfg : Type 0
 Cfg = CfgH One
@@ -336,7 +339,7 @@ mod _ {H : Type 0} where
   step c s = go s.stat (fetch c.code s.pc)
     where
       go : Stat → Option Insn → StH H
-      go running (some i) = exec c s i
+      go running (some i) = elim (c.tick s.hs) [ some h ↦ exec c (record s { hs = h }) i | none ↦ record s { stat = faulted } ]
       go running none = record s { stat = faulted }
       go halted o = s
       go faulted o = s

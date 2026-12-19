@@ -436,12 +436,12 @@ walk-head X C h j s e z =
           × (((t.pc ≡ 32) × Hd X j t × (leb (nAccs X.ix) j ≡ true)) ⊎ ((t.pc ≡ 6) × Hd X j t × (ltb j (nAccs X.ix) ≡ true)))
     go true eb fj ci =
       let u = record s { pc = 32 } in
-      let su : svm.sBPF.Isa.step C s ≡ u = svm.sBPF.Hoare.step-exec C s _ z.0.0 fj
+      let su : svm.sBPF.Isa.step C s ≡ u = svm.sBPF.Hoare.step-exec C s _ h.1 z.0.0 fj
         ∙ svm.sBPF.Hoare.exec-jmp-t C s svm.sBPF.Isa.jge 4 (reg 2) 26 32 (ci ∙ eb) (svm.sBPF.Hoare.jtgt-fwd s.pc 26 omega ∙ ap some (rw e refl)) in
       (u, (1, unfold svm.sBPF.Isa.run in su), inl (refl, z, eb))
     go false eb fj ci =
       let u = record s { pc = 6 } in
-      let su : svm.sBPF.Isa.step C s ≡ u = svm.sBPF.Hoare.step-exec C s _ z.0.0 fj
+      let su : svm.sBPF.Isa.step C s ≡ u = svm.sBPF.Hoare.step-exec C s _ h.1 z.0.0 fj
         ∙ svm.sBPF.Hoare.exec-jmp-f C s svm.sBPF.Isa.jge 4 (reg 2) 26 (ci ∙ eb) ∙ ap (λ x. record s { pc = suc x }) e in
       (u, (1, unfold svm.sBPF.Isa.run in su), inr (refl, z, (ltb-eq-true_iff j (nAccs X.ix)).1 (omega (svm.sBPF.Correct.leb-f eb))))
 
@@ -487,7 +487,7 @@ walk X C wx co h (suc f) j s e z lb =
         go2 u ru (inl (pu, w)) ih2 =
           let fj : svm.sBPF.Isa.fetch C.code u.pc ≡ some (ja 65509) = svm.sBPF.Hoare.in-at C 5 Pwalk 26 u h (pu ∙ omega) omega in
           let u2 = record u { pc = 5 } in
-          let su : svm.sBPF.Isa.step C u ≡ u2 = svm.sBPF.Hoare.step-exec C u _ w.0.0 fj
+          let su : svm.sBPF.Isa.step C u ≡ u2 = svm.sBPF.Hoare.step-exec C u _ h.1 w.0.0 fj
             ∙ svm.sBPF.Hoare.exec-ja C u 65509 5 (svm.sBPF.Hoare.jtgt-bwd u.pc 27 omega omega (omega pu) ∙ ap some (rw pu omega)) in
           let w2 = ih2 u2 refl (w.0, (w.1.0, w.1.1, omega w.1.2)) (omega lb) in
           (w2.0, svm.sBPF.Hoare.reach-trans C s u2 w2.0 (svm.sBPF.Hoare.reach-trans C s u u2 ru (1, unfold svm.sBPF.Isa.run in su)) w2.1, w2.2)
@@ -678,7 +678,7 @@ compile-ok X C p wx lam co ho wf ec =
   let P = svm.sBPF.Compile.prologue in
   let B = svm.sBPF.Compile.cp p in
   let E : List Insn = [ alu64 amov 0 (imm 0), exit ] in
-  let h : svm.sBPF.Hoare.In C 0 (P ++ (B ++ E)) = λ j jl. ap (svm.sBPF.Isa.fetch C.code) (zero-add j) ∙ rw ec refl in
+  let h : svm.sBPF.Hoare.In C 0 (P ++ (B ++ E)) = (λ j jl. ap (svm.sBPF.Isa.fetch C.code) (zero-add j) ∙ rw ec refl, ho.2) in
   let sm : svm.sBPF.Sim.Same X.db0 X.db0 = λ k. (refl, refl, refl, lam k) in
   let s0 = svm.sBPF.Isa.start (image X.ix X.db0) in
   let pr = prologue-ok X C wx co sm (svm.sBPF.Hoare.in-l C 0 P (B ++ E) h) s0 (unfold svm.sBPF.Isa.start in refl) (start-ok X) in
@@ -697,10 +697,10 @@ compile-ok X C p wx lam co ho wf ec =
     fin t rt (inl (pt, ps)) hE =
       let f0 : svm.sBPF.Isa.fetch C.code t.pc ≡ some (alu64 amov 0 (imm 0)) = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) [ alu64 amov 0 (imm 0), exit ] 0 t hE (pt ∙ omega) omega in
       let t1 = record t { pc = suc t.pc; regs = setR t.regs 0 0 } in
-      let a1 : svm.sBPF.Isa.step C t ≡ t1 = svm.sBPF.Hoare.step-exec C t _ ps.2.0 f0
+      let a1 : svm.sBPF.Isa.step C t ≡ t1 = svm.sBPF.Hoare.step-exec C t _ hE.1 ps.2.0 f0
         ∙ svm.sBPF.Hoare.exec-alu64 C t amov 0 (imm 0) 0 (unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in refl) in
       let f1 : svm.sBPF.Isa.fetch C.code t1.pc ≡ some exit = svm.sBPF.Hoare.in-at C (38 + length (svm.sBPF.Compile.cp p)) [ alu64 amov 0 (imm 0), exit ] 1 t1 hE (ap suc pt ∙ omega) omega in
       let t2 = record t1 { stat = halted } in
-      let a2 : svm.sBPF.Isa.step C t1 ≡ t2 = svm.sBPF.Hoare.step-exec C t1 _ ps.2.0 f1 ∙ svm.sBPF.Hoare.exec-exit C t1 ps.2.1 in
+      let a2 : svm.sBPF.Isa.step C t1 ≡ t2 = svm.sBPF.Hoare.step-exec C t1 _ hE.1 ps.2.0 f1 ∙ svm.sBPF.Hoare.exec-exit C t1 ps.2.1 in
       (t2, svm.sBPF.Hoare.reach-trans C _ t t2 rt (2, unfold svm.sBPF.Isa.run in rw (a1, a2) refl), refl,
        inl (ps.0.0, rw ps.1 refl, unfold setR in refl, ps.2.3))

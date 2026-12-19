@@ -65,8 +65,15 @@ mod _ {H : Type 0} where
   spec-nil C o P R s e p = (s, reach-refl C s, inl (e ∙ omega, p))
 
   -- ---- where a block sits
+  abbrev pub InF : CfgH H → ℕ → List Insn → Type 0
+  InF C o c = (j : ℕ) → j < length c → fetch C.code (o + j) ≡ fetch c j
+
+  -- no instruction meter (the reference machines): the charge before each instruction is nothing
+  abbrev pub NT : CfgH H → Type 0
+  NT C = (h : H) → C.tick h ≡ some h
+
   abbrev pub In : CfgH H → ℕ → List Insn → Type 0
-  In C o c = (j : ℕ) → j < length c → fetch C.code (o + j) ≡ fetch c j
+  In C o c = InF C o c × NT C
 
 
 pub fetch-app-l : (xs ys : List Insn) (j : ℕ) → j < length xs → fetch (xs ++ ys) j ≡ fetch xs j
@@ -81,21 +88,33 @@ fetch-app-r [] ys j = ap (fetch ys) (zero-add j)
 fetch-app-r (x ∷ xs) ys j = ap (fetch (x ∷ (xs ++ ys))) (suc-add (length xs) j) ∙ fetch-app-r xs ys j
 mod _ {H : Type 0} where
 
+  pub inF-l : (C : CfgH H) (o : ℕ) (c1 c2 : List Insn) → InF C o (c1 ++ c2) → InF C o c1
+  inF-l C o c1 c2 h j lt = h j (rw (length-append c1 c2) omega) ∙ fetch-app-l c1 c2 j lt
+
+  pub inF-r : (C : CfgH H) (o : ℕ) (c1 c2 : List Insn) → InF C o (c1 ++ c2) → InF C (o + length c1) c2
+  inF-r C o c1 c2 h j lt = ap (fetch C.code) (let e : o + length c1 + j ≡ o + (length c1 + j) = omega in e)
+    ∙ h (length c1 + j) (rw (length-append c1 c2) omega) ∙ fetch-app-r c1 c2 j
+
   pub in-l : (C : CfgH H) (o : ℕ) (c1 c2 : List Insn) → In C o (c1 ++ c2) → In C o c1
-  in-l C o c1 c2 h j lt = h j (rw (length-append c1 c2) omega) ∙ fetch-app-l c1 c2 j lt
+  in-l C o c1 c2 h = (inF-l C o c1 c2 h.0, h.1)
 
   pub in-r : (C : CfgH H) (o : ℕ) (c1 c2 : List Insn) → In C o (c1 ++ c2) → In C (o + length c1) c2
-  in-r C o c1 c2 h j lt = ap (fetch C.code) (let e : o + length c1 + j ≡ o + (length c1 + j) = omega in e)
-    ∙ h (length c1 + j) (rw (length-append c1 c2) omega) ∙ fetch-app-r c1 c2 j
+  in-r C o c1 c2 h = (inF-r C o c1 c2 h.0, h.1)
 
   -- the code at the pc of a state at o + j
   pub in-at : (C : CfgH H) (o : ℕ) (c : List Insn) (j : ℕ) (s : StH H) → In C o c → s.pc ≡ o + j → j < length c → fetch C.code s.pc ≡ fetch c j
-  in-at C o c j s h e lt = ap (fetch C.code) e ∙ h j lt
+  in-at C o c j s h e lt = ap (fetch C.code) e ∙ h.0 j lt
 
   -- ---- single steps
-  pub step-exec : (C : CfgH H) (s : StH H) (i : Insn) → s.stat ≡ running → fetch C.code s.pc ≡ some i → step C s ≡ svm.sBPF.Isa.exec C s i
+  pub step-exec : (C : CfgH H) (s : StH H) (i : Insn) → NT C → s.stat ≡ running → fetch C.code s.pc ≡ some i → step C s ≡ svm.sBPF.Isa.exec C s i
   unfolding step
-  step-exec C s i r f = rw (r, f) refl
+  step-exec C s i nt r f = rw (r, f, nt s.hs) refl
+
+  -- with a meter: the charge, then the instruction
+  pub step-tick : (C : CfgH H) (s : StH H) (i : Insn) (h : H) → C.tick s.hs ≡ some h → s.stat ≡ running → fetch C.code s.pc ≡ some i
+    → step C s ≡ svm.sBPF.Isa.exec C (record s { hs = h }) i
+  unfolding step
+  step-tick C s i h tk r f = rw (r, f, tk) refl
 
   -- a block run in one step
   pub spec-one : (C : CfgH H) (o : ℕ) (c : List Insn) (i : Insn) (P Q R : StH H → Type 0) → In C o c → 0 < length c → fetch c 0 ≡ some i
@@ -104,7 +123,7 @@ mod _ {H : Type 0} where
   spec-one C o c i P Q R h lt f k s e p =
     let r = k s e p in
     let fs : fetch C.code s.pc ≡ some i = in-at C o c 0 s h (e ∙ omega) lt ∙ f in
-    (svm.sBPF.Isa.exec C s i, (1, unfold run in step-exec C s i r.0 fs), inl (r.1, r.2))
+    (svm.sBPF.Isa.exec C s i, (1, unfold run in step-exec C s i h.1 r.0 fs), inl (r.1, r.2))
 
   -- ---- what each instruction does
   pub exec-alu64 : (C : CfgH H) (s : StH H) (op : svm.sBPF.Isa.Alu) (d : ℕ) (src : svm.sBPF.Isa.Src) (v : ℕ)
@@ -238,7 +257,7 @@ mod _ {H : Type 0} where
         let r = ob s e p in
         let f0 : fetch C.code s.pc ≡ some (svm.sBPF.Isa.jmp k d src 3) = in-at C o (gblk k d src c) 0 s h (e ∙ omega) omega in
         let t = record s { pc = o + 4 } in
-        let st : step C s ≡ t = step-exec C s _ r.0 f0 ∙ exec-jmp-t C s k d src 3 (o + 4) q (jtgt-fwd s.pc 3 omega ∙ ap some (rw e omega)) in
+        let st : step C s ≡ t = step-exec C s _ h.1 r.0 f0 ∙ exec-jmp-t C s k d src 3 (o + 4) q (jtgt-fwd s.pc 3 omega ∙ ap some (rw e omega)) in
         (t, (1, unfold run in st), inl (refl, r.2 q))
       go false q =
         let r = ob s e p in
@@ -248,9 +267,9 @@ mod _ {H : Type 0} where
         let s2 = record s1 { pc = suc (suc s1.pc); regs = svm.sBPF.Isa.setR s1.regs 0 (c % svm.sBPF.Isa.U64) } in
         let f2 : fetch C.code s2.pc ≡ some svm.sBPF.Isa.exit = in-at C o (gblk k d src c) 3 s2 h (rw e omega) omega in
         let s3 = record s2 { stat = halted } in
-        let a1 : step C s ≡ s1 = step-exec C s _ r.0 f0 ∙ exec-jmp-f C s k d src 3 q in
-        let a2 : step C s1 ≡ s2 = step-exec C s1 _ r.0 f1 ∙ exec-lddw C s1 0 c in
-        let a3 : step C s2 ≡ s3 = step-exec C s2 _ r.0 f2 ∙ exec-exit C s2 r.1 in
+        let a1 : step C s ≡ s1 = step-exec C s _ h.1 r.0 f0 ∙ exec-jmp-f C s k d src 3 q in
+        let a2 : step C s1 ≡ s2 = step-exec C s1 _ h.1 r.0 f1 ∙ exec-lddw C s1 0 c in
+        let a3 : step C s2 ≡ s3 = step-exec C s2 _ h.1 r.0 f2 ∙ exec-exit C s2 r.1 in
         let e3 : s3 ≡ record s { pc = o + 3; regs = svm.sBPF.Isa.setR s.regs 0 (c % svm.sBPF.Isa.U64); stat = halted } = ap (λ x. record s { pc = x; regs = svm.sBPF.Isa.setR s.regs 0 (c % svm.sBPF.Isa.U64); stat = halted }) (let z : suc (suc (suc s.pc)) ≡ o + 3 = omega in z) in
         (s3, (3, unfold run in rw (a1, a2, a3) refl), inr (rw e3 (r.3 q)))
 
@@ -272,13 +291,13 @@ mod _ {H : Type 0} where
         let r = ob s e p in
         let f0 : fetch C.code s.pc ≡ some (svm.sBPF.Isa.jmp k d src (length Pc)) = in-at C o (svm.sBPF.Isa.jmp k d src (length Pc) ∷ Pc) 0 s h (e ∙ omega) omega in
         let t = record s { pc = suc o + length Pc } in
-        let st : step C s ≡ t = step-exec C s _ r.0 f0 ∙ exec-jmp-t C s k d src (length Pc) (suc o + length Pc) c (jtgt-fwd s.pc (length Pc) lt ∙ ap some (rw e refl)) in
+        let st : step C s ≡ t = step-exec C s _ h.1 r.0 f0 ∙ exec-jmp-t C s k d src (length Pc) (suc o + length Pc) c (jtgt-fwd s.pc (length Pc) lt ∙ ap some (rw e refl)) in
         (t, (1, unfold run in st), inl (omega, r.1 c))
       go false c =
         let r = ob s e p in
         let f0 : fetch C.code s.pc ≡ some (svm.sBPF.Isa.jmp k d src (length Pc)) = in-at C o (svm.sBPF.Isa.jmp k d src (length Pc) ∷ Pc) 0 s h (e ∙ omega) omega in
         let s1 = record s { pc = suc o } in
-        let st : step C s ≡ s1 = step-exec C s _ r.0 f0 ∙ exec-jmp-f C s k d src (length Pc) c ∙ ap (λ x. record s { pc = suc x }) e in
+        let st : step C s ≡ s1 = step-exec C s _ h.1 r.0 f0 ∙ exec-jmp-f C s k d src (length Pc) c ∙ ap (λ x. record s { pc = suc x }) e in
         let k2 = hp s1 refl (r.2 c) in
         (k2.0, reach-trans C s s1 k2.0 (1, unfold run in st) k2.1, fix k2.0 k2.2)
         where
@@ -314,7 +333,7 @@ mod _ {H : Type 0} where
         let r = ob s e p in
         let f0 : fetch C.code s.pc ≡ some (svm.sBPF.Isa.jmp k d src (suc (length Pc))) = in-at C o B 0 s h (e ∙ omega) (rw (length-iteB k d src Pc Qc) omega) in
         let s1 = record s { pc = suc o + length Pc + 1 } in
-        let st : step C s ≡ s1 = step-exec C s _ r.0 f0 ∙ exec-jmp-t C s k d src (suc (length Pc)) (suc o + length Pc + 1) c (jtgt-fwd s.pc _ lt1 ∙ ap some (rw e omega)) in
+        let st : step C s ≡ s1 = step-exec C s _ h.1 r.0 f0 ∙ exec-jmp-t C s k d src (suc (length Pc)) (suc o + length Pc + 1) c (jtgt-fwd s.pc _ lt1 ∙ ap some (rw e omega)) in
         let k2 = hq s1 refl (r.1 c) in
         (k2.0, reach-trans C s s1 k2.0 (1, unfold run in st) k2.1, fix k2.0 k2.2)
         where
@@ -325,7 +344,7 @@ mod _ {H : Type 0} where
         let r = ob s e p in
         let f0 : fetch C.code s.pc ≡ some (svm.sBPF.Isa.jmp k d src (suc (length Pc))) = in-at C o B 0 s h (e ∙ omega) (rw (length-iteB k d src Pc Qc) omega) in
         let s1 = record s { pc = suc o } in
-        let st : step C s ≡ s1 = step-exec C s _ r.0 f0 ∙ exec-jmp-f C s k d src (suc (length Pc)) c ∙ ap (λ x. record s { pc = suc x }) e in
+        let st : step C s ≡ s1 = step-exec C s _ h.1 r.0 f0 ∙ exec-jmp-f C s k d src (suc (length Pc)) c ∙ ap (λ x. record s { pc = suc x }) e in
         let k2 = hp s1 refl (r.2 c) in
         fin k2.0 (reach-trans C s s1 k2.0 (1, unfold run in st) k2.1) k2.2
         where
@@ -334,11 +353,11 @@ mod _ {H : Type 0} where
           fin u ru (inl (a, q)) =
             let fj : fetch C.code u.pc ≡ some (svm.sBPF.Isa.ja (length Qc)) =
               ap (fetch C.code) (a ∙ let z : suc o + length Pc ≡ o + (suc (length Pc) + 0) = omega in z)
-                ∙ h (suc (length Pc) + 0) (rw (length-iteB k d src Pc Qc) omega)
+                ∙ h.0 (suc (length Pc) + 0) (rw (length-iteB k d src Pc Qc) omega)
                 ∙ ap (λ j. fetch B j) (let z : suc (length Pc) + 0 ≡ suc (length Pc + 0) = omega in z)
                 ∙ fetch-app-r Pc (svm.sBPF.Isa.ja (length Qc) ∷ Qc) 0 in
             let u2 = record u { pc = suc u.pc + length Qc } in
-            let st2 : step C u ≡ u2 = step-exec C u _ (runq u q) fj ∙ exec-ja C u (length Qc) _ (jtgt-fwd u.pc (length Qc) lt2) in
+            let st2 : step C u ≡ u2 = step-exec C u _ h.1 (runq u q) fj ∙ exec-ja C u (length Qc) _ (jtgt-fwd u.pc (length Qc) lt2) in
             (u2, reach-trans C s u u2 ru (1, unfold run in st2), inl (rw (a, length-iteB k d src Pc Qc) omega, stq u _ q))
 
   -- ghost values: a precondition that holds for some x
@@ -388,8 +407,8 @@ mod _ {H : Type 0} where
     let s2 = record s { pc = suc (suc s.pc); regs = svm.sBPF.Isa.setR s.regs 0 (c % svm.sBPF.Isa.U64) } in
     let f2 : fetch C.code s2.pc ≡ some svm.sBPF.Isa.exit = in-at C o (fblk c) 2 s2 h (rw e omega) omega in
     let s3 = record s2 { stat = halted } in
-    let a2 : step C s ≡ s2 = step-exec C s _ r.0 f1 ∙ exec-lddw C s 0 c in
-    let a3 : step C s2 ≡ s3 = step-exec C s2 _ r.0 f2 ∙ exec-exit C s2 r.1 in
+    let a2 : step C s ≡ s2 = step-exec C s _ h.1 r.0 f1 ∙ exec-lddw C s 0 c in
+    let a3 : step C s2 ≡ s3 = step-exec C s2 _ h.1 r.0 f2 ∙ exec-exit C s2 r.1 in
     let e3 : s3 ≡ record s { pc = o + 2; regs = svm.sBPF.Isa.setR s.regs 0 (c % svm.sBPF.Isa.U64); stat = halted } =
       ap (λ x. record s { pc = x; regs = svm.sBPF.Isa.setR s.regs 0 (c % svm.sBPF.Isa.U64); stat = halted }) (let z : suc (suc s.pc) ≡ o + 2 = omega in z) in
     (s3, (2, unfold run in rw (a2, a3) refl), inr (rw e3 r.2))

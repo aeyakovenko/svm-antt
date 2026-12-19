@@ -183,13 +183,13 @@ mod _ {H : Type 0} where
   abbrev pub Ok1s : (C1 : Cfg) → CfgH H → (H → Type 0) → Type 0 → St → H → Type 0
   Ok1s C1 C2 I R s h = ((step C1 s).stat ≡ faulted) ⊎ (((h' : H) × (step C2 (up s h) ≡ up (step C1 s) h') × I h') ⊎ (((step C2 (up s h)).stat ≡ faulted) × R))
 
-  pub step-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I R
+  pub step-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → svm.sBPF.Hoare.NT C1 → svm.sBPF.Hoare.NT C2 → IQ C1 C2 I → HQ C1 C2 I R
     → (s : St) (h : H) → I h → Ok1s C1 C2 I R s h
   unfolding step
-  step-u C1 C2 I R ec er iq hq s h ih = go s.stat refl (fetch C1.code s.pc) refl (ap (λ c. fetch c s.pc) ec)
+  step-u C1 C2 I R ec er n1 n2 iq hq s h ih = go s.stat refl (fetch C1.code s.pc) refl (ap (λ c. fetch c s.pc) ec)
     where
       go : (st : Stat) → s.stat ≡ st → (o : Option Insn) → fetch C1.code s.pc ≡ o → fetch C2.code s.pc ≡ fetch C1.code s.pc → Ok1s C1 C2 I R s h
-      go running es (some i) eo e2 = rw (e2, es, eo) (exec-u C1 C2 I R ec er iq hq (record s { stat = running }) h ih i)
+      go running es (some i) eo e2 = rw (e2, es, eo, n1 s.hs, n2 h) (exec-u C1 C2 I R ec er iq hq (record s { stat = running }) h ih i)
       go running es none eo e2 = rw (e2, es, eo) (inl refl)
       go halted es o eo e2 = rw es (inr (inl (h, refl, ih)))
       go faulted es o eo e2 = rw es (inl refl)
@@ -197,12 +197,12 @@ mod _ {H : Type 0} where
   abbrev pub OkN : (C1 : Cfg) → CfgH H → (H → Type 0) → Type 0 → ℕ → St → H → Type 0
   OkN C1 C2 I R n s h = ((h' : H) × (run C2 n (up s h) ≡ up (run C1 n s) h') × I h') ⊎ (((run C2 n (up s h)).stat ≡ faulted) × R)
 
-  pub run-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I R
+  pub run-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (R : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → svm.sBPF.Hoare.NT C1 → svm.sBPF.Hoare.NT C2 → IQ C1 C2 I → HQ C1 C2 I R
     → (n : ℕ) (s : St) (h : H) → I h → ((run C1 n s).stat ≡ faulted → ⊥) → OkN C1 C2 I R n s h
   unfolding run
-  run-u C1 C2 I R ec er iq hq zero s h ih nf = inl (h, refl, ih)
-  run-u C1 C2 I R ec er iq hq (suc n) s h ih nf =
-    go (step-u C1 C2 I R ec er iq hq s h ih) (λ h1 i1. run-u C1 C2 I R ec er iq hq n (step C1 s) h1 i1 nf)
+  run-u C1 C2 I R ec er n1 n2 iq hq zero s h ih nf = inl (h, refl, ih)
+  run-u C1 C2 I R ec er n1 n2 iq hq (suc n) s h ih nf =
+    go (step-u C1 C2 I R ec er n1 n2 iq hq s h ih) (λ h1 i1. run-u C1 C2 I R ec er n1 n2 iq hq n (step C1 s) h1 i1 nf)
     where
       go : Ok1s C1 C2 I R s h → ((h1 : H) → I h1 → OkN C1 C2 I R n (step C1 s) h1)
         → ((h' : H) × (run C2 n (step C2 (up s h)) ≡ up (run C1 n (step C1 s)) h') × I h') ⊎ (((run C2 n (step C2 (up s h))).stat ≡ faulted) × R)
@@ -236,15 +236,15 @@ mod _ {H : Type 0} where
       go (inl q) i = inl (q.0, (q.1, i))
       go (inr q) i = inr (inl (q, i))
 
-  pub spec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (RR : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → IQ C1 C2 I → HQ C1 C2 I RR
+  pub spec-u : (C1 : Cfg) (C2 : CfgH H) (I : H → Type 0) (RR : Type 0) → C2.code ≡ C1.code → C2.ro ≡ C1.ro → svm.sBPF.Hoare.NT C1 → svm.sBPF.Hoare.NT C2 → IQ C1 C2 I → HQ C1 C2 I RR
     → (o : ℕ) (c : List Insn) (P Q R : St → Type 0)
     → ((t : St) → Q t → t.stat ≡ faulted → ⊥) → ((t : St) → R t → t.stat ≡ faulted → ⊥)
     → svm.sBPF.Hoare.Spec C1 o c P Q R
     → svm.sBPF.Hoare.Spec C2 o c (λ s. P (dn s) × I s.hs) (λ t. Q (dn t) × I t.hs) (λ t. (R (dn t) × I t.hs) ⊎ ((t.stat ≡ faulted) × RR))
-  spec-u C1 C2 I RR ec er iq hq o c P Q R nq nr sp s pc p =
+  spec-u C1 C2 I RR ec er n1 n2 iq hq o c P Q R nq nr sp s pc p =
     let z = sp (dn s) pc p.0 in
     let nf : (run C1 z.1.0 (dn s)).stat ≡ faulted → ⊥ = λ f. out-nf C1 o c Q R z.0 nq nr z.2 (ap (λ x. x.stat) (sym z.1.1) ∙ f) in
-    let r = out-fin C1 C2 I RR o c Q R z.1.0 (dn s) s.hs z.0 z.1.1 z.2 (run-u C1 C2 I RR ec er iq hq z.1.0 (dn s) s.hs p.1 nf) in
+    let r = out-fin C1 C2 I RR o c Q R z.1.0 (dn s) s.hs z.0 z.1.1 z.2 (run-u C1 C2 I RR ec er n1 n2 iq hq z.1.0 (dn s) s.hs p.1 nf) in
     (r.0, (z.1.0, r.1), r.2)
 
 -- a halted or faulted machine stands still

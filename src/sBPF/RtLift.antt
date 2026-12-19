@@ -28,14 +28,14 @@ refHost X n rs m u = cond (eqb n svm.sBPF.Host.H_LOG64) (sysOk 0 m u0)
     (sysErr svm.Runtime.Err.PROGRAM_FAILED_TO_COMPLETE))
 
 abbrev pub refCfg : Ctx → List Insn → List ℕ → Cfg
-refCfg X code ro = record { code = code; ro = ro; inOk = λ u. svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog; host = refHost X; faultCode = λ u a w st. 0 }
+refCfg X code ro = record { code = code; ro = ro; tick = λ u. std.Option.some u; inOk = λ u. svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog; host = refHost X; faultCode = λ u a w st. 0 }
 
 pub refCfg-ok : (X : Ctx) (code : List Insn) (ro : List ℕ) → svm.sBPF.Correct.CfgOk X (refCfg X code ro)
 refCfg-ok X code ro o w st = refl
 
 pub refHost-ok : (X : Ctx) (code : List Insn) (ro : List ℕ) → svm.sBPF.CorrectP.HostOk X (refCfg X code ro)
 unfolding refHost
-refHost-ok X code ro = (λ rs m r1 ls. rw (r1, ls) refl, λ rs m. refl)
+refHost-ok X code ro = (λ rs m r1 ls. rw (r1, ls) refl, λ rs m. refl, λ h. refl)
 
 -- ---- the runtime's region table at the start is svm.sBPF.Load's (an account the program owns is
 -- not executable: the `nx` runtime trust of svm.sBPF.InsBridge)
@@ -260,7 +260,7 @@ cert-rt S X p code ro h0 ce hs ht i0 =
   let nf : (svm.sBPF.Isa.run C1 r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0))).stat ≡ svm.sBPF.Isa.faulted → ⊥ =
     λ f. absurd (std.Path.subst (λ b. cond (svm.sBPF.Lift.isF b) ⊥ One) (sym r.2 ∙ ap (λ x. x.stat) (sym r.1.1) ∙ f) u0) in
   fin X p code S ro r.1.0 h0 r.0 r.1.1 r.2 r.3
-    (svm.sBPF.Lift.run-u C1 (rtCfg S code ro) (RtI X) One refl refl (rt-iq S X code ro) (rt-hq S X code ro hs ht)
+    (svm.sBPF.Lift.run-u C1 (rtCfg S code ro) (RtI X) One refl refl (λ u. refl) (λ u. refl) (rt-iq S X code ro) (rt-hq S X code ro hs ht)
       r.1.0 (svm.sBPF.Isa.start (svm.Serial.image X.ix X.db0)) h0 i0 nf)
 
 -- ---- THE THEOREM: compile-ok on the runtime's host. From any host state h0 whose region table is

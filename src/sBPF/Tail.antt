@@ -372,25 +372,25 @@ exec-len C T ht s (svm.sBPF.Isa.syscall h) = sysRet-len C T ht s h
 exec-len C T ht s svm.sBPF.Isa.exit = ap (λ m. length m.input) (ret-mem s s.frames)
 
 -- ---- a step, a run
-pub step-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
+pub step-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → svm.sBPF.Hoare.NT C → (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
   → (svm.sBPF.Isa.step C (sx T s) ≡ sx T (svm.sBPF.Isa.step C s)) × (length (svm.sBPF.Isa.step C s).mem.input ≡ length s.mem.input)
 unfolding svm.sBPF.Isa.step
-step-ext C T N ib ht s hl = go s.stat refl (svm.sBPF.Isa.fetch C.code s.pc) refl
+step-ext C T N ib ht nt s hl = go s.stat refl (svm.sBPF.Isa.fetch C.code s.pc) refl
   where
     go : (st : svm.sBPF.Isa.Stat) → s.stat ≡ st → (o : std.Option.Option svm.sBPF.Isa.Insn) → svm.sBPF.Isa.fetch C.code s.pc ≡ o
       → (svm.sBPF.Isa.step C (sx T s) ≡ sx T (svm.sBPF.Isa.step C s)) × (length (svm.sBPF.Isa.step C s).mem.input ≡ length s.mem.input)
-    go svm.sBPF.Isa.running es (std.Option.some i) eo = rw (es, eo) (exec-ext C T N ib ht (record s { stat = svm.sBPF.Isa.running }) hl i, exec-len C T ht (record s { stat = svm.sBPF.Isa.running }) i)
+    go svm.sBPF.Isa.running es (std.Option.some i) eo = rw (es, eo, nt s.hs) (exec-ext C T N ib ht (record s { stat = svm.sBPF.Isa.running }) hl i, exec-len C T ht (record s { stat = svm.sBPF.Isa.running }) i)
     go svm.sBPF.Isa.running es std.Option.none eo = rw (es, eo) (refl, refl)
     go svm.sBPF.Isa.halted es o eo = rw es (refl, refl)
     go svm.sBPF.Isa.faulted es o eo = rw es (refl, refl)
 
-pub run-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → (n : ℕ) (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
+pub run-ext : (C : svm.sBPF.Isa.Cfg) (T : List ℕ) (N : ℕ) → IB C N → HT C T → svm.sBPF.Hoare.NT C → (n : ℕ) (s : svm.sBPF.Isa.St) → N ≤ length s.mem.input
   → svm.sBPF.Isa.run C n (sx T s) ≡ sx T (svm.sBPF.Isa.run C n s)
 unfolding svm.sBPF.Isa.run
-run-ext C T N ib ht zero s hl = refl
-run-ext C T N ib ht (suc n) s hl =
-  let r = step-ext C T N ib ht s hl in
-  ap (λ t. svm.sBPF.Isa.run C n t) r.0 ∙ run-ext C T N ib ht n (svm.sBPF.Isa.step C s) (rw r.1 hl)
+run-ext C T N ib ht nt zero s hl = refl
+run-ext C T N ib ht nt (suc n) s hl =
+  let r = step-ext C T N ib ht nt s hl in
+  ap (λ t. svm.sBPF.Isa.run C n t) r.0 ∙ run-ext C T N ib ht nt n (svm.sBPF.Isa.step C s) (rw r.1 hl)
 
 -- ==== compile-ok from mainnet's whole input (`imageFull` = image ++ the SIMD-0449 pointer array): the
 -- run is compile-ok's with the pointer array carried along untouched. Extra hypothesis: the host
@@ -407,7 +407,7 @@ compile-ok-full X C p wx lam co ho ht wf ec =
   let T = ptrTail X.ix X.db0 in
   let r = svm.sBPF.Prologue.compile-ok X C p wx lam co ho wf ec in
   let ib : IB C (length (image X.ix X.db0)) = λ o w st q. inOk-bound X.ix X.db0 X.ix.prog o w st (sym (co o w st) ∙ q) in
-  let re = run-ext C T (length (image X.ix X.db0)) ib ht r.1.0 (svm.sBPF.Isa.start (image X.ix X.db0)) omega in
+  let re = run-ext C T (length (image X.ix X.db0)) ib ht ho.2 r.1.0 (svm.sBPF.Isa.start (image X.ix X.db0)) omega in
   (sx T r.0, (r.1.0, re ∙ ap (sx T) r.1.1), r.2, go r.0 r.3)
   where
     go : (t : svm.sBPF.Isa.St)

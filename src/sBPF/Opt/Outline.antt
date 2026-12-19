@@ -52,11 +52,11 @@ pub some-inj : {a b : ℕ} → some a ≡ some b → a ≡ b
 unfolding getO
 some-inj {a = a} e = ap (getO a) e
 
-pub one-step : (C : Cfg) (s : St) (i : Insn) → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → Reach C s (svm.sBPF.Isa.exec C s i)
-one-step C s i r f = (1, unfold svm.sBPF.Isa.run in step-exec C s i r f)
+pub one-step : (C : Cfg) (s : St) (i : Insn) → svm.sBPF.Hoare.NT C → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → Reach C s (svm.sBPF.Isa.exec C s i)
+one-step C s i nt r f = (1, unfold svm.sBPF.Isa.run in step-exec C s i nt r f)
 
-pub step-to : (C : Cfg) (s t : St) (i : Insn) → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → svm.sBPF.Isa.exec C s i ≡ t → Reach C s t
-step-to C s t i r f e = subst (λ x. Reach C s x) e (one-step C s i r f)
+pub step-to : (C : Cfg) (s t : St) (i : Insn) → svm.sBPF.Hoare.NT C → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → svm.sBPF.Isa.exec C s i ≡ t → Reach C s t
+step-to C s t i nt r f e = subst (λ x. Reach C s x) e (one-step C s i nt r f)
 
 -- the entries take the machine to r, changing nothing else
 pub ent-ok : (C : Cfg) (e : ℕ) (rs : List (ℕ × ℕ)) (r t : ℕ) (s : St) → In C e (entries e rs) → lookT r rs ≡ some t → entWf e rs ≡ true
@@ -69,7 +69,7 @@ ent-ok C e ((r2, t2) ∷ []) r t s h m w pe rn r1 =
   let f0 : svm.sBPF.Isa.fetch C.code s.pc ≡ some (ja (65536 - (e + 1 - t2))) = in-at C e (entries e ((r2, t2) ∷ [])) 0 s h (pe ∙ omega) omega in
   let a0 : svm.sBPF.Isa.exec C s (ja (65536 - (e + 1 - t2))) ≡ record s { pc = t2 } =
     exec-ja C s _ t2 (ap (λ q. svm.sBPF.Isa.jtgt q (65536 - (e + 1 - t2))) pe ∙ jtgt-bwd e (e + 1 - t2) (omega re) (omega rx) (omega re) ∙ ap some (omega re)) in
-  step-to C s (record s { pc = t }) _ rn f0 (a0 ∙ ap (λ q. record s { pc = q }) (last (eqb r r2) refl))
+  step-to C s (record s { pc = t }) _ h.1 rn f0 (a0 ∙ ap (λ q. record s { pc = q }) (last (eqb r r2) refl))
   where
     last : (b : Bool) → eqb r r2 ≡ b → t2 ≡ t
     last true eb = some-inj (rw eb at m)
@@ -98,13 +98,13 @@ ent-ok C e ((r2, t2) ∷ rs) r t s h m w pe rn r1 =
       let a1 : svm.sBPF.Isa.exec C s (jmp jne 1 (imm r2) 1) ≡ s1 = svm.sBPF.Hoare.exec-jmp-f C s jne 1 (imm r2) 1 ci in
       let a2 : svm.sBPF.Isa.exec C s1 (ja (65536 - (e + 2 - t2))) ≡ record s1 { pc = t2 } =
         exec-ja C s1 _ t2 (ap (λ q. svm.sBPF.Isa.jtgt q (65536 - (e + 2 - t2))) (ap suc pe) ∙ jtgt-bwd (suc e) (e + 2 - t2) (omega re) (omega rx) (omega re) ∙ ap some (omega re)) in
-      reach-trans C s s1 (record s { pc = t }) (step-to C s s1 _ rn f0 a1)
-        (step-to C s1 (record s { pc = t }) _ rn (f1 s1 (ap suc pe)) (a2 ∙ ap (λ q. record s { pc = q }) et))
+      reach-trans C s s1 (record s { pc = t }) (step-to C s s1 _ h.1 rn f0 a1)
+        (step-to C s1 (record s { pc = t }) _ h.1 rn (f1 s1 (ap suc pe)) (a2 ∙ ap (λ q. record s { pc = q }) et))
     go re rx false eb ci f0 f1 ih =
       let s1 = record s { pc = e + 2 } in
       let a1 : svm.sBPF.Isa.exec C s (jmp jne 1 (imm r2) 1) ≡ s1 =
         svm.sBPF.Hoare.exec-jmp-t C s jne 1 (imm r2) 1 (e + 2) ci (jtgt-fwd s.pc 1 omega ∙ ap some (rw pe omega)) in
-      reach-trans C s s1 (record s { pc = t }) (step-to C s s1 _ rn f0 a1) (ih s1 (rw eb at m) refl rn r1)
+      reach-trans C s s1 (record s { pc = t }) (step-to C s s1 _ h.1 rn f0 a1) (ih s1 (rw eb at m) refl rn r1)
 
 -- ---- the Prog-level marking: a site is `KR := id; stmt; KR := 0`
 abbrev pub wrapP : ℕ → Prog → Prog
@@ -216,7 +216,7 @@ site-ret X C stmt Φ i o b Bc rs hm hs hd hl hw db L t tp ps fk =
   let f5 : svm.sBPF.Isa.fetch C.code t4.pc ≡ some (st 8 10 (61440 + a) 0) = in-at C o (siteC (o + 2) (b - (o + 2))) 2 t4 hs refl omega in
   let x5 : svm.sBPF.Isa.exec C t4 (st 8 10 (61440 + a) 0) ≡ t5 = stimm-frame X C r.0 r.1 t4 a omega z3 in
   let z5 : Rep X r.0 (setL r.1 KR 0) t5 = rep-loc X r.0 r.1 t4 (suc t4.pc) KR 0 omega omega z3 in
-  (t5, reach-trans C t t3 t5 (step-to C t t3 _ zr.0 f3 x3) (reach-trans C t3 t4 t5 r4 (step-to C t4 t5 _ zr.0 f5 x5)),
+  (t5, reach-trans C t t3 t5 (step-to C t t3 _ hd.1 zr.0 f3 x3) (reach-trans C t3 t4 t5 r4 (step-to C t4 t5 _ hd.1 zr.0 f5 x5)),
    (omega, (((r.0, setL r.1 KR 0), wrapv (envOf X) i (o + 2) stmt hm db L ∙ rw ps.1 refl, z5), fk)))
 
 pub site-go : (X : Ctx) (C : Cfg) (stmt : Prog) (Φ : Type 0) (i o b : ℕ) (Bc : List Insn) (rs : List (ℕ × ℕ))
@@ -250,7 +250,7 @@ site-ok X C stmt Φ i o b Bc rs li lb lo hm hs hd hl hw db L hb s e z =
   let x2 : svm.sBPF.Isa.exec C s1 (ja (b - (o + 2))) ≡ s2 =
     exec-ja C s1 _ b (ap (λ q. svm.sBPF.Isa.jtgt q (b - (o + 2))) (ap suc e) ∙ jtgt-fwd (suc o) (b - (o + 2)) lo ∙ ap some (omega lb)) in
   site-go X C stmt Φ i o b Bc rs hm hs hd hl hw db L s s2
-    (reach-trans C s s1 s2 (step-to C s s1 _ z.0 f0 x1) (step-to C s1 s2 _ z.0 f1 x2)) (hb s2 refl z1)
+    (reach-trans C s s1 s2 (step-to C s s1 _ hs.1 z.0 f0 x1) (step-to C s1 s2 _ hs.1 z.0 f1 x2)) (hb s2 refl z1)
 
 -- ---- the block table: for block i, its code, its address, its dispatch entries and the facts it was
 -- compiled under (every site must know them)
