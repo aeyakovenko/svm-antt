@@ -1,0 +1,211 @@
+-- Facts about the serialized input that the compiled code relies on: where the instruction data and
+-- the program id are, what the header bytes read as, and that the loader's permission table
+-- (`Sbf.Load.inOk`) allows every access the code makes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use add_assoc, add-zero, zero-add, suc-add, add-suc
+from native.Bool use leb, ltb, eqb, leb-eq-true_iff
+from native.List use length, length-append
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, le, length-le, rd-app-r, rd-app-l, rd-le
+from svm.Account use Account, Db, Ix, key, isDup, isWritable, nAccs, ixLen
+from svm.Serial use slotAt, slots, image, slotAddr, dataAddr, slots-split, maxPermittedDataIncrease
+from svm.Sbf.Load use Seg, segsFrom, segs, inSeg, anySeg, inOk, changeable
+
+-- the instruction data starts here
+abbrev pub ixdOff : Ix → Db → ℕ
+ixdOff ix db = 8 + length (slots ix db 0 (nAccs ix)) + 8
+
+pub length-image : (ix : Ix) (db : Db) → length (image ix db) ≡ ixdOff ix db + (ixLen ix + 32)
+unfolding image
+length-image ix db = rw (length-append (le 8 (nAccs ix)) _, length-le 8 (nAccs ix), length-append (slots ix db 0 (nAccs ix)) _,
+  length-append (le 8 (ixLen ix)) _, length-le 8 (ixLen ix), length-append ix.ixd _, length-le 32 ix.prog) omega
+
+-- the trailer: data length, data, program id
+pub rd-trailer : (ix : Ix) (db : Db) (w p : ℕ) → rd w (image ix db) (8 + length (slots ix db 0 (nAccs ix)) + p)
+  ≡ rd w (le 8 (ixLen ix) ++ (ix.ixd ++ le 32 ix.prog)) p
+unfolding image
+rd-trailer ix db w p =
+  let S = slots ix db 0 (nAccs ix) in
+  rw (let e : 8 + length S + p ≡ length (le 8 (nAccs ix)) + (length S + p) = rw (length-le 8 (nAccs ix)) omega in e,
+      rd-app-r w (le 8 (nAccs ix)) _ (length S + p), rd-app-r w S _ p) refl
+
+pub rd-ixlen : (ix : Ix) (db : Db) → ixLen ix < 18446744073709551616 → rd 8 (image ix db) (8 + length (slots ix db 0 (nAccs ix))) ≡ ixLen ix
+rd-ixlen ix db h =
+  rw (let e : 8 + length (slots ix db 0 (nAccs ix)) ≡ 8 + length (slots ix db 0 (nAccs ix)) + 0 = omega in e, rd-trailer ix db 8 0,
+      rd-app-l 8 (le 8 (ixLen ix)) _ 0 (rw (length-le 8 (ixLen ix)) omega)) (rd-le 8 (ixLen ix) h)
+
+pub rd-ixd : (ix : Ix) (db : Db) (w o : ℕ) → o + w ≤ ixLen ix → rd w (image ix db) (ixdOff ix db + o) ≡ rd w ix.ixd o
+rd-ixd ix db w o h =
+  rw (let e : ixdOff ix db + o ≡ 8 + length (slots ix db 0 (nAccs ix)) + (length (le 8 (ixLen ix)) + o) = rw (length-le 8 (ixLen ix)) omega in e,
+      rd-trailer ix db w _, rd-app-r w (le 8 (ixLen ix)) _ o, rd-app-l w ix.ixd _ o h) refl
+
+pub rd-prog : (ix : Ix) (db : Db) → ix.prog < 2 ^ 256 → rd 32 (image ix db) (ixdOff ix db + ixLen ix) ≡ ix.prog
+rd-prog ix db h =
+  rw (let e : ixdOff ix db + ixLen ix ≡ 8 + length (slots ix db 0 (nAccs ix)) + (length (le 8 (ixLen ix)) + (length ix.ixd + 0)) = rw (length-le 8 (ixLen ix)) omega in e,
+      rd-trailer ix db 32 _, rd-app-r 32 (le 8 (ixLen ix)) _ _, rd-app-r 32 ix.ixd _ 0) (rd-le 32 ix.prog h)
+
+-- ---- the permission table
+-- the ranges of account j, its slot at a
+unfoldable pub accSegs : Ix → Db → ℕ → ℕ → ℕ → List Seg
+accSegs ix db prog j a = cond (isDup ix j)
+  (record { lo = a; len = 8; w = true } ∷ [])
+  (record { lo = a; len = 88; w = true }
+    ∷ (record { lo = a + 88; len = length (db (key ix j)).bytes; w = changeable ix j (db (key ix j)) prog }
+    ∷ (record { lo = a + 88 + length (db (key ix j)).bytes + maxPermittedDataIncrease
+             ; len = length (slotAt ix db j) - (88 + length (db (key ix j)).bytes + maxPermittedDataIncrease); w = true } ∷ [])))
+
+pub anySeg-app : (xs ys : List Seg) (o w : ℕ) (st : Bool) → anySeg (xs ++ ys) o w st ≡ (anySeg xs o w st || anySeg ys o w st)
+unfolding anySeg
+anySeg-app [] ys o w st = refl
+anySeg-app (x ∷ xs) ys o w st = rw (anySeg-app xs ys o w st) (go (inSeg x o w st))
+  where
+    go : (t : Bool) → (t || (anySeg xs o w st || anySeg ys o w st)) ≡ ((t || anySeg xs o w st) || anySeg ys o w st)
+    go true = refl
+    go false = refl
+
+pub segsFrom-suc : (ix : Ix) (db : Db) (prog j m off : ℕ)
+  → segsFrom ix db prog j (suc m) off ≡ accSegs ix db prog j off ++ segsFrom ix db prog (suc j) m (off + length (slotAt ix db j))
+unfolding segsFrom accSegs
+segsFrom-suc ix db prog j m off = go (isDup ix j)
+  where
+    go : (t : Bool) → cond t (record { lo = off; len = 8; w = true } ∷ segsFrom ix db prog (suc j) m (off + length (slotAt ix db j)))
+        (record { lo = off; len = 88; w = true }
+          ∷ record { lo = off + 88; len = length (db (key ix j)).bytes; w = changeable ix j (db (key ix j)) prog }
+          ∷ record { lo = off + 88 + length (db (key ix j)).bytes + maxPermittedDataIncrease
+                   ; len = length (slotAt ix db j) - (88 + length (db (key ix j)).bytes + maxPermittedDataIncrease); w = true }
+          ∷ segsFrom ix db prog (suc j) m (off + length (slotAt ix db j)))
+      ≡ cond t (record { lo = off; len = 8; w = true } ∷ []) (record { lo = off; len = 88; w = true }
+          ∷ (record { lo = off + 88; len = length (db (key ix j)).bytes; w = changeable ix j (db (key ix j)) prog }
+          ∷ (record { lo = off + 88 + length (db (key ix j)).bytes + maxPermittedDataIncrease
+                   ; len = length (slotAt ix db j) - (88 + length (db (key ix j)).bytes + maxPermittedDataIncrease); w = true } ∷ [])))
+        ++ segsFrom ix db prog (suc j) m (off + length (slotAt ix db j))
+    go true = refl
+    go false = refl
+
+pub length-slots-suc : (ix : Ix) (db : Db) (j k : ℕ) → length (slots ix db j (suc k)) ≡ length (slotAt ix db j) + length (slots ix db (suc j) k)
+unfolding slots
+length-slots-suc ix db j k = length-append (slotAt ix db j) _
+
+-- an access inside one range of account j lies inside the table
+pub seg-acc : (ix : Ix) (db : Db) (prog m j0 off j o w : ℕ) (st : Bool) → j0 ≤ j → j < j0 + m
+  → anySeg (accSegs ix db prog j (off + length (slots ix db j0 (j - j0)))) o w st ≡ true
+  → anySeg (segsFrom ix db prog j0 m off) o w st ≡ true
+seg-acc ix db prog zero j0 off j o w st a b h = absurd omega
+seg-acc ix db prog (suc m) j0 off j o w st a b h =
+  rw (segsFrom-suc ix db prog j0 m off, anySeg-app _ _ o w st) (go (j - j0) refl (seg-acc ix db prog m (suc j0) (off + length (slotAt ix db j0)) j o w st))
+  where
+    go : (k : ℕ) → j - j0 ≡ k
+      → (suc j0 ≤ j → j < suc j0 + m → anySeg (accSegs ix db prog j (off + length (slotAt ix db j0) + length (slots ix db (suc j0) (j - suc j0)))) o w st ≡ true
+          → anySeg (segsFrom ix db prog (suc j0) m (off + length (slotAt ix db j0))) o w st ≡ true)
+      → (anySeg (accSegs ix db prog j0 off) o w st || anySeg (segsFrom ix db prog (suc j0) m (off + length (slotAt ix db j0))) o w st) ≡ true
+    go zero e ih =
+      let ej : j ≡ j0 = omega in
+      let h2 : anySeg (accSegs ix db prog j0 (off + length (slots ix db j0 0))) o w st ≡ true = rw (ej, let z : j0 - j0 ≡ 0 = omega in z) at h in
+      let ez : off + length (slots ix db j0 0) ≡ off = unfold slots in add-zero off in
+      let h3 : anySeg (accSegs ix db prog j0 off) o w st ≡ true = rw ez at h2 in
+      rw h3 refl
+    go (suc k) e ih =
+      let r = ih omega omega (rw (let z : j - suc j0 ≡ k = omega in z, add_assoc off (length (slotAt ix db j0)) (length (slots ix db (suc j0) k)),
+                     ← length-slots-suc ix db j0 k, ← e) h) in
+      rw r (go2 (anySeg (accSegs ix db prog j0 off) o w st))
+      where
+        go2 : (t : Bool) → (t || true) ≡ true
+        go2 true = refl
+        go2 false = refl
+
+pub or-true-r : (a : Bool) → (a || true) ≡ true
+or-true-r true = refl
+or-true-r false = refl
+
+pub seg-tr : (ix : Ix) (db : Db) (prog m j0 off o w : ℕ) (st : Bool)
+  → inSeg (record { lo = off + length (slots ix db j0 m); len = 8 + ixLen ix + 32; w = true }) o w st ≡ true
+  → anySeg (segsFrom ix db prog j0 m off) o w st ≡ true
+unfolding segsFrom anySeg
+seg-tr ix db prog zero j0 off o w st h =
+  let ez : off + length (slots ix db j0 0) ≡ off = unfold slots in add-zero off in
+  rw (rw ez at h) refl
+seg-tr ix db prog (suc m) j0 off o w st h =
+  rw (segsFrom-suc ix db prog j0 m off, anySeg-app _ _ o w st,
+      seg-tr ix db prog m (suc j0) (off + length (slotAt ix db j0)) o w st
+        (rw (add_assoc off (length (slotAt ix db j0)) (length (slots ix db (suc j0) m)), ← length-slots-suc ix db j0 m) h))
+    (or-true-r _)
+
+-- the four kinds of access the compiled code makes
+pub inOk-acc : (ix : Ix) (db : Db) (prog j o w : ℕ) (st : Bool) → j < nAccs ix
+  → anySeg (accSegs ix db prog j (slotAddr ix db j)) o w st ≡ true → inOk ix db prog o w st ≡ true
+unfolding inOk segs anySeg slotAddr
+inOk-acc ix db prog j o w st h a =
+  rw (seg-acc ix db prog (nAccs ix) 0 8 j o w st omega omega (rw (let z : j - 0 ≡ j = omega in z) a)) (or-true-r _)
+
+pub inOk-tr : (ix : Ix) (db : Db) (prog p w : ℕ) (st : Bool) → p + w ≤ 8 + ixLen ix + 32
+  → inOk ix db prog (8 + length (slots ix db 0 (nAccs ix)) + p) w st ≡ true
+unfolding inOk segs anySeg inSeg
+inOk-tr ix db prog p w st h = rw (seg-tr ix db prog (nAccs ix) 0 8 _ w st (grind)) (or-true-r _)
+
+pub inOk-cnt : (ix : Ix) (db : Db) (prog : ℕ) → inOk ix db prog 0 8 false ≡ true
+unfolding inOk segs anySeg inSeg
+inOk-cnt ix db prog = refl
+
+pub inOk-hdr : (ix : Ix) (db : Db) (prog j p w : ℕ) (st : Bool) → j < nAccs ix → isDup ix j ≡ false → p + w ≤ 88
+  → inOk ix db prog (slotAddr ix db j + p) w st ≡ true
+unfolding accSegs anySeg inSeg
+inOk-hdr ix db prog j p w st h d b = inOk-acc ix db prog j _ w st h (rw d grind)
+
+pub inOk-data : (ix : Ix) (db : Db) (prog j o w : ℕ) (st : Bool) → j < nAccs ix → isDup ix j ≡ false
+  → o + w ≤ length (db (key ix j)).bytes → (st ≡ true → changeable ix j (db (key ix j)) prog ≡ true)
+  → inOk ix db prog (slotAddr ix db j + 88 + o) w st ≡ true
+unfolding accSegs anySeg inSeg
+inOk-data ix db prog j o w true h d b c = inOk-acc ix db prog j _ w true h (rw (d, c refl) grind)
+inOk-data ix db prog j o w false h d b c = inOk-acc ix db prog j _ w false h (rw d grind)
+
+pub inOk-dup : (ix : Ix) (db : Db) (prog j w : ℕ) → j < nAccs ix → isDup ix j ≡ true → w ≤ 8
+  → inOk ix db prog (slotAddr ix db j) w false ≡ true
+unfolding accSegs anySeg inSeg
+inOk-dup ix db prog j w h d b = inOk-acc ix db prog j _ w false h (rw d grind)
+
+-- ---- reads of a slot header (account j its own first occurrence)
+pub rd-key : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → isDup ix j ≡ false → key ix j < 2 ^ 256
+  → rd 32 (image ix db) (slotAddr ix db j + 8) ≡ key ix j
+unfolding svm.Serial.slotHdr
+rd-key ix db j h d b =
+  let a = db (key ix j) in
+  let F8 = [ 255, svm.Serial.bit (svm.Account.isSigner ix j), svm.Serial.bit (isWritable ix j), svm.Serial.bit a.executable, 0, 0, 0, 0 ] in
+  rw (svm.Serial.rd-hdr ix db j 32 8 h d omega, let e : 8 ≡ length F8 + 0 = refl in e, rd-app-r 32 F8 _ 0,
+      rd-app-l 32 (le 32 (key ix j)) _ 0 (rw (length-le 32 (key ix j)) omega)) (rd-le 32 (key ix j) b)
+
+pub rd-flag2 : (a b c x : ℕ) (t : Bool) (rest : List ℕ) → rd 1 ([ a, b, svm.Serial.bit t, c, x, x, x, x ] ++ rest) 2 ≡ svm.Serial.bit t
+unfolding rd svm.Bytes.byte
+rd-flag2 a b c x true rest = refl
+rd-flag2 a b c x false rest = refl
+
+pub rd-writable : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → isDup ix j ≡ false
+  → rd 1 (image ix db) (slotAddr ix db j + 2) ≡ svm.Serial.bit (isWritable ix j)
+unfolding svm.Serial.slotHdr
+rd-writable ix db j h d = rw (svm.Serial.rd-hdr ix db j 1 2 h d omega) (rd-flag2 255 _ _ 0 (isWritable ix j) _)
+
+pub rd-marker : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → isDup ix j ≡ false → rd 1 (image ix db) (slotAddr ix db j) ≡ 255
+unfolding svm.Serial.slotHdr rd svm.Bytes.byte
+rd-marker ix db j h d = rw (let e : slotAddr ix db j ≡ slotAddr ix db j + 0 = omega in e, svm.Serial.rd-hdr ix db j 1 0 h d omega) refl
+
+pub firstIdx-le : (k : ℕ) (l : List ℕ) → svm.Serial.firstIdx k l ≤ length l
+unfolding svm.Serial.firstIdx
+firstIdx-le k [] = omega
+firstIdx-le k (x ∷ xs) = go (eqb k x) (firstIdx-le k xs)
+  where
+    go : (t : Bool) → svm.Serial.firstIdx k xs ≤ length xs → cond t 0 (suc (svm.Serial.firstIdx k xs)) ≤ suc (length xs)
+    go true ih = omega
+    go false ih = omega
+
+pub rd-dupmark : (ix : Ix) (db : Db) (j : ℕ) → j < nAccs ix → isDup ix j ≡ true → nAccs ix < 256
+  → rd 1 (image ix db) (slotAddr ix db j) ≡ svm.Serial.firstIdx (key ix j) ix.accs
+unfolding slotAt
+rd-dupmark ix db j h d n =
+  let x = svm.Serial.firstIdx (key ix j) ix.accs in
+  let sp = svm.Sbf.Words.rd-split 1 7 (le 8 x) 0 in
+  let xl : x < 256 = omega (firstIdx-le (key ix j) ix.accs) in
+  let r8 : rd 8 (le 8 x) 0 ≡ x = rd-le 8 x omega in
+  let l1 = svm.Bytes.rd-lt 1 (le 8 x) 0 in
+  rw (let e : slotAddr ix db j ≡ slotAddr ix db j + 0 = omega in e,
+      svm.Serial.rd-slot ix db j 1 0 h (rw d (rw (length-le 8 x) omega)), d) (omega (sp, r8, l1))

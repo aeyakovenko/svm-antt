@@ -1,0 +1,248 @@
+-- M4 infrastructure: a block-spec calculus over `Isa.run`. A block `c` sits at offset `o` of the
+-- code (`In`); `Spec C o c P Q R`: from any state at o satisfying P the machine either reaches
+-- o + |c| in a state satisfying Q, or halts in a state satisfying R. Blocks compose by `spec-seq`.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Nat use add_assoc, add-zero, zero-add, suc-add, add-suc
+from native.List use length, length-append
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Sbf.Isa use Insn, Cfg, St, Stat, running, halted, faulted, step, run, fetch
+
+pub run-add : (C : Cfg) (n m : ℕ) (s : St) → run C (n + m) s ≡ run C m (run C n s)
+unfolding run
+run-add C zero m s = ap (λ k. run C k s) (zero-add m)
+run-add C (suc n) m s = ap (λ k. run C k s) (suc-add n m) ∙ run-add C n m (step C s)
+
+-- a run from s reaches t
+abbrev pub Reach : Cfg → St → St → Type 0
+Reach C s t = (n : ℕ) × (run C n s ≡ t)
+
+pub reach-refl : (C : Cfg) (s : St) → Reach C s s
+unfolding run
+reach-refl C s = (0, refl)
+
+pub reach-trans : (C : Cfg) (s t u : St) → Reach C s t → Reach C t u → Reach C s u
+reach-trans C s t u a b = (a.0 + b.0, run-add C a.0 b.0 s ∙ ap (run C b.0) a.1 ∙ b.1)
+
+pub reach-step : (C : Cfg) (s : St) → Reach C s (step C s)
+unfolding run
+reach-step C s = (1, refl)
+
+-- block spec
+abbrev pub Spec : Cfg → ℕ → List Insn → (St → Type 0) → (St → Type 0) → (St → Type 0) → Type 0
+Spec C o c P Q R = (s : St) → s.pc ≡ o → P s → (t : St) × Reach C s t × (((t.pc ≡ o + length c) × Q t) ⊎ R t)
+
+pub spec-seq : (C : Cfg) (o : ℕ) (c1 c2 : List Insn) (P Q S R : St → Type 0)
+  → Spec C o c1 P Q R → Spec C (o + length c1) c2 Q S R → Spec C o (c1 ++ c2) P S R
+spec-seq C o c1 c2 P Q S R h1 h2 s e p = go (h1 s e p)
+  where
+    go : ((t : St) × Reach C s t × (((t.pc ≡ o + length c1) × Q t) ⊎ R t))
+      → (u : St) × Reach C s u × (((u.pc ≡ o + length (c1 ++ c2)) × S u) ⊎ R u)
+    go (t, r, inr x) = (t, r, inr x)
+    go (t, r, inl (et, q)) = go2 (h2 t et q)
+      where
+        go2 : ((u : St) × Reach C t u × (((u.pc ≡ o + length c1 + length c2) × S u) ⊎ R u))
+          → (u : St) × Reach C s u × (((u.pc ≡ o + length (c1 ++ c2)) × S u) ⊎ R u)
+        go2 (u, r2, inr y) = (u, reach-trans C s t u r r2, inr y)
+        go2 (u, r2, inl (eu, z)) = (u, reach-trans C s t u r r2, inl (eu ∙ rw (length-append c1 c2) omega, z))
+
+-- weakening
+pub spec-mono : (C : Cfg) (o : ℕ) (c : List Insn) (P P' Q Q' R R' : St → Type 0)
+  → ((s : St) → P' s → P s) → ((s : St) → Q s → Q' s) → ((s : St) → R s → R' s)
+  → Spec C o c P Q R → Spec C o c P' Q' R'
+spec-mono C o c P P' Q Q' R R' hp hq hr h s e p = go (h s e (hp s p))
+  where
+    go : ((t : St) × Reach C s t × (((t.pc ≡ o + length c) × Q t) ⊎ R t)) → (t : St) × Reach C s t × (((t.pc ≡ o + length c) × Q' t) ⊎ R' t)
+    go (t, r, inl (et, q)) = (t, r, inl (et, hq t q))
+    go (t, r, inr x) = (t, r, inr (hr t x))
+
+-- the empty block
+pub spec-nil : (C : Cfg) (o : ℕ) (P : St → Type 0) (R : St → Type 0) → Spec C o [] P P R
+spec-nil C o P R s e p = (s, reach-refl C s, inl (e ∙ omega, p))
+
+-- ---- where a block sits
+abbrev pub In : Cfg → ℕ → List Insn → Type 0
+In C o c = (j : ℕ) → j < length c → fetch C.code (o + j) ≡ fetch c j
+
+pub fetch-app-l : (xs ys : List Insn) (j : ℕ) → j < length xs → fetch (xs ++ ys) j ≡ fetch xs j
+unfolding fetch
+fetch-app-l [] ys j h = absurd omega
+fetch-app-l (x ∷ xs) ys zero h = refl
+fetch-app-l (x ∷ xs) ys (suc j) h = fetch-app-l xs ys j omega
+
+pub fetch-app-r : (xs ys : List Insn) (j : ℕ) → fetch (xs ++ ys) (length xs + j) ≡ fetch ys j
+unfolding fetch
+fetch-app-r [] ys j = ap (fetch ys) (zero-add j)
+fetch-app-r (x ∷ xs) ys j = ap (fetch (x ∷ (xs ++ ys))) (suc-add (length xs) j) ∙ fetch-app-r xs ys j
+
+pub in-l : (C : Cfg) (o : ℕ) (c1 c2 : List Insn) → In C o (c1 ++ c2) → In C o c1
+in-l C o c1 c2 h j lt = h j (rw (length-append c1 c2) omega) ∙ fetch-app-l c1 c2 j lt
+
+pub in-r : (C : Cfg) (o : ℕ) (c1 c2 : List Insn) → In C o (c1 ++ c2) → In C (o + length c1) c2
+in-r C o c1 c2 h j lt = ap (fetch C.code) (let e : o + length c1 + j ≡ o + (length c1 + j) = omega in e)
+  ∙ h (length c1 + j) (rw (length-append c1 c2) omega) ∙ fetch-app-r c1 c2 j
+
+-- the code at the pc of a state at o + j
+pub in-at : (C : Cfg) (o : ℕ) (c : List Insn) (j : ℕ) (s : St) → In C o c → s.pc ≡ o + j → j < length c → fetch C.code s.pc ≡ fetch c j
+in-at C o c j s h e lt = ap (fetch C.code) e ∙ h j lt
+
+-- ---- single steps
+pub step-exec : (C : Cfg) (s : St) (i : Insn) → s.stat ≡ running → fetch C.code s.pc ≡ some i → step C s ≡ svm.Sbf.Isa.exec C s i
+unfolding step
+step-exec C s i r f = rw (r, f) refl
+
+-- a block run in one step
+pub spec-one : (C : Cfg) (o : ℕ) (c : List Insn) (i : Insn) (P Q R : St → Type 0) → In C o c → 0 < length c → fetch c 0 ≡ some i
+  → ((s : St) → s.pc ≡ o → P s → (s.stat ≡ running) × ((svm.Sbf.Isa.exec C s i).pc ≡ o + length c) × Q (svm.Sbf.Isa.exec C s i))
+  → Spec C o c P Q R
+spec-one C o c i P Q R h lt f k s e p =
+  let r = k s e p in
+  let fs : fetch C.code s.pc ≡ some i = in-at C o c 0 s h (e ∙ omega) lt ∙ f in
+  (svm.Sbf.Isa.exec C s i, (1, unfold run in step-exec C s i r.0 fs), inl (r.1, r.2))
+
+-- ---- what each instruction does
+pub exec-alu64 : (C : Cfg) (s : St) (op : svm.Sbf.Isa.Alu) (d : ℕ) (src : svm.Sbf.Isa.Src) (v : ℕ)
+  → svm.Sbf.Isa.alu op (s.regs d) (svm.Sbf.Isa.operand s.regs src) ≡ some v
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.alu64 op d src) ≡ record s { pc = suc s.pc; regs = svm.Sbf.Isa.setR s.regs d v }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt
+exec-alu64 C s op d src v h = rw h refl
+
+pub exec-ldx : (C : Cfg) (s : St) (w d b off v : ℕ)
+  → svm.Sbf.Isa.load C s.mem w (svm.Sbf.Isa.wadd (s.regs b) (svm.Sbf.Isa.sext16 off)) ≡ some v
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.ldx w d b off) ≡ record s { pc = suc s.pc; regs = svm.Sbf.Isa.setR s.regs d v }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.setOpt
+exec-ldx C s w d b off v h = rw h refl
+
+pub exec-stx : (C : Cfg) (s : St) (w b r off : ℕ) (m : svm.Sbf.Isa.Mem)
+  → svm.Sbf.Isa.store C s.mem w (svm.Sbf.Isa.wadd (s.regs b) (svm.Sbf.Isa.sext16 off)) (s.regs r) ≡ some m
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.stx w b r off) ≡ record s { pc = suc s.pc; mem = m }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.memOpt
+exec-stx C s w b r off m h = rw h refl
+
+pub exec-st : (C : Cfg) (s : St) (w b off i : ℕ) (m : svm.Sbf.Isa.Mem)
+  → svm.Sbf.Isa.store C s.mem w (svm.Sbf.Isa.wadd (s.regs b) (svm.Sbf.Isa.sext16 off)) (svm.Sbf.Isa.sext32 i) ≡ some m
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.st w b off i) ≡ record s { pc = suc s.pc; mem = m }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.memOpt
+exec-st C s w b off i m h = rw h refl
+
+pub exec-lddw : (C : Cfg) (s : St) (d v : ℕ)
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.lddw d v) ≡ record s { pc = suc (suc s.pc); regs = svm.Sbf.Isa.setR s.regs d (v % svm.Sbf.Isa.U64) }
+unfolding svm.Sbf.Isa.exec
+exec-lddw C s d v = refl
+
+pub exec-exit : (C : Cfg) (s : St) → s.frames ≡ [] → svm.Sbf.Isa.exec C s svm.Sbf.Isa.exit ≡ record s { stat = halted }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.ret
+exec-exit C s h = rw h refl
+
+pub exec-ja : (C : Cfg) (s : St) (off t : ℕ) → svm.Sbf.Isa.jtgt s.pc off ≡ some t → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.ja off) ≡ record s { pc = t }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.goto
+exec-ja C s off t h = rw h refl
+
+pub exec-jmp-t : (C : Cfg) (s : St) (k : svm.Sbf.Isa.Cnd) (d : ℕ) (src : svm.Sbf.Isa.Src) (off t : ℕ)
+  → svm.Sbf.Isa.cnd k (s.regs d) (svm.Sbf.Isa.operand s.regs src) ≡ true → svm.Sbf.Isa.jtgt s.pc off ≡ some t
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.jmp k d src off) ≡ record s { pc = t }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.branch svm.Sbf.Isa.goto
+exec-jmp-t C s k d src off t h j = rw (h, j) refl
+
+pub exec-jmp-f : (C : Cfg) (s : St) (k : svm.Sbf.Isa.Cnd) (d : ℕ) (src : svm.Sbf.Isa.Src) (off : ℕ)
+  → svm.Sbf.Isa.cnd k (s.regs d) (svm.Sbf.Isa.operand s.regs src) ≡ false
+  → svm.Sbf.Isa.exec C s (svm.Sbf.Isa.jmp k d src off) ≡ record s { pc = suc s.pc }
+unfolding svm.Sbf.Isa.exec svm.Sbf.Isa.branch
+exec-jmp-f C s k d src off h = rw h refl
+
+-- a forward jump
+pub jtgt-fwd : (pc off : ℕ) → off < 32768 → svm.Sbf.Isa.jtgt pc off ≡ some (suc pc + off)
+unfolding svm.Sbf.Isa.jtgt
+jtgt-fwd pc off h = rw (svm.Account.ltb-of-lt h) refl
+
+-- a backward jump by x ≤ pc + 1
+pub jtgt-bwd : (pc x : ℕ) → 0 < x → x ≤ 32768 → x ≤ suc pc → svm.Sbf.Isa.jtgt pc (65536 - x) ≡ some (suc pc - x)
+unfolding svm.Sbf.Isa.jtgt
+jtgt-bwd pc x a b c = grind
+
+-- ---- address arithmetic and the regions
+pub sext16-neg : (b : ℕ) → b < 4096 → svm.Sbf.Isa.sext16 (61440 + b) ≡ 61440 + b + 18446744073709486080
+unfolding svm.Sbf.Isa.sext16
+sext16-neg b h = grind
+
+pub sext16-pos : (o : ℕ) → o < 32768 → svm.Sbf.Isa.sext16 o ≡ o
+unfolding svm.Sbf.Isa.sext16
+sext16-pos o h = grind
+
+-- r10 + (frame byte b) is MM_STACK + b
+pub frame-addr : (b : ℕ) → b < 4096 → svm.Sbf.Isa.wadd 8589938688 (svm.Sbf.Isa.sext16 (61440 + b)) ≡ 8589934592 + b
+unfolding svm.Sbf.Isa.wadd
+frame-addr b h = rw (sext16-neg b h) omega
+
+pub load-stack : (C : Cfg) (m : svm.Sbf.Isa.Mem) (w b : ℕ) → b + w ≤ length m.stack → b < 4294967296
+  → svm.Sbf.Isa.load C m w (8589934592 + b) ≡ some (svm.Bytes.rd w m.stack b)
+unfolding svm.Sbf.Isa.load svm.Sbf.Isa.inside
+load-stack C m w b h1 h2 =
+  rw (let e : (8589934592 + b) / 4294967296 ≡ 2 = omega in e, let e2 : (8589934592 + b) % 4294967296 ≡ b = omega in e2,
+      (native.Bool.leb-eq-true_iff (b + w) (length m.stack)).1 h1) refl
+
+pub store-stack : (C : Cfg) (m : svm.Sbf.Isa.Mem) (w b v : ℕ) → b + w ≤ length m.stack → b < 4294967296
+  → svm.Sbf.Isa.store C m w (8589934592 + b) v ≡ some (record m { stack = svm.Bytes.wr w m.stack b v })
+unfolding svm.Sbf.Isa.store svm.Sbf.Isa.inside
+store-stack C m w b v h1 h2 =
+  rw (let e : (8589934592 + b) / 4294967296 ≡ 2 = omega in e, let e2 : (8589934592 + b) % 4294967296 ≡ b = omega in e2,
+      (native.Bool.leb-eq-true_iff (b + w) (length m.stack)).1 h1) refl
+
+pub load-input : (C : Cfg) (m : svm.Sbf.Isa.Mem) (w o : ℕ) → o + w ≤ length m.input → o < 4294967296 → C.inOk o w false ≡ true
+  → svm.Sbf.Isa.load C m w (17179869184 + o) ≡ some (svm.Bytes.rd w m.input o)
+unfolding svm.Sbf.Isa.load svm.Sbf.Isa.inside
+load-input C m w o h1 h2 h3 =
+  rw (let e : (17179869184 + o) / 4294967296 ≡ 4 = omega in e, let e2 : (17179869184 + o) % 4294967296 ≡ o = omega in e2,
+      (native.Bool.leb-eq-true_iff (o + w) (length m.input)).1 h1, h3) refl
+
+pub store-input : (C : Cfg) (m : svm.Sbf.Isa.Mem) (w o v : ℕ) → o + w ≤ length m.input → o < 4294967296 → C.inOk o w true ≡ true
+  → svm.Sbf.Isa.store C m w (17179869184 + o) v ≡ some (record m { input = svm.Bytes.wr w m.input o v })
+unfolding svm.Sbf.Isa.store svm.Sbf.Isa.inside
+store-input C m w o v h1 h2 h3 =
+  rw (let e : (17179869184 + o) / 4294967296 ≡ 4 = omega in e, let e2 : (17179869184 + o) % 4294967296 ≡ o = omega in e2,
+      (native.Bool.leb-eq-true_iff (o + w) (length m.input)).1 h1, h3) refl
+
+-- an input address plus a small positive offset
+pub input-addr : (x off : ℕ) → off < 32768 → x + off < 4294967296
+  → svm.Sbf.Isa.wadd (17179869184 + x) (svm.Sbf.Isa.sext16 off) ≡ 17179869184 + (x + off)
+unfolding svm.Sbf.Isa.wadd
+input-addr x off h1 h2 = rw (sext16-pos off h1) omega
+
+-- ---- the guard: continue if the test holds, else `return c`
+abbrev pub gblk : svm.Sbf.Isa.Cnd → ℕ → svm.Sbf.Isa.Src → ℕ → List Insn
+gblk k d src c = svm.Sbf.Isa.jmp k d src 3 ∷ (svm.Sbf.Isa.lddw 0 c ∷ (svm.Sbf.Isa.lddw2 (c / 4294967296) ∷ (svm.Sbf.Isa.exit ∷ [])))
+
+pub spec-guard : (C : Cfg) (o : ℕ) (k : svm.Sbf.Isa.Cnd) (d : ℕ) (src : svm.Sbf.Isa.Src) (c : ℕ) (P Q R : St → Type 0)
+  → In C o (gblk k d src c)
+  → ((s : St) → s.pc ≡ o → P s → (s.stat ≡ running) × (s.frames ≡ [])
+      × (svm.Sbf.Isa.cnd k (s.regs d) (svm.Sbf.Isa.operand s.regs src) ≡ true → Q (record s { pc = o + 4 }))
+      × (svm.Sbf.Isa.cnd k (s.regs d) (svm.Sbf.Isa.operand s.regs src) ≡ false
+          → R (record s { pc = o + 3; regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64); stat = halted })))
+  → Spec C o (gblk k d src c) P Q R
+unfolding fetch
+spec-guard C o k d src c P Q R h ob s e p = go (svm.Sbf.Isa.cnd k (s.regs d) (svm.Sbf.Isa.operand s.regs src)) refl
+  where
+    go : (b : Bool) → svm.Sbf.Isa.cnd k (s.regs d) (svm.Sbf.Isa.operand s.regs src) ≡ b
+      → (t : St) × Reach C s t × (((t.pc ≡ o + 4) × Q t) ⊎ R t)
+    go true q =
+      let r = ob s e p in
+      let f0 : fetch C.code s.pc ≡ some (svm.Sbf.Isa.jmp k d src 3) = in-at C o (gblk k d src c) 0 s h (e ∙ omega) omega in
+      let t = record s { pc = o + 4 } in
+      let st : step C s ≡ t = step-exec C s _ r.0 f0 ∙ exec-jmp-t C s k d src 3 (o + 4) q (jtgt-fwd s.pc 3 omega ∙ ap some (rw e omega)) in
+      (t, (1, unfold run in st), inl (refl, r.2 q))
+    go false q =
+      let r = ob s e p in
+      let f0 : fetch C.code s.pc ≡ some (svm.Sbf.Isa.jmp k d src 3) = in-at C o (gblk k d src c) 0 s h (e ∙ omega) omega in
+      let s1 = record s { pc = suc s.pc } in
+      let f1 : fetch C.code s1.pc ≡ some (svm.Sbf.Isa.lddw 0 c) = in-at C o (gblk k d src c) 1 s1 h (rw e omega) omega in
+      let s2 = record s1 { pc = suc (suc s1.pc); regs = svm.Sbf.Isa.setR s1.regs 0 (c % svm.Sbf.Isa.U64) } in
+      let f2 : fetch C.code s2.pc ≡ some svm.Sbf.Isa.exit = in-at C o (gblk k d src c) 3 s2 h (rw e omega) omega in
+      let s3 = record s2 { stat = halted } in
+      let a1 : step C s ≡ s1 = step-exec C s _ r.0 f0 ∙ exec-jmp-f C s k d src 3 q in
+      let a2 : step C s1 ≡ s2 = step-exec C s1 _ r.0 f1 ∙ exec-lddw C s1 0 c in
+      let a3 : step C s2 ≡ s3 = step-exec C s2 _ r.0 f2 ∙ exec-exit C s2 r.1 in
+      let e3 : s3 ≡ record s { pc = o + 3; regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64); stat = halted } = ap (λ x. record s { pc = x; regs = svm.Sbf.Isa.setR s.regs 0 (c % svm.Sbf.Isa.U64); stat = halted }) (let z : suc (suc (suc s.pc)) ≡ o + 3 = omega in z) in
+      (s3, (3, unfold run in rw (a1, a2, a3) refl), inr (rw e3 (r.3 q)))

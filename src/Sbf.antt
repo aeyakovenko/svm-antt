@@ -7,3 +7,6 @@ pub mod Compile
 pub mod Elf
 pub mod Examples
 pub mod Diff
+pub mod Hoare
+pub mod Words
+pub mod Layout

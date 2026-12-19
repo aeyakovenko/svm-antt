@@ -1,0 +1,80 @@
+-- Little-endian splitting: a read or write of a + b bytes is a read or write of a bytes, then b
+-- bytes after them; a 32-byte value is four u64 words.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use add_assoc, add-zero, zero-add, suc-add, add-suc, mod-add-div, div-div-eq-div-mul, mul_comm, mul_assoc, pow-succ', mod-mod, mod-lt, mul-mod_right, add-mul-mod_self_left, add-mul-div_left, mod-eq_of_lt
+from native.List use length
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr, byte
+
+pub rd-split : (a b : ℕ) (d : List ℕ) (o : ℕ) → rd (a + b) d o ≡ rd a d o + 256 ^ a * rd b d (o + a)
+unfolding rd
+rd-split zero b d o = rw (zero-add b, add-zero o) omega
+rd-split (suc a) b d o =
+  rw (suc-add a b, rd-split a b d (suc o), let e : suc o + a ≡ o + suc a = omega in e, pow-succ' 256 a, mul_assoc 256 (256 ^ a) (rd b d (o + suc a))) omega
+
+pub wr-split : (a b : ℕ) (d : List ℕ) (o v : ℕ) → wr (a + b) d o v ≡ wr b (wr a d o v) (o + a) (v / 256 ^ a)
+unfolding wr
+wr-split zero b d o v = rw (zero-add b, add-zero o) (ap (wr b d o) (let e : v ≡ v / 1 = omega in e))
+wr-split (suc a) b d o v =
+  rw (suc-add a b, wr-split a b (native.List.set d o (v % 256)) (suc o) (v / 256), let e : suc o + a ≡ o + suc a = omega in e,
+      div-div-eq-div-mul v 256 (256 ^ a), pow-succ' 256 a) refl
+
+-- the bytes written are those of v below 256^n
+pub wr-low : (n : ℕ) (d : List ℕ) (o a b : ℕ) → wr n d o (a + 256 ^ n * b) ≡ wr n d o a
+unfolding wr
+wr-low zero d o a b = refl
+wr-low (suc n) d o a b =
+  let e1 : (a + 256 ^ suc n * b) % 256 ≡ a % 256 = rw (pow-succ' 256 n, mul_assoc 256 (256 ^ n) b) (add-mul-mod_self_left a 256 (256 ^ n * b)) in
+  let e2 : (a + 256 ^ suc n * b) / 256 ≡ a / 256 + 256 ^ n * b = rw (pow-succ' 256 n, mul_assoc 256 (256 ^ n) b) (add-mul-div_left a (256 ^ n * b) {y = 256} omega) in
+  rw (e1, e2, wr-low n (native.List.set d o (a % 256)) (suc o) (a / 256) b) refl
+
+-- mixed radix 2^64: four words below 2^64 are determined by their sum
+pub radix4 : (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → a0 < 18446744073709551616 → a1 < 18446744073709551616 → a2 < 18446744073709551616 → a3 < 18446744073709551616
+  → b0 < 18446744073709551616 → b1 < 18446744073709551616 → b2 < 18446744073709551616 → b3 < 18446744073709551616
+  → a0 + 18446744073709551616 * (a1 + 18446744073709551616 * (a2 + 18446744073709551616 * a3))
+    ≡ b0 + 18446744073709551616 * (b1 + 18446744073709551616 * (b2 + 18446744073709551616 * b3))
+  → (a0 ≡ b0) × (a1 ≡ b1) × (a2 ≡ b2) × (a3 ≡ b3)
+radix4 a0 a1 a2 a3 b0 b1 b2 b3 h0 h1 h2 h3 g0 g1 g2 g3 e = (omega, omega, omega, omega)
+
+abbrev pub K64 : ℕ
+K64 = 18446744073709551616
+
+-- a 32-byte read is four word reads
+pub rd32-words : (m : List ℕ) (a : ℕ) → rd 32 m a ≡ rd 8 m a + K64 * (rd 8 m (a + 8) + K64 * (rd 8 m (a + 16) + K64 * rd 8 m (a + 24)))
+rd32-words m a =
+  rw (rd-split 8 24 m a, rd-split 8 16 m (a + 8), rd-split 8 8 m (a + 8 + 8), let e1 : a + 8 + 8 ≡ a + 16 = omega in e1,
+      let e2 : a + 16 + 8 ≡ a + 24 = omega in e2) refl
+
+pub div-radix : (w r : ℕ) → w < K64 → (w + K64 * r) / K64 ≡ r
+div-radix w r h = add-mul-div_left w r {y = K64} omega ∙ rw (let e : w / K64 ≡ 0 = omega in e) (zero-add r)
+
+-- a 32-byte write of four words is four word writes
+pub wr32-words : (d : List ℕ) (o w0 w1 w2 w3 : ℕ) → w0 < K64 → w1 < K64 → w2 < K64
+  → wr 32 d o (w0 + K64 * (w1 + K64 * (w2 + K64 * w3))) ≡ wr 8 (wr 8 (wr 8 (wr 8 d o w0) (o + 8) w1) (o + 16) w2) (o + 24) w3
+wr32-words d o w0 w1 w2 w3 h0 h1 h2 =
+  rw (wr-split 8 24 d o _, wr-low 8 d o w0 _, div-radix w0 _ h0,
+      wr-split 8 16 (wr 8 d o w0) (o + 8) _, wr-low 8 (wr 8 d o w0) (o + 8) w1 _, div-radix w1 _ h1,
+      wr-split 8 8 (wr 8 (wr 8 d o w0) (o + 8) w1) (o + 8 + 8) _, wr-low 8 (wr 8 (wr 8 d o w0) (o + 8) w1) (o + 8 + 8) w2 _, div-radix w2 _ h2,
+      let e1 : o + 8 + 8 ≡ o + 16 = omega in e1, let e2 : o + 16 + 8 ≡ o + 24 = omega in e2) refl
+
+pub eqb-radix : (a0 a1 a2 a3 b0 b1 b2 b3 : ℕ) → a0 < K64 → a1 < K64 → a2 < K64 → a3 < K64 → b0 < K64 → b1 < K64 → b2 < K64 → b3 < K64
+  → native.Bool.eqb (a0 + K64 * (a1 + K64 * (a2 + K64 * a3))) (b0 + K64 * (b1 + K64 * (b2 + K64 * b3)))
+    ≡ (native.Bool.eqb a0 b0 && (native.Bool.eqb a1 b1 && (native.Bool.eqb a2 b2 && native.Bool.eqb a3 b3)))
+eqb-radix a0 a1 a2 a3 b0 b1 b2 b3 h0 h1 h2 h3 g0 g1 g2 g3 = go (native.Bool.eqb (a0 + K64 * (a1 + K64 * (a2 + K64 * a3))) (b0 + K64 * (b1 + K64 * (b2 + K64 * b3)))) refl
+  where
+    go : (t : Bool) → native.Bool.eqb (a0 + K64 * (a1 + K64 * (a2 + K64 * a3))) (b0 + K64 * (b1 + K64 * (b2 + K64 * b3))) ≡ t
+      → t ≡ (native.Bool.eqb a0 b0 && (native.Bool.eqb a1 b1 && (native.Bool.eqb a2 b2 && native.Bool.eqb a3 b3)))
+    go true e = let q = radix4 a0 a1 a2 a3 b0 b1 b2 b3 h0 h1 h2 h3 g0 g1 g2 g3 ((native.Bool.eqb-eq-true_iff _ _).0 e) in
+      rw (q.0, q.1, q.2, q.3, svm.Account.eqb-refl b0, svm.Account.eqb-refl b1, svm.Account.eqb-refl b2, svm.Account.eqb-refl b3) refl
+    go false e = grind
+
+-- equality of 32-byte reads, word by word
+pub eq32-words : (m n : List ℕ) (a b : ℕ) → native.Bool.eqb (rd 32 m a) (rd 32 n b)
+  ≡ (native.Bool.eqb (rd 8 m a) (rd 8 n b) && (native.Bool.eqb (rd 8 m (a + 8)) (rd 8 n (b + 8))
+     && (native.Bool.eqb (rd 8 m (a + 16)) (rd 8 n (b + 16)) && native.Bool.eqb (rd 8 m (a + 24)) (rd 8 n (b + 24)))))
+eq32-words m n a b =
+  let l = svm.Bytes.rd-lt 8 in
+  rw (rd32-words m a, rd32-words n b)
+    (eqb-radix _ _ _ _ _ _ _ _ (l m a) (l m (a + 8)) (l m (a + 16)) (l m (a + 24)) (l n b) (l n (b + 8)) (l n (b + 16)) (l n (b + 24)))
