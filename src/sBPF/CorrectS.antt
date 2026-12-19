@@ -300,16 +300,21 @@ cpS-ok S ro X code cp p o cl db L wx hs ht ck okh kb h =
   leafS2 S X code ro cp p o cl db L wx (and-l2 okh) (and-r2 {a = lf p} okh) h
 
 -- ==== THE STRICT THEOREM: from a host state with at least costP p compute units, whose region table
--- is Load's and whose table is the accounts, the compiled bytes of a program that takes no invoke
--- HALT, with the program's result (accounts imaged, r0 = 0) or its error code: never an abort
+-- is Load's and whose table is the accounts, the compiled bytes HALT with the program's result
+-- (accounts imaged, r0 = 0) or its error code; they abort only where the program itself errs
 abbrev pub RtOutS : svm.sBPF.Sim.Ctx → Prog → svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0
-RtOutS X p t = (t.stat ≡ svm.sBPF.Isa.halted)
-    × (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
-       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0)))
+RtOutS X p t = svm.sBPF.CorrectI.OutR true X p t
 
-pub out-s : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → svm.sBPF.CorrectI.OutR true X p t → RtOutS X p t
-out-s X p t (inl h) = h
-out-s X p t (inr f) = absurd f.1
+pub outS-ok : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) (g : Db) → RtOutS X p t
+  → svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok g
+  → (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix g)
+outS-ok X p t g (inl h) e = or3 h.1
+  where
+    or3 : (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix db'))
+       ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf X) p X.db0 ≡ err (t.regs 0))) → (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image X.ix g)
+    or3 (inl s) = (h.0, s.2, s.3 ∙ ap (svm.Serial.image X.ix) (svm.sBPF.CpiDec.ok-inj _ _ (sym s.1 ∙ e)))
+    or3 (inr r) = absurd (svm.sBPF.CpiDec.err-ok _ g (sym r ∙ e))
+outS-ok X p t g (inr f) e = absurd (svm.sBPF.CpiDec.err-ok _ g (sym f.1.1 ∙ e))
 
 pub compile-ok-S : (S : svm.Runtime.Pda.Sha) (ro : List ℕ) (X : svm.sBPF.Sim.Ctx) (p : Prog) (cp : CPT) (h0 : svm.Runtime.sBPFHost.RtH)
   → svm.sBPF.Correct.WfX X → ((k : ℕ) → (X.db0 k).lamports < svm.sBPF.Isa.U64) → X.ix.slot < 2 ^ 64 → X.ts < 2 ^ 64
@@ -351,11 +356,12 @@ compile-ok-S S ro X p cp h0 wx lam hs ht ck okh kb i0 =
       let body = cpS-ok {K = h0.hs.cu} S ro X (svm.sBPF.Compile.compile p) cp p 38 true X.db0 (λ m. 0) wx hs ht ck okh kb hB u1 pr.2 pre in
       let e = svm.sBPF.CorrectI.epi-ok S ro X cp p _ body.0
         (svm.sBPF.Hoare.reach-trans (svm.sBPF.CorrectI.CfgI S ro p) _ u1 body.0 reach1 body.1) body.2 hE in
-      (e.0, e.1, out-s X p e.0 e.2)
+      e
 
 pub outS-stop : (X : svm.sBPF.Sim.Ctx) (p : Prog) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → RtOutS X p t → svm.sBPF.Lift.isRunning t.stat ≡ false
 unfolding svm.sBPF.Lift.isRunning
-outS-stop X p t h = rw h.0 refl
+outS-stop X p t (inl h) = rw h.0 refl
+outS-stop X p t (inr f) = rw f.0 refl
 
 -- ==== ON antt-rt's MACHINE: with at least costP p compute units, for all fuel past some N the run
 -- ends HALTED with the program's result or its error code (no abort), for a program taking no invoke
@@ -512,15 +518,4 @@ close-witness S call tx stack = go (insFull-runCode-S S (5 ∷ 0 ∷ 0 ∷ 0 ∷
       → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 g3)
         × ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
              call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
-    go (N, t, o, h) = fin N t o.0 o.1 h
-      where
-        fin : (N : ℕ) (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) → t.stat ≡ svm.sBPF.Isa.halted
-          → (((db' : Db) × (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf wX3) svm.sBPF.InsFull.insFull wDb ≡ ok db') × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 db'))
-              ⊎ (svm.sBPF.Prog.runP (svm.sBPF.Sim.envOf wX3) svm.sBPF.InsFull.insFull wDb ≡ err (t.regs 0)))
-          → ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
-               call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
-          → (N : ℕ) × (t : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH) × (t.stat ≡ svm.sBPF.Isa.halted) × (t.regs 0 ≡ 0) × (t.mem.input ≡ svm.Serial.image wIx3 g3)
-            × ((m : ℕ) → svm.Runtime.Machine.runCode S (5 ∷ 0 ∷ 0 ∷ 0 ∷ 7 ∷ []) (record { code = svm.sBPF.Compile.compile svm.sBPF.InsFull.insFull; ro = []; entry = 0 }) (N + m)
-                 call tx stack 30100 wIx3 wDb ≡ svm.Runtime.Machine.endM wIx3 wDb t)
-        fin N t hl (inl s) h = (N, t, hl, s.2, s.3 ∙ ap (svm.Serial.image wIx3) (svm.sBPF.CpiDec.ok-inj _ _ (sym s.1 ∙ w3-reach)), h)
-        fin N t hl (inr e) h = absurd (svm.sBPF.CpiDec.err-ok _ g3 (sym e ∙ w3-reach))
+    go (N, t, o, h) = let z = outS-ok wX3 svm.sBPF.InsFull.insFull t g3 o w3-reach in (N, t, z.0, z.1, z.2, h)
