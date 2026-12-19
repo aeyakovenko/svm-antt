@@ -2,7 +2,7 @@
 
 Goal: keep the trusted statement "the svm-antt model behaves as Agave on mainnet" as small and as
 well evidenced as possible. Each rule here is transcribed from the Agave source that LiteSVM
-0.18.2 runs (Agave crates 4.3.2), with the branch that the LIVE mainnet feature set selects. Where
+0.18.2 / 0.18.4 run (Agave crates 4.3.2), with the branch that the LIVE mainnet feature set selects. Where
 it says "tested", the rule agrees with LiteSVM configured with that live feature set on the vectors
 of `tools/difftest/`. That is evidence, not proof.
 
@@ -128,7 +128,13 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 
 ## Differential testing (tools/difftest) — tested, not proved
 
-LiteSVM 0.18.2 runs with the live feature set installed before the builtins, the live Rent
+LiteSVM **0.18.4** (2026-12-10; still Agave crates 4.3.2). Its bundled mainnet list
+(`LiteSVM::mainnet_feature_set`, 257 ids) equals the live list restricted to ids 4.3.2 knows,
+except SIMD-0500 (`B8JJXCy5…`, disables DEPLOYING sBPF v0-v2; execution is unaffected), which is
+live and not bundled. It includes the SIMD-0460 gates, direct mapping, SIMD-0449 and
+`set_lamports_per_byte_to_2575` (`cargo run --release -- --compare-bundled` prints the
+difference). The suite agrees in full under both the fetched live list (the default) and the
+bundled list (`--bundled`). It runs with the live feature set installed before the builtins, the live Rent
 sysvar, the deployed p-token ELF, and a scripted sBPF v3 "puppet" program. The model runs the same
 transactions through `Runtime.Tx.run` (System, the puppet model, `svm.Spl`) and is evaluated
 with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, failing instruction,

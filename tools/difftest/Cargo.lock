@@ -1486,9 +1486,9 @@ dependencies = [
 
 [[package]]
 name = "litesvm"
-version = "0.18.2"
+version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22637a0a14832bbb20d7c397dfe2af3b5470a475b0645c0898a267ebfc706318"
+checksum = "b2a6dbf0032ee4d7020b10907a679e1aaa686418a809bd25c8b9e25d580ea9f0"
 dependencies = [
  "agave-feature-set",
  "agave-reserved-account-keys",

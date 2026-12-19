@@ -7,7 +7,7 @@ publish = false
 description = "Differential tests: LiteSVM on the live mainnet feature set vs the svm-antt model"
 
 [dependencies]
-litesvm = "=0.18.2"
+litesvm = "=0.18.4"
 agave-feature-set = "=4.3.2"
 solana-account = "4"
 solana-address = { version = "~2.7.0", features = ["curve25519"] }

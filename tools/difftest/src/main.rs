@@ -73,8 +73,9 @@ fn load_live(path: &PathBuf) -> Live {
 
 fn new_svm(live: &Live) -> LiteSVM {
     // install the live features BEFORE the builtins (LiteSVM::new() would bake in its own list)
+    let fs = if std::env::args().any(|a| a == "--bundled") { LiteSVM::mainnet_feature_set() } else { live.features.clone() };
     let mut svm = LiteSVM::default()
-        .with_feature_set(live.features.clone())
+        .with_feature_set(fs)
         .with_builtins()
         .with_lamports(1_000_000_000_000_000)
         .with_sysvars()
@@ -783,8 +784,24 @@ fn main() {
             "--features" => features = args.next().expect("FILE").into(),
             "--antt" => antt = args.next().expect("PATH").into(),
             "--only" => only = args.next(),
+            "--bundled" => {}
+            "--compare-bundled" => {
+                // LiteSVM's own mainnet list vs the live one (both as sets of ids)
+                let live = load_live(&features);
+                let bundled = LiteSVM::mainnet_feature_set();
+                let b: BTreeSet<String> = bundled.active().keys().map(|k| k.to_string()).collect();
+                let l: BTreeSet<String> = live.features.active().keys().map(|k| k.to_string()).collect();
+                println!("bundled {} / live {}", b.len(), l.len());
+                for k in l.difference(&b) { println!("live, not bundled: {k} {}", FEATURE_NAMES.get(&Address::from_str(k).unwrap()).unwrap_or(&"(unknown to 4.3.2)")); }
+                for k in b.difference(&l) { println!("bundled, not live: {k} {}", FEATURE_NAMES.get(&Address::from_str(k).unwrap()).unwrap_or(&"?")); }
+                return;
+            }
             _ => panic!("unknown argument {a}"),
         }
+    }
+    if std::env::args().any(|a| a == "--bundled") {
+        // run against LiteSVM 0.18.4's own mainnet list instead of the fetched one
+        eprintln!("using LiteSVM's bundled mainnet feature set");
     }
     let antt = if antt.is_relative() { manifest().join(antt) } else { antt };
     let live = load_live(&features);

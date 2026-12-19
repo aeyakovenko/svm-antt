@@ -1,4 +1,4 @@
-# live mainnet-beta feature set, fetched from https://api.mainnet-beta.solana.com at slot 483218323
+# live mainnet-beta feature set, fetched from https://api.mainnet-beta.solana.com at slot 483235852
 # rpc node: solana-core 4.5.1, feature-set 1114245175
 # 321 active, 2 accounts not yet activated (excluded)
 # rent-sysvar 0f0a000000000000000000000000f03f32
