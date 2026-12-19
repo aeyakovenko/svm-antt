@@ -4,8 +4,10 @@ pub mod Facts
 pub mod Keq
 pub mod Expr
 pub mod Fast
+pub mod EqI
 pub mod Frame
 pub mod Pure
+pub mod Outline
 pub mod MulDivF
 pub mod Pipeline
 pub mod Pilot

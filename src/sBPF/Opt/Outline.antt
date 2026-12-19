@@ -1,0 +1,87 @@
+-- Outlining: a statement whose code is a shared block's is compiled as a call site
+--   KR := return pc; ja block; [return here] KR := 0
+-- and each shared block ends with a dispatch on KR that jumps back to the site it came from. KR is a
+-- local the program never mentions (`Frame.mentP`), so the block runs as the statement would
+-- (`Frame.exec-frame`), and KR is 0 again after every site.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb, eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb-eq-true_iff, leb-eq-true_iff
+from native.List use length, length-append
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, fun_ext, subst, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, wr
+from svm.Account use Db, Res, ok, err, bind
+from svm.sBPF.Isa use Cfg, St, Insn, running, halted, setR, U64, ldx, stx, st, jmp, ja, jne, imm, reg
+from svm.sBPF.Hoare use Spec, In, Reach, reach-trans, in-at, in-l, in-r, step-exec, exec-ja, jtgt-fwd, jtgt-bwd
+from svm.sBPF.Sim use Ctx, envOf, Rep, rep-reg, setR-same
+from svm.sBPF.Prog use Prog, Loc, PS, setL, exec
+from svm.sBPF.Opt.Frame use mentP, mapK, exec-frame
+
+abbrev pub KR : ℕ
+KR = 191
+
+-- the dispatch entries from pc e: return to r if KR = r
+unfoldable pub entries : ℕ → List ℕ → List Insn
+entries e [] = []
+entries e (r ∷ rs) = jmp jne 1 (imm r) 1 ∷ (ja (65536 - (e + 2 - r)) ∷ entries (e + 2) rs)
+
+unfoldable pub entWf : ℕ → List ℕ → Bool
+entWf e [] = true
+entWf e (r ∷ rs) = ltb r 2147483648 && (leb r e && (leb (e + 2) (r + 32768) && entWf (e + 2) rs))
+
+unfoldable pub memN : ℕ → List ℕ → Bool
+memN r [] = false
+memN r (x ∷ xs) = eqb r x || memN r xs
+
+-- r1 := KR, then the entries
+abbrev pub dispC : ℕ → List ℕ → List Insn
+dispC d rs = ldx 8 1 10 (61440 + 8 * KR) ∷ entries (suc d) rs
+
+-- the call site at o for a block at b
+abbrev pub siteC : ℕ → ℕ → List Insn
+siteC o b = st 8 10 (61440 + 8 * KR) (o + 2) ∷ (ja (b - (o + 2)) ∷ (st 8 10 (61440 + 8 * KR) 0 ∷ []))
+
+pub one-step : (C : Cfg) (s : St) (i : Insn) → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → Reach C s (svm.sBPF.Isa.exec C s i)
+one-step C s i r f = (1, unfold svm.sBPF.Isa.run in step-exec C s i r f)
+
+pub step-to : (C : Cfg) (s t : St) (i : Insn) → s.stat ≡ running → svm.sBPF.Isa.fetch C.code s.pc ≡ some i → svm.sBPF.Isa.exec C s i ≡ t → Reach C s t
+step-to C s t i r f e = subst (λ x. Reach C s x) e (one-step C s i r f)
+
+-- the entries take the machine to r, changing nothing else
+pub ent-ok : (C : Cfg) (e : ℕ) (rs : List ℕ) (r : ℕ) (s : St) → In C e (entries e rs) → memN r rs ≡ true → entWf e rs ≡ true
+  → s.pc ≡ e → s.stat ≡ running → s.regs 1 ≡ r → Reach C s (record s { pc = r })
+unfolding entries memN entWf svm.sBPF.Isa.fetch
+ent-ok C e [] r s h m w pe rn r1 = absurd cc
+ent-ok C e (r2 ∷ rs) r s h m w pe rn r1 =
+  let w1 = svm.sBPF.Correct.and-r {a = ltb r2 2147483648} w in
+  let w2 = svm.sBPF.Correct.and-r {a = leb r2 e} w1 in
+  let rl : r2 < 2147483648 = svm.sBPF.Correct.lt-of (svm.sBPF.Correct.and-l w) in
+  let re : r2 ≤ e = (leb-eq-true_iff r2 e).0 (svm.sBPF.Correct.and-l w1) in
+  let rx : e + 2 ≤ r2 + 32768 = (leb-eq-true_iff _ _).0 (svm.sBPF.Correct.and-l w2) in
+  let E2 : List Insn = jmp jne 1 (imm r2) 1 ∷ (ja (65536 - (e + 2 - r2)) ∷ []) in
+  let f0 : svm.sBPF.Isa.fetch C.code s.pc ≡ some (jmp jne 1 (imm r2) 1) = in-at C e (entries e (r2 ∷ rs)) 0 s h (pe ∙ omega) omega in
+  let ci : svm.sBPF.Isa.cnd jne (s.regs 1) (svm.sBPF.Isa.operand s.regs (imm r2)) ≡ not (eqb r r2) =
+    unfold svm.sBPF.Isa.cnd svm.sBPF.Isa.operand in rw (r1, svm.sBPF.Correct.sext32-small r2 rl) refl in
+  let f1 : (t : St) → t.pc ≡ suc e → svm.sBPF.Isa.fetch C.code t.pc ≡ some (ja (65536 - (e + 2 - r2))) = λ t q. in-at C e (entries e (r2 ∷ rs)) 1 t h (q ∙ omega) omega in
+  go re rx (eqb r r2) refl ci f0 f1 (λ s2 m2 pe2 rn2 r12. ent-ok C (e + 2) rs r s2 (in-r C e E2 (entries (e + 2) rs) h) m2 (svm.sBPF.Correct.and-r {a = leb (e + 2) (r2 + 32768)} w2) pe2 rn2 r12)
+  where
+    go : r2 ≤ e → e + 2 ≤ r2 + 32768 → (b : Bool) → eqb r r2 ≡ b → svm.sBPF.Isa.cnd jne (s.regs 1) (svm.sBPF.Isa.operand s.regs (imm r2)) ≡ not b
+      → svm.sBPF.Isa.fetch C.code s.pc ≡ some (jmp jne 1 (imm r2) 1)
+      → ((t : St) → t.pc ≡ suc e → svm.sBPF.Isa.fetch C.code t.pc ≡ some (ja (65536 - (e + 2 - r2))))
+      → ((s2 : St) → memN r rs ≡ true → s2.pc ≡ e + 2 → s2.stat ≡ running → s2.regs 1 ≡ r → Reach C s2 (record s2 { pc = r }))
+      → Reach C s (record s { pc = r })
+    go re rx true eb ci f0 f1 ih =
+      let er : r ≡ r2 = (eqb-eq-true_iff r r2).0 eb in
+      let s1 = record s { pc = suc s.pc } in
+      let a1 : svm.sBPF.Isa.exec C s (jmp jne 1 (imm r2) 1) ≡ s1 = svm.sBPF.Hoare.exec-jmp-f C s jne 1 (imm r2) 1 ci in
+      let a2 : svm.sBPF.Isa.exec C s1 (ja (65536 - (e + 2 - r2))) ≡ record s1 { pc = r2 } =
+        exec-ja C s1 _ r2 (ap (λ q. svm.sBPF.Isa.jtgt q (65536 - (e + 2 - r2))) (ap suc pe) ∙ jtgt-bwd (suc e) (e + 2 - r2) (omega re) (omega rx) (omega re) ∙ ap some omega) in
+      reach-trans C s s1 (record s { pc = r }) (step-to C s s1 _ rn f0 a1)
+        (step-to C s1 (record s { pc = r }) _ rn (f1 s1 (ap suc pe)) (a2 ∙ ap (λ q. record s { pc = q }) (sym er)))
+    go re rx false eb ci f0 f1 ih =
+      let s1 = record s { pc = e + 2 } in
+      let a1 : svm.sBPF.Isa.exec C s (jmp jne 1 (imm r2) 1) ≡ s1 =
+        svm.sBPF.Hoare.exec-jmp-t C s jne 1 (imm r2) 1 (e + 2) ci (jtgt-fwd s.pc 1 omega ∙ ap some (rw pe omega)) in
+      reach-trans C s s1 (record s { pc = r }) (step-to C s s1 _ rn f0 a1) (ih s1 (rw eb at m) refl rn r1)
