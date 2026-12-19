@@ -43,3 +43,4 @@ pub mod ProcOk
 pub mod ProcLay
 pub mod MeterSim
 pub mod Meter
+pub mod Decl
