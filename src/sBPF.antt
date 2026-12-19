@@ -20,3 +20,4 @@ pub mod Ins
 pub mod Opt
 pub mod InsSpec
 pub mod InsBridge
+pub mod InsCert

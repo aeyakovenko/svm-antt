@@ -208,13 +208,16 @@ unfoldable pub requestP : Prog
 requestP = seqs requestL
 
 -- ---- the entrypoint
-unfoldable pub insProg : Prog
-insProg = seqs
+abbrev pub insL : List Prog
+insL =
   [ req (vle (lit 1) ixlen) E_IXDATA
   , set L_OP (ixd 1 (lit 0))
   , ite (veq (loc L_OP) (lit 3)) closeP
       (ite (veq (loc L_OP) (lit 4)) requestP
         (ite (veq (loc L_OP) (lit 5)) cancelP (fail E_INSTR))) ]
+
+unfoldable pub insProg : Prog
+insProg = seqs insL
 
 pub insProg-wf : wfP insProg ≡ true
 unfolding insProg closeP cancelP requestP mulDivP svm.sBPF.MulDiv.limbsP svm.sBPF.MulDiv.divP svm.sBPF.MulDiv.subD svm.sBPF.MulDiv.divStep seqs wfP svm.sBPF.CorrectP.assigns svm.sBPF.Correct.wfV svm.sBPF.Correct.wfK svm.sBPF.Correct.isW svm.sBPF.Compile.cp svm.sBPF.Compile.cv svm.sBPF.Compile.kaddr svm.sBPF.Compile.opc
