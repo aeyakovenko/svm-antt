@@ -10,8 +10,10 @@
 --         writing the result back into the serialized input is the machine-integration step.
 -- CU: the machine's step count is the per-instruction cost (antt-sbf); syscall charges and the
 -- budget fault (ComputationalBudgetExceeded as a `sysErr`) are here, through `HS.cu`.
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌%◌
-from native.Bool use leb, eqb
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from native.Nat use zero-add, add-zero, add-suc, suc-add, pow-suc, mul-add, mul_assoc, mul_comm
+from native.Bool use leb, ltb, eqb, ltb-eq-false_iff
 from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
@@ -48,6 +50,11 @@ H_FIND_PA = 1213221432
 abbrev pub putL : List ℕ → ℕ → List ℕ → List ℕ
 putL m a bs = take a m ++ (bs ++ drop (a + length bs) m)
 
+-- bytes written as the machine's own stores do (`Isa.store` uses `wr`): the bytes as one
+-- little-endian number (quadratic to EVALUATE for long writes; the difftest model splices lists)
+abbrev pub wrL : List ℕ → ℕ → List ℕ → List ℕ
+wrL d o bs = svm.Bytes.wr (length bs) d o (svm.Bytes.rd (length bs) bs 0)
+
 abbrev pub fits : List ℕ → ℕ → ℕ → Bool
 fits l o n = leb (o + n) (length l)
 
@@ -67,9 +74,9 @@ unfoldable pub wrV : (ℕ → ℕ → Bool → Bool) → Mem → ℕ → List �
 wrV inOk m a bs = go (a / 4294967296) (a % 4294967296)
   where
     go : ℕ → ℕ → Res Mem
-    go (suc (suc zero)) o = cond (fits m.stack o (length bs)) (ok (record m { stack = putL m.stack o bs })) (err PFC)
-    go (suc (suc (suc zero))) o = cond (fits m.heap o (length bs)) (ok (record m { heap = putL m.heap o bs })) (err PFC)
-    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o (length bs) && inOk o (length bs) true) (ok (record m { input = putL m.input o bs })) (err PFC)
+    go (suc (suc zero)) o = cond (fits m.stack o (length bs)) (ok (record m { stack = wrL m.stack o bs })) (err PFC)
+    go (suc (suc (suc zero))) o = cond (fits m.heap o (length bs)) (ok (record m { heap = wrL m.heap o bs })) (err PFC)
+    go (suc (suc (suc (suc zero)))) o = cond (fits m.input o (length bs) && inOk o (length bs) true) (ok (record m { input = wrL m.input o bs })) (err PFC)
     go k o = err PFC
 
 abbrev pub isaMem : List ℕ → (ℕ → ℕ → Bool → Bool) → MemI Mem
@@ -116,3 +123,52 @@ rtHostC S ro h rs m st = cond (eqb h H_INVOKE)
 -- from the host state
 abbrev pub rtCfg : Sha → List svm.sBPF.Isa.Insn → List ℕ → CfgH RtH
 rtCfg S code ro = record { code = code; ro = ro; inOk = λ st. st.inOk; host = rtHostC S ro }
+
+-- ---- the Clock syscall meets antt-sbf's `HostOk` shape (svm.sBPF.CorrectP)
+
+abbrev pub le8 : ℕ → List ℕ
+le8 x = svm.Bytes.le 8 x
+
+-- a little-endian read splits at any width
+pub rd-split : (a b : ℕ) (d : List ℕ) (o : ℕ) → svm.Bytes.rd (a + b) d o ≡ svm.Bytes.rd a d o + 256 ^ a * svm.Bytes.rd b d (o + a)
+unfolding svm.Bytes.rd
+rd-split zero b d o = rw (zero-add b, add-zero o) (sym (zero-add _ ∙ one-mul _))
+  where
+    one-mul : (x : ℕ) → 1 * x ≡ x
+    one-mul x = omega
+rd-split (suc a) b d o =
+  rw (suc-add a b, add-suc o a, rd-split a b d (suc o), suc-add o a) (ar (svm.Bytes.byte d o) (svm.Bytes.rd a d (suc o)) (256 ^ a) (svm.Bytes.rd b d (suc (o + a))) refl)
+  where
+    ar : (B X P Y : ℕ) → P ≡ 256 ^ a → B + 256 * (X + P * Y) ≡ B + 256 * X + 256 ^ suc a * Y
+    ar B X P Y e = rw (mul-add 256 X (P * Y), sym (mul_assoc 256 P Y), pow-suc 256 a, mul_comm (256 ^ a) 256, ← e) omega
+
+pub rd-cons : (x : ℕ) (r : List ℕ) (m : ℕ) → x < 2 ^ 64 → svm.Bytes.rd (8 + m) (le8 x ++ r) 0 ≡ x + 18446744073709551616 * svm.Bytes.rd m r 0
+rd-cons x r m h =
+  let a : svm.Bytes.rd 8 (le8 x ++ r) 0 ≡ x = svm.Bytes.rd-app-l 8 (le8 x) r 0 (rw (svm.Bytes.length-le 8 x) omega) ∙ svm.Bytes.rd-le 8 x h in
+  let b : svm.Bytes.rd m (le8 x ++ r) 8 ≡ svm.Bytes.rd m r 0 = rw (svm.Bytes.length-le 8 x) at (svm.Bytes.rd-app-r m (le8 x) r 0) in
+  rd-split 8 m (le8 x ++ r) 0 ∙ rw (a, b) refl
+
+-- the Clock bytes `les [slot, 0, 0, 0, ts]` read as one 40-byte number: antt-sbf's VCLK
+pub rd-clock : (s t : ℕ) → s < 2 ^ 64 → t < 2 ^ 64
+  → svm.Bytes.rd 40 (svm.Runtime.Sys.les (s ∷ 0 ∷ 0 ∷ 0 ∷ t ∷ [])) 0 ≡ s + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * t
+unfolding svm.Runtime.Sys.les
+rd-clock s t hs ht =
+  let z : 0 < 2 ^ 64 = omega in
+  rw (rd-cons s _ 32 hs, rd-cons 0 _ 24 z, rd-cons 0 _ 16 z, rd-cons 0 _ 8 z, rd-cons t [] 0 ht) (unfold svm.Bytes.rd in omega)
+
+pub length-les5 : (a b c d e : ℕ) → length (svm.Runtime.Sys.les (a ∷ b ∷ c ∷ d ∷ e ∷ [])) ≡ 40
+unfolding svm.Runtime.Sys.les
+length-les5 a b c d e = simp (native.List.length-append, svm.Bytes.length-le) refl
+
+-- THE CLOCK SYSCALL OF THIS HOST IS antt-sbf's `HostOk` CLOCK (svm.sBPF.CorrectP): with the Clock
+-- [slot, 0, 0, 0, ts], at least 140 CU, r1 = the frame's scratch area, a full stack, it writes VCLK
+-- at SCRB, returns 0 and charges 140 CU
+pub rtHost-clock : (S : Sha) (ro : List ℕ) (rs : ℕ → ℕ) (m : Mem) (st : RtH) (slot ts : ℕ)
+  → st.hs.clock ≡ (slot ∷ 0 ∷ 0 ∷ 0 ∷ ts ∷ []) → 140 ≤ st.hs.cu → slot < 2 ^ 64 → ts < 2 ^ 64
+  → rs 1 ≡ 8589934592 + svm.sBPF.Compile.SCRB → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE
+  → rtHost S ro H_CLOCK rs m st ≡ sysOk 0 (record m { stack = svm.Bytes.wr 40 m.stack svm.sBPF.Compile.SCRB (slot + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * ts) })
+      (record st { hs = record st.hs { cu = st.hs.cu - 140 } })
+unfolding rtHost toRes svm.Runtime.Sys.clockSys svm.Runtime.Budget.charge rdV wrV
+rtHost-clock S ro rs m st slot ts ec cu hs ht r1 ls =
+  let lt : ltb st.hs.cu 140 ≡ false = (ltb-eq-false_iff _ _).1 cu in
+  rw (r1, lt, ls, ec, length-les5 slot 0 0 0 ts, rd-clock slot ts hs ht) refl
