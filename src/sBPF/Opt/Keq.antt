@@ -19,7 +19,7 @@ from svm.sBPF.Hoare use Spec, In, in-eq, spec-eq, spec-pure, spec-hyp, spec-seq,
 from svm.sBPF.Sim use Ctx, envOf, Rep, Tmp, MMI, rep-reg, setR-same, setR-other
 from svm.sBPF.Prog use Loc, Val, ev, keq, KRef, kKey, kOwner, kProg, kFld, kIxd, b2n
 from svm.sBPF.Compile use kaddr, TBLB, TMPB
-from svm.sBPF.Correct use WfX, CfgOk, wfK, wfV, Pre, PostV, FailV, spec-stf, RS, KAt, WordsOk, Stab3, KK, wrd, kaddr-ok, ld-word, fi, sa-eq, hdr-words, alu-add-lt, and-l, and-r, lt-of, spec-ldf, spec-alu, spec-ldin
+from svm.sBPF.Correct use WfX, CfgOk, wfK, wfV, Pre, PostV, FailV, spec-stf, RS, KAt, WordsOk, Stab2, Stab3, stab3-2, KK, wrd, kaddr-ok, ld-word, fi, sa-eq, hdr-words, alu-add-lt, and-l, and-r, lt-of, spec-ldf, spec-alu, spec-ldin
 from svm.sBPF.Opt.Facts use Fact, FOk, fN, fL, known, known-ok
 
 -- ---- addresses
@@ -33,12 +33,12 @@ kaddrO F (kFld i o) = cond (known F (fN (suc i)) && known F (fL i (o + 32))) (tb
 kaddrO F r = kaddr r
 
 -- r2 := account i's table entry, an extra fact riding along
-pub tblE-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) (R : St → Type 0) → i < 64 → i < nAccs X.ix → Stab3 E
+pub tblE-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) (R : St → Type 0) → i < 64 → i < nAccs X.ix → Stab2 E
   → In C o [ tblL i ]
   → Spec C o [ tblL i ] (λ s. Rep X db L s × E s) (λ t. Rep X db L t × E t × (t.regs 2 ≡ svm.sBPF.Sim.tblv X i)) R
 tblE-ok X C db L E i o R il hi st h =
   spec-ldf X C db L o 2 (TBLB + 8 * i) _ _ _ (omega il) h (λ s p.
-    (p.0, (rep-reg X db L s (suc s.pc) 2 _ (λ z. absurd omega) p.0, st.0 s (suc s.pc) 2 _ (inl refl) p.1, setR-same s.regs 2 _ ∙ p.0.4.2 i il hi)))
+    (p.0, (rep-reg X db L s (suc s.pc) 2 _ (λ z. absurd omega) p.0, st.0 s (suc s.pc) _ p.1, setR-same s.regs 2 _ ∙ p.0.4.2 i il hi)))
 
 abbrev pub KPost : Ctx → Db → Loc → (St → Type 0) → KRef → St → Type 0
 KPost X db L E r t = Rep X db L t × E t × KAt X db r (t.regs 2)
@@ -46,7 +46,7 @@ KPost X db L E r t = Rep X db L t × E t × KAt X db r (t.regs 2)
 abbrev pub KFail : Ctx → Db → (St → Type 0) → KRef → St → Type 0
 KFail X db E r t = (t.stat ≡ halted) × (svm.sBPF.Prog.kref (envOf X) db r ≡ err (t.regs 0)) × E t
 
-pub kKeyF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) → WfX X → i < 64 → i < nAccs X.ix → Stab3 E
+pub kKeyF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) → WfX X → i < 64 → i < nAccs X.ix → Stab2 E
   → In C o (tblL i ∷ (alu64 aadd 2 (imm 8) ∷ []))
   → Spec C o (tblL i ∷ (alu64 aadd 2 (imm 8) ∷ [])) (λ s. Rep X db L s × E s) (KPost X db L E (kKey i)) (KFail X db E (kKey i))
 unfolding setR
@@ -61,13 +61,13 @@ kKeyF-ok X C db L E i o wx il hi st h =
        (p.0.0, MMI + (slotAddr X.ix X.db0 (fi X i) + 8),
         unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw p.2 (alu-add-lt _ 8 (omega (si, li, wx.1)) ∙ ap some omega),
         (rep-reg X db L s (suc s.pc) 2 (MMI + (slotAddr X.ix X.db0 (fi X i) + 8)) (λ z. absurd omega) p.0,
-         st.0 s (suc s.pc) 2 (MMI + (slotAddr X.ix X.db0 (fi X i) + 8)) (inl refl) p.1,
+         st.0 s (suc s.pc) (MMI + (slotAddr X.ix X.db0 (fi X i) + 8)) p.1,
          (slotAddr X.ix X.db0 (fi X i) + 8, refl,
           unfold svm.sBPF.Prog.kref in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
             ∙ ap ok (sym (rw (← sa-eq X db (fi X i) p.0.5) (svm.sBPF.Layout.rd-key X.ix db (fi X i) f.0 f.2 (rw f.1 (wx.2 i hi))) ∙ f.1)),
           hdr-words X i 8 wx hi omega)))))
 
-pub kOwnerF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) → WfX X → i < 64 → i < nAccs X.ix → Stab3 E
+pub kOwnerF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i o : ℕ) → WfX X → i < 64 → i < nAccs X.ix → Stab2 E
   → In C o (tblL i ∷ (alu64 aadd 2 (imm 40) ∷ []))
   → Spec C o (tblL i ∷ (alu64 aadd 2 (imm 40) ∷ [])) (λ s. Rep X db L s × E s) (KPost X db L E (kOwner i)) (KFail X db E (kOwner i))
 unfolding setR
@@ -83,14 +83,14 @@ kOwnerF-ok X C db L E i o wx il hi st h =
        (p.0.0, MMI + (slotAddr X.ix X.db0 (fi X i) + 40),
         unfold svm.sBPF.Isa.operand svm.sBPF.Isa.sext32 in rw p.2 (alu-add-lt _ 40 (omega (si, li, wx.1)) ∙ ap some omega),
         (rep-reg X db L s (suc s.pc) 2 (MMI + (slotAddr X.ix X.db0 (fi X i) + 40)) (λ z. absurd omega) p.0,
-         st.0 s (suc s.pc) 2 (MMI + (slotAddr X.ix X.db0 (fi X i) + 40)) (inl refl) p.1,
+         st.0 s (suc s.pc) (MMI + (slotAddr X.ix X.db0 (fi X i) + 40)) p.1,
          (slotAddr X.ix X.db0 (fi X i) + 40, refl,
           unfold svm.sBPF.Prog.kref in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
             ∙ ap ok (sym (rw (← sa-eq X db (fi X i) p.0.5) (svm.Serial.rd-owner X.ix db (fi X i) f.0 f.2 ow) ∙ ap (λ k. (db k).owner) f.1)),
           hdr-words X i 40 wx hi omega)))))
 
 pub kFldF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (i ofs o : ℕ) → WfX X → i < 64 → i < nAccs X.ix → ofs + 120 < 32768
-  → ofs + 32 ≤ length (X.db0 (key X.ix i)).bytes → Stab3 E
+  → ofs + 32 ≤ length (X.db0 (key X.ix i)).bytes → Stab2 E
   → In C o (tblL i ∷ (alu64 aadd 2 (imm (88 + ofs)) ∷ []))
   → Spec C o (tblL i ∷ (alu64 aadd 2 (imm (88 + ofs)) ∷ [])) (λ s. Rep X db L s × E s) (KPost X db L E (kFld i ofs)) (KFail X db E (kFld i ofs))
 unfolding setR
@@ -110,7 +110,7 @@ kFldF-ok X C db L E i ofs o wx il hi ol lw st h =
        (p.0.0, MMI + (sa + 88 + ofs),
         unfold svm.sBPF.Isa.operand in rw (p.2, svm.sBPF.Correct.sext32-small (88 + ofs) omega) (alu-add-lt _ _ (omega (si, li, wx.1, lw2, ln)) ∙ ap some omega),
         (rep-reg X db L s (suc s.pc) 2 (MMI + (sa + 88 + ofs)) (λ z. absurd omega) p.0,
-         st.0 s (suc s.pc) 2 (MMI + (sa + 88 + ofs)) (inl refl) p.1,
+         st.0 s (suc s.pc) (MMI + (sa + 88 + ofs)) p.1,
          (sa + 88 + ofs, refl,
           unfold svm.sBPF.Prog.kref svm.sBPF.Prog.fits in svm.sBPF.Correct.bind-ok _ _ _ (svm.sBPF.Correct.accChk-ok X.ix i hi)
             ∙ svm.sBPF.Correct.cond-t (leb (ofs + 32) len) (ok (svm.Account.fld 32 db (key X.ix i) ofs)) (err S) ((leb-eq-true_iff _ _).1 lw2)
@@ -128,13 +128,13 @@ kaddrO-ok X C db L E F (kKey i) o wx co f wf st h = go (known F (fN (suc i))) re
   where
     go : (c : Bool) → known F (fN (suc i)) ≡ c → In C o (cond c (tblL i ∷ (alu64 aadd 2 (imm 8) ∷ [])) (kaddr (kKey i)))
       → Spec C o (cond c (tblL i ∷ (alu64 aadd 2 (imm 8) ∷ [])) (kaddr (kKey i))) (λ s. Rep X db L s × E s) (KPost X db L E (kKey i)) (KFail X db E (kKey i))
-    go true e h2 = kKeyF-ok X C db L E i o wx (lt-of wf) (omega (known-ok X F (fN (suc i)) e f)) st h2
+    go true e h2 = kKeyF-ok X C db L E i o wx (lt-of wf) (omega (known-ok X F (fN (suc i)) e f)) (stab3-2 E st) h2
     go false e h2 = kaddr-ok X C db L E (kKey i) o wx co wf st h2
 kaddrO-ok X C db L E F (kOwner i) o wx co f wf st h = go (known F (fN (suc i))) refl h
   where
     go : (c : Bool) → known F (fN (suc i)) ≡ c → In C o (cond c (tblL i ∷ (alu64 aadd 2 (imm 40) ∷ [])) (kaddr (kOwner i)))
       → Spec C o (cond c (tblL i ∷ (alu64 aadd 2 (imm 40) ∷ [])) (kaddr (kOwner i))) (λ s. Rep X db L s × E s) (KPost X db L E (kOwner i)) (KFail X db E (kOwner i))
-    go true e h2 = kOwnerF-ok X C db L E i o wx (lt-of wf) (omega (known-ok X F (fN (suc i)) e f)) st h2
+    go true e h2 = kOwnerF-ok X C db L E i o wx (lt-of wf) (omega (known-ok X F (fN (suc i)) e f)) (stab3-2 E st) h2
     go false e h2 = kaddr-ok X C db L E (kOwner i) o wx co wf st h2
 kaddrO-ok X C db L E F (kFld i ofs) o wx co f wf st h = go (known F (fN (suc i)) && known F (fL i (ofs + 32))) refl h
   where
@@ -143,7 +143,7 @@ kaddrO-ok X C db L E F (kFld i ofs) o wx co f wf st h = go (known F (fN (suc i))
       → Spec C o (cond c (tblL i ∷ (alu64 aadd 2 (imm (88 + ofs)) ∷ [])) (kaddr (kFld i ofs))) (λ s. Rep X db L s × E s) (KPost X db L E (kFld i ofs)) (KFail X db E (kFld i ofs))
     go true e h2 =
       kFldF-ok X C db L E i ofs o wx (lt-of (and-l wf)) (omega (known-ok X F (fN (suc i)) (and-l e) f)) (lt-of (and-r {a = ltb i 64} wf))
-        (known-ok X F (fL i (ofs + 32)) (and-r {a = known F (fN (suc i))} e) f) st h2
+        (known-ok X F (fL i (ofs + 32)) (and-r {a = known F (fN (suc i))} e) f) (stab3-2 E st) h2
     go false e h2 = kaddr-ok X C db L E (kFld i ofs) o wx co wf st h2
 kaddrO-ok X C db L E F r o wx co f wf st h = kaddr-ok X C db L E r o wx co wf st h
 
@@ -335,3 +335,159 @@ keqO-ok X C F db L T a b d o wx co f wf h =
                 (λ fb. cmpEE-ok X C db L T' (suc d) (oB + length KB + 1) ka.0 Ab (FailV X db L (keq a b)) co ka.3 fb.1
                    (in-eq C _ (oB + length KB + 1) CM (in-r C (oB + length KB) Ld CM h3) omega))))))))))))
 
+
+-- ==== "fail c if the two 32-byte values are equal", fused: both addresses (the first moved to r3, no
+-- spill), then the four word tests jump past the failure at the first difference (no 0/1 value)
+unfoldable pub fastA : List Fact → KRef → Bool
+fastA F (kKey i) = known F (fN (suc i))
+fastA F (kOwner i) = known F (fN (suc i))
+fastA F (kFld i o) = known F (fN (suc i)) && known F (fL i (o + 32))
+fastA F r = false
+
+pub kaddrF-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (E : St → Type 0) (F : List Fact) (r : KRef) (o : ℕ) → WfX X → FOk X F
+  → wfK r ≡ true → fastA F r ≡ true → Stab2 E → In C o (kaddrO F r)
+  → Spec C o (kaddrO F r) (λ s. Rep X db L s × E s) (KPost X db L E r) (KFail X db E r)
+unfolding kaddrO fastA wfK
+kaddrF-ok X C db L E F (kKey i) o wx f wf fa st h = rw fa (kKeyF-ok X C db L E i o wx (lt-of wf) (omega (known-ok X F (fN (suc i)) fa f)) st (rw fa at h))
+kaddrF-ok X C db L E F (kOwner i) o wx f wf fa st h = rw fa (kOwnerF-ok X C db L E i o wx (lt-of wf) (omega (known-ok X F (fN (suc i)) fa f)) st (rw fa at h))
+kaddrF-ok X C db L E F (kFld i ofs) o wx f wf fa st h =
+  rw fa (kFldF-ok X C db L E i ofs o wx (lt-of (and-l wf)) (omega (known-ok X F (fN (suc i)) (and-l fa) f)) (lt-of (and-r {a = ltb i 64} wf))
+    (known-ok X F (fL i (ofs + 32)) (and-r {a = known F (fN (suc i))} fa) f) st (rw fa at h))
+kaddrF-ok X C db L E F r o wx f wf fa st h = absurd cc
+
+abbrev pub PreJ : Ctx → Db → Loc → (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → St → Type 0
+PreJ X db L T d Aa Ab k s = KK X db L T d Aa Ab s × EqUpTo X db Aa Ab k
+
+abbrev pub PostJ : Ctx → Db → Loc → ℕ → ℕ → St → Type 0
+PostJ X db L Aa Ab t = Rep X db L t × (eqb (rd 32 (image X.ix db) Aa) (rd 32 (image X.ix db) Ab) ≡ false)
+
+pub stepJ-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d Aa Ab k o : ℕ) (P : List Insn) (R : St → Type 0)
+  → CfgOk X C → WordsOk X Aa → WordsOk X Ab → k < 4 → length P < 32768 → In C o (stepW k P)
+  → Spec C (o + 3) P (PreJ X db L T d Aa Ab (suc k)) (PostJ X db L Aa Ab) R
+  → Spec C o (stepW k P) (PreJ X db L T d Aa Ab k) (PostJ X db L Aa Ab) R
+unfolding setR b2n
+stepJ-ok X C db L T d Aa Ab k o P R co wa wb kl pl h hP =
+  let c0 : List Insn = [ ldx 8 4 3 (8 * k) ] in
+  let c1 : List Insn = [ ldx 8 5 2 (8 * k) ] in
+  let J : List Insn = jmp jne 4 (reg 5) (length P) ∷ P in
+  let G1 : St → Type 0 = λ t. PreJ X db L T d Aa Ab k t × (t.regs 4 ≡ wrd X db Aa k) in
+  let G2 : St → Type 0 = λ t. G1 t × (t.regs 5 ≡ wrd X db Ab k) in
+  spec-seq C o c0 (c1 ++ J) _ G1 _ _
+    (spec-ldin C o 8 4 3 (8 * k) _ _ _ (in-l C o c0 (c1 ++ J) h) (λ s p.
+       let w = ld-word X C db L s Aa k co wa kl p.0.0.0 in
+       (p.0.0.0.0, Aa, p.0.1, omega, w.2, w.0, w.1,
+        ((((rep-reg X db L s (suc s.pc) 4 (rd 8 s.mem.input (Aa + 8 * k)) (λ z. absurd omega) p.0.0.0, p.0.0.1), p.0.1, p.0.2), p.1),
+         rw (setR-same s.regs 4 _, p.0.0.0.3) refl))))
+  (spec-seq C (o + 1) c1 J _ G2 _ _
+    (spec-ldin C (o + 1) 8 5 2 (8 * k) _ _ _ (in-l C (o + 1) c1 J (in-r C o c0 (c1 ++ J) h)) (λ s p.
+       let w = ld-word X C db L s Ab k co wb kl p.0.0.0.0 in
+       (p.0.0.0.0.0, Ab, p.0.0.2, omega, w.2, w.0, w.1,
+        (((((rep-reg X db L s (suc s.pc) 5 (rd 8 s.mem.input (Ab + 8 * k)) (λ z. absurd omega) p.0.0.0.0, p.0.0.0.1), p.0.0.1, p.0.0.2), p.0.1), p.1),
+         rw (setR-same s.regs 5 _, p.0.0.0.0.3) refl))))
+    (spec-eq C (o + 2) (o + 1 + 1) J _ _ _
+      (spec-skip C (o + 2) jne 4 (reg 5) P G2 (PreJ X db L T d Aa Ab (suc k)) _ R pl
+         (in-eq C _ (o + 2) J (in-r C (o + 1) c1 J (in-r C o c0 (c1 ++ J) h)) omega)
+         (spec-eq C (o + 3) (suc (o + 2)) P _ _ _ hP omega)
+         (λ s e p.
+            let ci : svm.sBPF.Isa.cnd jne (s.regs 4) (svm.sBPF.Isa.operand s.regs (reg 5)) ≡ not (eqb (wrd X db Aa k) (wrd X db Ab k)) =
+              unfold svm.sBPF.Isa.cnd svm.sBPF.Isa.operand in rw (p.0.1, p.1) refl in
+            (p.0.0.0.0.0.0,
+             (λ c. (p.0.0.0.0.0, eq-neq X db Aa Ab k kl (λ q. let z : eqb (wrd X db Aa k) (wrd X db Ab k) ≡ true = rw q (svm.Account.eqb-refl _) in
+                                                           absurd (let y = rw z at (sym ci ∙ c) in cc)))),
+             (λ c. (p.0.0.0, eq-ext X db Aa Ab k p.0.0.1 ((eqb-eq-true_iff _ _).0 (not-f (sym ci ∙ c))))))))
+      omega))
+
+abbrev pub cmpJ : ℕ → List Insn
+cmpJ c = stepW 0 (stepW 1 (stepW 2 (stepW 3 (svm.sBPF.Compile.failS c))))
+
+abbrev pub keqL : List Fact → KRef → KRef → ℕ → List Insn
+keqL F a b c = kaddrO F a ++ (alu64 amov 3 (reg 2) ∷ (kaddrO F b ++ cmpJ c))
+
+-- how "if v ≠ 0 fail c" ends (as Fast.OrFail)
+abbrev pub OrFailK : Ctx → Db → Loc → Val → ℕ → St → Type 0
+OrFailK X db L v c t = (t.stat ≡ halted) × (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L v ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L v ≡ err (t.regs 0)))
+
+pub and-tt : {a b : Bool} → a ≡ true → b ≡ true → (a && b) ≡ true
+and-tt {a} {b} x y = grind_qf
+
+pub okErrK : {a : svm.sBPF.Prog.PS} {c : ℕ} → ◌≡◌ {A = Res svm.sBPF.Prog.PS} (err c) (ok a) → ⊥
+okErrK {a} {c} e = cc
+
+pub errNK : {a b : ℕ} → ◌≡◌ {A = Res svm.sBPF.Prog.PS} (err a) (err b) → a ≡ b
+errNK {a} {b} e = cc
+
+-- all four words equal: fail c
+pub failJ-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d Aa Ab c o : ℕ) (a b : KRef) (Q : St → Type 0)
+  → 0 < c → c < U64 → svm.sBPF.Prog.kref (envOf X) db a ≡ ok (rd 32 (image X.ix db) Aa) → svm.sBPF.Prog.kref (envOf X) db b ≡ ok (rd 32 (image X.ix db) Ab)
+  → In C o (svm.sBPF.Compile.failS c)
+  → Spec C o (svm.sBPF.Compile.failS c) (PreJ X db L T d Aa Ab 4) Q (OrFailK X db L (keq a b) c)
+unfolding svm.sBPF.Compile.cp svm.sBPF.CorrectP.wfP b2n
+failJ-ok X C db L T d Aa Ab c o a b Q c0 cl ka kb h =
+  spec-mono C o (svm.sBPF.Compile.failS c) _ _ _ _ _ _ (λ s z. z) (λ t z. z.0) (λ t z. z.0)
+    (spec-hyp C o (svm.sBPF.Compile.failS c) (KK X db L T d Aa Ab) Q (OrFailK X db L (keq a b) c) (EqUpTo X db Aa Ab 4) (λ eq.
+      spec-mono C o (svm.sBPF.Compile.failS c) (Rep X db L) _ _ _ _ _ (λ s z. z.0.0)
+        (λ t z. absurd (okErrK {a = z.0} {c = c} (unfold svm.sBPF.Prog.exec in z.1)))
+        (λ t z. (z.0, inl (sym (errNK (unfold svm.sBPF.Prog.exec in z.1)),
+                           (1, svm.sBPF.Correct.ev-keq X db L a b _ _ ka kb ∙ rw (eq-all X db Aa Ab eq) refl, refl))))
+        (svm.sBPF.CorrectP.cp-fail X C c o (and-tt ((ltb-eq-true_iff 0 c).1 c0) ((ltb-eq-true_iff c U64).1 cl)) h db L)))
+
+pub cmpJ-ok : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (T : ℕ → ℕ) (d o Aa Ab c : ℕ) (a b : KRef) → CfgOk X C → WordsOk X Aa → WordsOk X Ab
+  → 0 < c → c < U64 → svm.sBPF.Prog.kref (envOf X) db a ≡ ok (rd 32 (image X.ix db) Aa) → svm.sBPF.Prog.kref (envOf X) db b ≡ ok (rd 32 (image X.ix db) Ab)
+  → In C o (cmpJ c) → Spec C o (cmpJ c) (PreJ X db L T d Aa Ab 0) (PostJ X db L Aa Ab) (OrFailK X db L (keq a b) c)
+cmpJ-ok X C db L T d o Aa Ab c a b co wa wb c0 cl ka kb h =
+  let P4 : List Insn = svm.sBPF.Compile.failS c in
+  let P3 = stepW 3 P4 in let P2 = stepW 2 P3 in let P1 = stepW 1 P2 in
+  let R = OrFailK X db L (keq a b) c in
+  let h1 = in-r C o (ldw 0 ++ [ jmp jne 4 (reg 5) (length P1) ]) P1 h in
+  let h2 = in-r C (o + 3) (ldw 1 ++ [ jmp jne 4 (reg 5) (length P2) ]) P2 h1 in
+  let h3 = in-r C (o + 3 + 3) (ldw 2 ++ [ jmp jne 4 (reg 5) (length P3) ]) P3 h2 in
+  let h4 = in-r C (o + 3 + 3 + 3) (ldw 3 ++ [ jmp jne 4 (reg 5) (length P4) ]) P4 h3 in
+  stepJ-ok X C db L T d Aa Ab 0 o P1 R co wa wb omega omega h
+    (stepJ-ok X C db L T d Aa Ab 1 (o + 3) P2 R co wa wb omega omega h1
+      (stepJ-ok X C db L T d Aa Ab 2 (o + 3 + 3) P3 R co wa wb omega omega h2
+        (stepJ-ok X C db L T d Aa Ab 3 (o + 3 + 3 + 3) P4 R co wa wb omega omega h3
+          (failJ-ok X C db L T d Aa Ab c (o + 3 + 3 + 3 + 3) a b _ c0 cl ka kb h4))))
+
+-- THE FUSED CHECK: fail c iff the two values are equal (errors of the references as `keq`'s)
+pub keqL-ok : (X : Ctx) (C : Cfg) (F : List Fact) (a b : KRef) (c o : ℕ) → WfX X → CfgOk X C → FOk X F
+  → wfV (keq a b) 0 ≡ true → fastA F b ≡ true → 0 < c → c < U64 → In C o (keqL F a b c) → (db : Db) (L : Loc)
+  → Spec C o (keqL F a b c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L (keq a b) ≡ ok 0)) (OrFailK X db L (keq a b) c)
+unfolding setR b2n
+keqL-ok X C F a b c o wx co f wf fb c0 cl h db L =
+  let wk = svm.sBPF.Correct.wf-keq a b 0 wf in
+  let KA : List Insn = kaddrO F a in
+  let M : List Insn = [ alu64 amov 3 (reg 2) ] in
+  let KB : List Insn = kaddrO F b in
+  let CJ : List Insn = cmpJ c in
+  let r2 : List Insn = KB ++ CJ in
+  let r1 : List Insn = M ++ r2 in
+  let h1 = in-r C o KA r1 h in
+  let h2 = in-r C (o + length KA) M r2 h1 in
+  let h3 = in-r C (o + length KA + 1) KB CJ h2 in
+  let U0 : St → Type 0 = λ s. Unit {0} in
+  let E3 : St → Type 0 = λ s. KAt X db a (s.regs 3) in
+  let st0 : Stab3 U0 = ((λ s p r v rr e. tt), (λ s p e. tt), (λ s p v e. tt)) in
+  let st3 : Stab2 E3 = ((λ s p v e. rw (setR-other s.regs 2 v 3 (λ z. absurd omega)) e), (λ s p e. e), (λ s p v e. rw (setR-other s.regs 0 v 3 (λ z. absurd omega)) e)) in
+  spec-seq C o KA r1 _ (KPost X db L U0 a) _ _
+    (spec-mono C o KA _ _ _ _ _ _ (λ s z. (z, tt)) (λ t z. z) (λ t z. (z.0, inr (svm.sBPF.Correct.ev-keq-erra X db L a b (t.regs 0) z.1)))
+      (kaddrO-ok X C db L U0 F a o wx co f wk.1 st0 (in-l C o KA r1 h)))
+  (spec-seq C (o + length KA) M r2 _ (λ t. Rep X db L t × E3 t) _ _
+    (svm.sBPF.Correct.spec-alu C (o + length KA) amov 3 (reg 2) _ _ _ (in-l C (o + length KA) M r2 h1) (λ s z.
+       let vl : s.regs 2 < 18446744073709551616 = rw z.2.1 (omega (z.2.3.2)) in
+       (z.0.0, s.regs 2, unfold svm.sBPF.Isa.alu svm.sBPF.Isa.operand in rw (native.Nat.mod-eq_of_lt vl) refl,
+        (rep-reg X db L s (suc s.pc) 3 (s.regs 2) (λ q. absurd omega) z.0, rw (setR-same s.regs 3 (s.regs 2)) z.2))))
+  (spec-seq C (o + length KA + 1) KB CJ _ (KPost X db L E3 b) _ _
+    (spec-mono C (o + length KA + 1) KB _ _ _ _ _ _ (λ s z. z) (λ t z. z)
+       (λ t z. (z.0, inr (svm.sBPF.Correct.ev-keq-errb X db L a b _ (t.regs 0) z.2.2 z.1)))
+       (kaddrF-ok X C db L E3 F b (o + length KA + 1) wx f wk.2 fb st3 (in-l C (o + length KA + 1) KB CJ h2)))
+    (spec-mono C (o + length KA + 1 + length KB) CJ
+       (λ t. (Aa : ℕ) × ((Ab : ℕ) × (PreJ X db L (λ j. 0) 0 Aa Ab 0 t × ((svm.sBPF.Prog.kref (envOf X) db a ≡ ok (rd 32 (image X.ix db) Aa)) × (svm.sBPF.Prog.kref (envOf X) db b ≡ ok (rd 32 (image X.ix db) Ab)) × WordsOk X Aa × WordsOk X Ab))))
+       _ _ _ _ _
+       (λ s z. (z.1.0, (z.2.0, ((((z.0, λ j jl. absurd omega), z.1.1, z.2.1), λ j jl. absurd omega), (z.1.2, z.2.2, z.1.3, z.2.3)))))
+       (λ t z. z) (λ t z. z)
+       (spec-ex C _ CJ _ _ _ (λ Aa. spec-ex C _ CJ _ _ _ (λ Ab.
+          spec-mono C _ CJ _ _ _ _ _ _ (λ s z. z)
+            (λ t z. (z.0.0, svm.sBPF.Correct.ev-keq X db L a b _ _ z.1.0 z.1.1 ∙ rw z.0.1 refl))
+            (λ t z. z.0)
+            (spec-hyp C _ CJ (PreJ X db L (λ j. 0) 0 Aa Ab 0) (PostJ X db L Aa Ab) (OrFailK X db L (keq a b) c) _ (λ kk.
+               cmpJ-ok X C db L (λ j. 0) 0 (o + length KA + 1 + length KB) Aa Ab c a b co kk.2 kk.3 c0 cl kk.0 kk.1 h3))))))))

@@ -180,14 +180,20 @@ noFail F v = false
 abbrev pub leafF : List Fact → Val → ℕ → List Insn
 leafF F v c = condB F v ++ (jmp (condK v) 1 (condS v) 3 ∷ failS c)
 
+-- a key comparison leaf, fused (Keq.keqL) when the second reference's address is a plain table load
+unfoldable pub leafK : List Fact → Val → ℕ → List Insn
+leafK F (keq a b) c = cond (svm.sBPF.Opt.Keq.fastA F b) (svm.sBPF.Opt.Keq.keqL F a b c) (leafF F (keq a b) c)
+leafK F v c = leafF F v c
+
 -- the same for v an OR tree: an operand b that cannot fail need not be evaluated once an earlier one is set
 unfoldable pub orFail : List Fact → Val → ℕ → List Insn
 orFail F (bin oor a b) c = cond (noFail F b) (orFail F a c ++ orFail F b c) (leafF F (bin oor a b) c)
-orFail F v c = leafF F v c
+orFail F v c = leafK F v c
 
 -- `req (vnot (vor …)) c`, i.e. ite (v = 0) skip (fail c) with v an OR: tested operand by operand
 unfoldable pub scIte : Prog → Prog → Val → Bool
 scIte (fail c) skip (bin ceq (bin oor a b) (lit zero)) = true
+scIte (fail c) skip (bin ceq (keq a b) (lit zero)) = true
 scIte q p v = false
 
 unfoldable pub orArg : Val → Val
@@ -1059,6 +1065,18 @@ or-nz x y (inr e) = svm.sBPF.Words.eqb-or-zero x y ∙ rw e (go (eqb x 0))
     go true = refl
     go false = refl
 
+pub leafK-ok : (X : Ctx) (C : Cfg) (F : List Fact) (v : Val) (c o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV v 0 ≡ true
+  → 0 < c → c < U64 → In C o (leafK F v c) → (db : Db) (L : Loc)
+  → Spec C o (leafK F v c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L v ≡ ok 0)) (OrFail X db L v c)
+unfolding leafK
+leafK-ok X C F (keq a b) c o wx co f wv c0 cl h db L = go (svm.sBPF.Opt.Keq.fastA F b) refl h
+  where
+    go : (k : Bool) → svm.sBPF.Opt.Keq.fastA F b ≡ k → In C o (cond k (svm.sBPF.Opt.Keq.keqL F a b c) (leafF F (keq a b) c))
+      → Spec C o (cond k (svm.sBPF.Opt.Keq.keqL F a b c) (leafF F (keq a b) c)) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L (keq a b) ≡ ok 0)) (OrFail X db L (keq a b) c)
+    go true e h2 = svm.sBPF.Opt.Keq.keqL-ok X C F a b c o wx co f wv e c0 cl h2 db L
+    go false e h2 = leafF-ok X C F (keq a b) c o wx co f wv c0 cl h2 db L
+leafK-ok X C F v c o wx co f wv c0 cl h db L = leafF-ok X C F v c o wx co f wv c0 cl h db L
+
 pub orFail-ok : (X : Ctx) (C : Cfg) (F : List Fact) (v : Val) (c o : ℕ) → WfX X → CfgOk X C → FOk X F → wfV v 0 ≡ true
   → 0 < c → c < U64 → In C o (orFail F v c) → (db : Db) (L : Loc)
   → Spec C o (orFail F v c) (Rep X db L) (λ t. Rep X db L t × (ev (envOf X) db L v ≡ ok 0)) (OrFail X db L v c)
@@ -1097,7 +1115,7 @@ orFail-ok X C F (bin oor a b) c o wx co f wv c0 cl h db L =
         mapB t ea (inl q) = inl (q.0, (binop oor 0 q.1.0, svm.sBPF.Correct.ev-bin X db L oor a b 0 q.1.0 ea q.1.1, or-nz 0 q.1.0 (inr q.1.2)))
         mapB t ea (inr q) = inr (svm.sBPF.Correct.ev-bin-errb X db L oor a b 0 (t.regs 0) ea q)
     go false e h2 iha ihb = leafF-ok X C F (bin oor a b) c o wx co f wv c0 cl h2 db L
-orFail-ok X C F v c o wx co f wv c0 cl h db L = leafF-ok X C F v c o wx co f wv c0 cl h db L
+orFail-ok X C F v c o wx co f wv c0 cl h db L = leafK-ok X C F v c o wx co f wv c0 cl h db L
 
 -- the general if-then-else, given the branches' blocks
 abbrev pub IH : Ctx → Cfg → List Blk → Prog → Type 0
@@ -1159,6 +1177,19 @@ sc-ok X C wx co F (bin ceq (bin oor a b) (lit zero)) skip c o e wf h f db L =
   where
     mapF : (t : St) → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (bin oor a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (bin oor a b) ≡ err (t.regs 0)))
       → exec (envOf X) (ite (bin ceq (bin oor a b) (lit zero)) skip (fail c)) (db, L) ≡ err (t.regs 0)
+    mapF t (inl q) = unfold exec ev binop b2n in rw (q.1.1, q.1.2, q.0) refl
+    mapF t (inr q) = unfold exec ev in rw q refl
+sc-ok X C wx co F (bin ceq (keq a b) (lit zero)) skip c o e wf h f db L =
+  let V = keq a b in
+  let c0 : 0 < c = lt-of (and-l (and-r {a = wfV V 0} wf)) in
+  let cl : c < U64 = lt-of (and-r {a = ltb 0 c} (and-r {a = wfV V 0} wf)) in
+  spec-mono C o (orFail F V c) _ _ _ _ _ _ (λ s z. z)
+    (λ t z. (((db, L), unfold exec ev binop b2n in rw z.1 refl, z.0), f))
+    (λ t z. (z.0, mapF t z.1))
+    (orFail-ok X C F V c o wx co f (and-l wf) c0 cl h db L)
+  where
+    mapF : (t : St) → (((t.regs 0 ≡ c) × ((x : ℕ) × (ev (envOf X) db L (keq a b) ≡ ok x) × (eqb x 0 ≡ false))) ⊎ (ev (envOf X) db L (keq a b) ≡ err (t.regs 0)))
+      → exec (envOf X) (ite (bin ceq (keq a b) (lit zero)) skip (fail c)) (db, L) ≡ err (t.regs 0)
     mapF t (inl q) = unfold exec ev binop b2n in rw (q.1.1, q.1.2, q.0) refl
     mapF t (inr q) = unfold exec ev in rw q refl
 sc-ok X C wx co F v skip c o e wf h f db L = absurd cc
