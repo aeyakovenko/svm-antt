@@ -5,3 +5,4 @@ pub mod System
 pub mod Tx
 pub mod Pda
 pub mod Invoke
+pub mod Budget
