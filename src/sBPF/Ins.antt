@@ -107,7 +107,7 @@ L_I = 11
 
 -- ---- 128-bit mulDiv: local dst := floor(a * b / d); fails with `e` when d = 0 or the quotient
 -- does not fit 64 bits (lean-svm `mulDiv64`). Long multiplication over 32-bit limbs into (hi, lo),
--- then (hi < d) a 64-step restoring division of hi:lo by d. Locals 20..39.
+-- then (hi < d) lo / d when hi = 0, else a 64-step restoring division of hi:lo by d. Locals 20..39.
 abbrev pub M32 : Val
 M32 = lit 4294967295
 
@@ -123,14 +123,15 @@ mulDivP a b d dst e = seqs
   , set 29 (bin oor (bin oand (loc 24) M32) (bin oshl (loc 28) (lit 32)))
   , set 30 (bin oadd (bin oadd (loc 27) (bin oshr (loc 25) (lit 32))) (bin oadd (bin oshr (loc 26) (lit 32)) (bin oshr (loc 28) (lit 32))))
   , req (vlt (loc 30) (loc 39)) e
-  , set 31 (loc 30), set 32 (lit 0)
-  , loop 64 33 (seqs
+  , ite (veq (loc 30) (lit 0)) (set 32 (bin odiv (loc 29) (loc 39)))
+      (seqs [ set 31 (loc 30), set 32 (lit 0)
+            , loop 64 33 (seqs
       [ set 36 (bin oand (bin oshr (loc 29) (bin osub (lit 63) (loc 33))) (lit 1))
       , set 34 (bin oshr (loc 31) (lit 63))
       , set 31 (bin oadd (bin oshl (loc 31) (lit 1)) (loc 36))
       , set 32 (bin oshl (loc 32) (lit 1))
       , ite (vor (vne (loc 34) (lit 0)) (vle (loc 39) (loc 31)))
-          (seqs [ set 31 (bin osub (loc 31) (loc 39)), set 32 (bin oor (loc 32) (lit 1)) ]) skip ])
+          (seqs [ set 31 (bin osub (loc 31) (loc 39)), set 32 (bin oor (loc 32) (lit 1)) ]) skip ]) ])
   , set dst (loc 32) ]
 
 -- ---- Op 3 CloseReceipt. Accounts: 0 receipt (W), 1 owner (W, S). Data [3].
