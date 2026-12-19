@@ -201,3 +201,44 @@ slicesAt-fwd X db m ro inOk L k n (svm.sBPF.Prog.sFld a f w ∷ sd) S wx sm ls l
         (let z : 8589934592 + (svm.sBPF.Compile.SVB + 16 * suc k) ≡ 8589934592 + E + 16 = omega in z)
         (slicesAt-fwd X db m ro inOk L (suc k) n sd S3 wx sm ls l3 im io si.4 (omega hk) (omega hn) hst)) refl
 slicesAt-fwd X db m ro inOk L k n (svm.sBPF.Prog.sIxd o w ∷ sd) S wx sm ls lS im io si hk hn hst = absurd si
+
+pub length-sdW : (X : svm.sBPF.Sim.Ctx) (L : svm.sBPF.Prog.Loc) (k n : ℕ) (sd : List svm.sBPF.Prog.Seed) (S : List ℕ)
+  → length (svm.sBPF.CpiEnc.sdW X L k n sd S) ≡ length S
+unfolding svm.sBPF.CpiEnc.sdW
+length-sdW X L k n [] S = refl
+length-sdW X L k n (svm.sBPF.Prog.sVal v ∷ sd) S = length-sdW X L (suc k) (suc n) sd _
+  ∙ svm.Bytes.length-wr 8 _ _ 8 ∙ svm.Bytes.length-wr 8 _ _ _ ∙ svm.Bytes.length-wr 8 S _ _
+length-sdW X L k n (svm.sBPF.Prog.sKey a ∷ sd) S = length-sdW X L (suc k) n sd _ ∙ svm.Bytes.length-wr 8 _ _ 32 ∙ svm.Bytes.length-wr 8 S _ _
+length-sdW X L k n (svm.sBPF.Prog.sFld a f w ∷ sd) S = length-sdW X L (suc k) n sd _ ∙ svm.Bytes.length-wr 8 _ _ w ∙ svm.Bytes.length-wr 8 S _ _
+length-sdW X L k n (svm.sBPF.Prog.sIxd o w ∷ sd) S = refl
+
+pub length-fr0 : (X : svm.sBPF.Sim.Ctx) (db : Db) (L : svm.sBPF.Prog.Loc) (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (st0 : List ℕ)
+  → length (svm.sBPF.CpiEnc.fr0 X db L pid ms ds st0) ≡ length st0
+length-fr0 X db L pid ms ds st0 =
+  svm.Bytes.length-wr 8 _ _ _ ∙ svm.Bytes.length-wr 8 _ _ _ ∙ svm.Bytes.length-wr 8 _ _ _ ∙ svm.Bytes.length-wr 8 _ _ _ ∙ svm.Bytes.length-wr 8 _ _ _
+  ∙ svm.sBPF.CpiDec.length-datW X db L 0 ds _ ∙ svm.sBPF.CpiDec.length-metasW X db 0 ms st0
+
+-- the signer group (one, at SGB) the code builds when the invoke has seeds
+pub signersAt-fwd : (X : svm.sBPF.Sim.Ctx) (db : Db) (m : svm.sBPF.Isa.Mem) (ro : List ℕ) (inOk : ℕ → ℕ → Bool → Bool) (L : svm.sBPF.Prog.Loc)
+  (pid : ℕ) (ms : List (ℕ × ℕ × ℕ)) (ds : List svm.sBPF.Prog.DField) (sd : List svm.sBPF.Prog.Seed) (st0 : List ℕ)
+  → svm.sBPF.Correct.WfX X → svm.sBPF.Sim.Same X.db0 db → length m.stack ≡ svm.sBPF.Isa.STACK_SIZE → length st0 ≡ svm.sBPF.Isa.STACK_SIZE
+  → m.input ≡ svm.Serial.image X.ix db → ((o w : ℕ) (st : Bool) → inOk o w st ≡ svm.sBPF.Load.inOk X.ix X.db0 X.ix.prog o w st)
+  → SdIn X sd → length sd ≤ 8
+  → take (svm.sBPF.Compile.SGB + 16) m.stack ≡ take (svm.sBPF.Compile.SGB + 16) (svm.sBPF.CpiEnc.frS X db L pid ms ds sd st0)
+  → svm.Runtime.CpiDecode.signersAt (svm.Runtime.sBPFHost.isaMem ro inOk) m (8589934592 + svm.sBPF.Compile.SGB) 1 ≡ ok (seedB X db L sd ∷ [])
+unfolding svm.Runtime.CpiDecode.signersAt svm.sBPF.CpiEnc.sgW
+signersAt-fwd X db m ro inOk L pid ms ds sd st0 wx sm ls l0 im io si hl hst =
+  let fc : ℕ → ℕ → Bool → ℕ = λ a b s. 0 in
+  let G = svm.sBPF.Compile.SGB in
+  let F0 = svm.sBPF.CpiEnc.fr0 X db L pid ms ds st0 in
+  let S = svm.sBPF.CpiEnc.sdW X L 0 0 sd F0 in
+  let lF : length F0 ≡ svm.sBPF.Isa.STACK_SIZE = length-fr0 X db L pid ms ds st0 ∙ l0 in
+  let lS : length S ≡ svm.sBPF.Isa.STACK_SIZE = length-sdW X L 0 0 sd F0 ∙ lF in
+  let eE : take 16 (drop G m.stack) ≡ take 16 (drop G (wr 8 (wr 8 S G (8589934592 + svm.sBPF.Compile.SVB)) (G + 8) (length sd))) =
+    td-prefix (G + 16) G 16 _ _ hst omega in
+  let en = ent S G (8589934592 + svm.sBPF.Compile.SVB) (length sd) (rw lS omega) omega (omega hl) in
+  let hs : take svm.sBPF.Compile.SGB m.stack ≡ take svm.sBPF.Compile.SGB S =
+    sym (native.List.take-take G (G + 16) m.stack) ∙ ap (take G) hst ∙ native.List.take-take G (G + 16) _
+    ∙ svm.sBPF.CpiEnc.take-wr-ge 8 _ (G + 8) (length sd) G omega ∙ svm.sBPF.CpiEnc.take-wr-ge 8 S G _ G omega in
+  rw (svm.sBPF.CpiDec.rdV-stack ro inOk fc m G 16 (rw ls omega) omega, eE, en.0, en.1,
+      slicesAt-fwd X db m ro inOk L 0 0 sd F0 wx sm ls lF im io si (omega hl) (omega hl) hs) refl
