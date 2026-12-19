@@ -4,7 +4,7 @@
 -- the image (`Ixn.postIx`: header values from the image, data live in the image). Callees are
 -- registry programs (recursively, at most `depth` deep) or modeled programs (System, SPL Token, ...);
 -- anything else is UnsupportedProgramId here. Tested: the rustc-built difftest puppet (tools/difftest --machine).
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
 from native.Bool use eqb
 from native.List use length, take, drop
 from std.Bool use Bool, true, false, cond
@@ -50,6 +50,35 @@ runCode S clock c fuel call tx stack cu ix db =
     ; cpi = rtCpi S call tx stack c.ro ix db
     ; fault = rtFaultCode ix db } in
   endM ix db (svm.sBPF.Isa.run (rtCfg S c.code c.ro) fuel (record (svm.sBPF.Isa.startH rt0 (svm.Serial.image ix db)) { pc = c.entry }))
+
+-- ---- THE INSTRUCTION METER (RUNTIME.md D15): every executed instruction costs 1 CU, charged before it runs
+-- (a syscall's own charge comes after); an instruction met with the meter spent faults with
+-- ProgramFailedToComplete (Agave: ExceededMaxInstructions)
+unfoldable pub isRun : svm.sBPF.Isa.Stat → Bool
+isRun svm.sBPF.Isa.running = true
+isRun svm.sBPF.Isa.halted = false
+isRun svm.sBPF.Isa.faulted = false
+
+unfoldable pub tick : svm.sBPF.Isa.StH RtH → svm.sBPF.Isa.StH RtH
+tick s = record s { hs = record s.hs { hs = record s.hs.hs { cu = s.hs.hs.cu - 1 } } }
+
+unfoldable pub stepM : svm.sBPF.Isa.CfgH RtH → svm.sBPF.Isa.StH RtH → svm.sBPF.Isa.StH RtH
+stepM c s = cond (isRun s.stat) (cond (eqb s.hs.hs.cu 0) (record s { stat = svm.sBPF.Isa.faulted; ecode = PFC }) (svm.sBPF.Isa.step c (tick s))) s
+
+unfoldable pub runM : svm.sBPF.Isa.CfgH RtH → ℕ → svm.sBPF.Isa.StH RtH → svm.sBPF.Isa.StH RtH
+runM c zero s = s
+runM c (suc n) s = runM c n (stepM c s)
+
+-- the metered run of one program (runCode with the instruction meter)
+unfoldable pub runCodeM : Sha → List ℕ → Code → ℕ → (List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ))
+  → List ℕ → List ℕ → ℕ → Ix → Db → Res (Db × ℕ × List ℕ × ℕ)
+runCodeM S clock c fuel call tx stack cu ix db =
+  let rt0 : RtH = record
+    { hs = record { cu = cu; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] }
+    ; inOk = regions ix db db; acc = db
+    ; cpi = rtCpi S call tx stack c.ro ix db
+    ; fault = rtFaultCode ix db } in
+  endM ix db (runM (rtCfg S c.code c.ro) fuel (record (svm.sBPF.Isa.startH rt0 (svm.Serial.image ix db)) { pc = c.entry }))
 
 -- the registry run: sBPF programs on the machine (`reg`); other programs by a model (`models`:
 -- the handler and its CU charge, e.g. System 150, or `svm.Spl.tokenProgram` for SPL Token)
