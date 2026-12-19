@@ -974,3 +974,173 @@ exec-keeps e (loop n j body) k h a b x =
   ∙ setL-other a.1 j 0 k (or-f-l h)
 exec-keeps e (clock c d) k h a b x =
   ap (λ z. z.1 k) (sym (okPS-inj _ _ x)) ∙ setL-other _ d e.ts k (or-f-r {a = eqb c k} h) ∙ setL-other a.1 c e.ix.slot k (or-f-l h)
+
+abbrev pub Out : Cfg → St → ℕ → (St → Type 0) → (St → Type 0) → Type 0
+Out C s e Q R = (t : St) × svm.Sbf.Hoare.Reach C s t × (((t.pc ≡ e) × Q t) ⊎ R t)
+
+pub iterL-stop : (body : PS → Res PS) (n k f : ℕ) (t : PS) → leb n (t.1 k) ≡ true → svm.Sbf.Prog.iterL body n k f t ≡ ok t
+unfolding svm.Sbf.Prog.iterL
+iterL-stop body n k zero t h = refl
+iterL-stop body n k (suc f) t h = rw ((native.Bool.ltb-eq-false_iff (t.1 k) n).1 (omega (svm.Sbf.Correct.leb-t h))) refl
+
+pub iterL-step : (body : PS → Res PS) (n k f : ℕ) (t : PS) → ltb (t.1 k) n ≡ true
+  → svm.Sbf.Prog.iterL body n k (suc f) t ≡ bind (body t) (λ u. svm.Sbf.Prog.iterL body n k f (u.0, svm.Sbf.Prog.setL u.1 k (svm.Sbf.Isa.wadd (u.1 k) 1)))
+unfolding svm.Sbf.Prog.iterL
+iterL-step body n k f t h = rw h refl
+
+-- the tail of a round: counter += 1, jump back to the head
+abbrev pub lpT : ℕ → ℕ → List Insn
+lpT k nb = [ ldx 8 1 10 (61440 + 8 * k), alu64 aadd 1 (imm 1), stx 8 10 1 (61440 + 8 * k), ja (65536 - (nb + 6)) ]
+
+pub lp-tail : (X : Ctx) (C : Cfg) (db : Db) (L : Loc) (k nb o c : ℕ) (s : St) → k < 192 → nb + 6 < 32768 → c + 1 < U64
+  → In C (o + 3 + nb) (lpT k nb) → s.pc ≡ o + 3 + nb → Rep X db L s → L k ≡ c
+  → (t : St) × svm.Sbf.Hoare.Reach C s t × (t.pc ≡ o + 1) × Rep X db (svm.Sbf.Prog.setL L k (c + 1)) t
+unfolding setR svm.Sbf.Isa.fetch
+lp-tail X C db L k nb o c s kl nbl cl h e r lk =
+  let q = o + 3 + nb in
+  let T3 : List Insn = [ ldx 8 1 10 (61440 + 8 * k), alu64 aadd 1 (imm 1), stx 8 10 1 (61440 + 8 * k) ] in
+  let J : List Insn = [ ja (65536 - (nb + 6)) ] in
+  let c0 : List Insn = [ ldx 8 1 10 (61440 + 8 * k) ] in
+  let c1 : List Insn = [ alu64 aadd 1 (imm 1) ] in
+  let c2 : List Insn = [ stx 8 10 1 (61440 + 8 * k) ] in
+  let hT = in-l C q T3 J h in
+  let sp : Spec C q T3 (λ t. Rep X db L t) (λ t. Rep X db (svm.Sbf.Prog.setL L k (c + 1)) t) (λ t. ⊥) =
+    spec-seq C q c0 (c1 ++ c2) _ (λ t. Rep X db L t × (t.regs 1 ≡ c)) _ _
+      (spec-ldf X C db L q 1 (8 * k) _ _ _ (omega kl) (in-l C q c0 (c1 ++ c2) hT) (λ t z.
+         (z, (rep-reg X db L t (suc t.pc) 1 (rd 8 t.mem.stack (8 * k)) (λ cc. absurd omega) z, z.4.1 k kl ∙ lk))))
+    (spec-seq C (q + 1) c1 c2 _ (λ t. Rep X db L t × (t.regs 1 ≡ c + 1)) _ _
+      (spec-alu C (q + 1) aadd 1 (imm 1) _ _ _ (in-l C (q + 1) c1 c2 (in-r C q c0 (c1 ++ c2) hT)) (λ t z.
+         (z.0.0, c + 1, unfold svm.Sbf.Isa.operand svm.Sbf.Isa.sext32 in rw z.1 (svm.Sbf.Correct.alu-add-lt c 1 cl),
+          (rep-reg X db L t (suc t.pc) 1 (c + 1) (λ cc. absurd omega) z.0, refl))))
+      (spec-stf X C db L (q + 1 + 1) 1 (8 * k) _ _ _ (omega kl) (in-r C (q + 1) c1 c2 (in-r C q c0 (c1 ++ c2) hT)) (λ t z.
+         (z.0, rw z.1 (rep-loc X db L t (suc t.pc) k (c + 1) kl cl z.0))))) in
+  go (sp s e r)
+  where
+    go : ((t : St) × svm.Sbf.Hoare.Reach C s t × (((t.pc ≡ o + 3 + nb + length [ ldx 8 1 10 (61440 + 8 * k), alu64 aadd 1 (imm 1), stx 8 10 1 (61440 + 8 * k) ])
+            × Rep X db (svm.Sbf.Prog.setL L k (c + 1)) t) ⊎ ⊥))
+      → (t : St) × svm.Sbf.Hoare.Reach C s t × (t.pc ≡ o + 1) × Rep X db (svm.Sbf.Prog.setL L k (c + 1)) t
+    go (t, rt, inr hh) = absurd hh
+    go (t, rt, inl (pt, rp)) =
+      let fj : svm.Sbf.Isa.fetch C.code t.pc ≡ some (ja (65536 - (nb + 6))) =
+        svm.Sbf.Hoare.in-at C (o + 3 + nb) (lpT k nb) 3 t h (pt ∙ omega) omega in
+      let t2 = record t { pc = o + 1 } in
+      let st2 : svm.Sbf.Isa.step C t ≡ t2 = svm.Sbf.Hoare.step-exec C t _ rp.0 fj
+        ∙ svm.Sbf.Hoare.exec-ja C t (65536 - (nb + 6)) (o + 1) (svm.Sbf.Hoare.jtgt-bwd t.pc (nb + 6) omega omega (omega pt) ∙ ap some (rw pt omega)) in
+      (t2, svm.Sbf.Hoare.reach-trans C s t t2 rt (1, unfold svm.Sbf.Isa.run in st2), refl, rp)
+
+abbrev pub lpCode : ℕ → ℕ → List Insn → List Insn
+lpCode n k B = [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp svm.Sbf.Isa.jge 1 (imm n) (length B + 4) ] ++ (B ++ lpT k (length B))
+
+pub lp-head : (X : Ctx) (C : Cfg) (n k : ℕ) (B : List Insn) (o : ℕ) (db : Db) (L : Loc) (s : St) → k < 192 → n < 2147483648 → length B + 6 < 32768
+  → In C o (lpCode n k B) → s.pc ≡ o + 1 → Rep X db L s
+  → (t : St) × svm.Sbf.Hoare.Reach C s t
+      × (((t.pc ≡ o + 7 + length B) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
+unfolding setR svm.Sbf.Isa.fetch
+lp-head X C n k B o db L s kl nl bl h e r =
+  let nb = length B in
+  let c0 : List Insn = [ st 8 10 (61440 + 8 * k) 0 ] in
+  let c1 : List Insn = [ ldx 8 1 10 (61440 + 8 * k) ] in
+  let c2 : List Insn = [ jmp svm.Sbf.Isa.jge 1 (imm n) (nb + 4) ] in
+  let R2 : List Insn = B ++ lpT k nb in let R1 : List Insn = c2 ++ R2 in let R0 : List Insn = c1 ++ R1 in
+  let hR0 = in-r C o c0 R0 h in
+  let h1 = in-l C (o + 1) c1 R1 hR0 in
+  let ld = spec-ldf X C db L (o + 1) 1 (8 * k) (Rep X db L) (λ t. Rep X db L t × (t.regs 1 ≡ L k)) (λ t. ⊥) (omega kl) h1
+    (λ t z. (z, (rep-reg X db L t (suc t.pc) 1 (rd 8 t.mem.stack (8 * k)) (λ cc. absurd omega) z, z.4.1 k kl))) s e r in
+  go ld
+  where
+    go : ((t : St) × svm.Sbf.Hoare.Reach C s t × (((t.pc ≡ o + 1 + length [ ldx 8 1 10 (61440 + 8 * k) ]) × (Rep X db L t × (t.regs 1 ≡ L k))) ⊎ ⊥))
+      → (t : St) × svm.Sbf.Hoare.Reach C s t
+          × (((t.pc ≡ o + 7 + length B) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
+    go (t, rt, inr z) = absurd z
+    go (t, rt, inl (pt, z)) =
+      let fj : svm.Sbf.Isa.fetch C.code t.pc ≡ some (jmp svm.Sbf.Isa.jge 1 (imm n) (length B + 4)) =
+        svm.Sbf.Hoare.in-at C o (lpCode n k B) 2 t h (pt ∙ omega) omega in
+      let ci : svm.Sbf.Isa.cnd svm.Sbf.Isa.jge (t.regs 1) (svm.Sbf.Isa.operand t.regs (imm n)) ≡ leb n (L k) =
+        unfold svm.Sbf.Isa.operand in rw (svm.Sbf.Correct.sext32-small n nl, z.1) (svm.Sbf.Correct.cnd-jge _ _) in
+      go2 (leb n (L k)) refl fj ci
+      where
+        go2 : (b : Bool) → leb n (L k) ≡ b → svm.Sbf.Isa.fetch C.code t.pc ≡ some (jmp svm.Sbf.Isa.jge 1 (imm n) (length B + 4))
+          → svm.Sbf.Isa.cnd svm.Sbf.Isa.jge (t.regs 1) (svm.Sbf.Isa.operand t.regs (imm n)) ≡ leb n (L k)
+          → (u : St) × svm.Sbf.Hoare.Reach C s u
+              × (((u.pc ≡ o + 7 + length B) × Rep X db L u × (leb n (L k) ≡ true)) ⊎ ((u.pc ≡ o + 3) × Rep X db L u × (ltb (L k) n ≡ true)))
+        go2 true eb fj ci =
+          let u = record t { pc = o + 7 + length B } in
+          let su : svm.Sbf.Isa.step C t ≡ u = svm.Sbf.Hoare.step-exec C t _ z.0.0 fj
+            ∙ svm.Sbf.Hoare.exec-jmp-t C t svm.Sbf.Isa.jge 1 (imm n) (length B + 4) _ (ci ∙ eb) (svm.Sbf.Hoare.jtgt-fwd t.pc _ (omega bl) ∙ ap some (rw pt omega)) in
+          (u, svm.Sbf.Hoare.reach-trans C s t u rt (1, unfold svm.Sbf.Isa.run in su), inl (refl, z.0, eb))
+        go2 false eb fj ci =
+          let u = record t { pc = o + 3 } in
+          let su : svm.Sbf.Isa.step C t ≡ u = svm.Sbf.Hoare.step-exec C t _ z.0.0 fj
+            ∙ svm.Sbf.Hoare.exec-jmp-f C t svm.Sbf.Isa.jge 1 (imm n) (length B + 4) (ci ∙ eb) ∙ ap (λ x. record t { pc = x }) (rw pt omega) in
+          (u, svm.Sbf.Hoare.reach-trans C s t u rt (1, unfold svm.Sbf.Isa.run in su),
+           inr (refl, z.0, (native.Bool.ltb-eq-true_iff (L k) n).1 (omega (svm.Sbf.Correct.leb-f eb))))
+
+pub loop-run : (X : Ctx) (C : Cfg) (n k : ℕ) (body : Prog) (o : ℕ) → k < 192 → n < 2147483648 → length (cp body) + 6 < 32768
+  → assigns body k ≡ false → In C o (lpCode n k (cp body))
+  → ((db : Db) (L : Loc) → Spec C (o + 3) (cp body) (Rep X db L) (PostS X body db L) (FailS X body db L))
+  → (f : ℕ) (db : Db) (L : Loc) (s : St) → s.pc ≡ o + 1 → Rep X db L s → n ≤ L k + f
+  → Out C s (o + 7 + length (cp body))
+      (λ t. (r : PS) × (svm.Sbf.Prog.iterL (λ u. exec (envOf X) body u) n k f (db, L) ≡ ok r) × Rep X r.0 r.1 t)
+      (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL (λ u. exec (envOf X) body u) n k f (db, L) ≡ err (t.regs 0)))
+unfolding setR svm.Sbf.Isa.fetch
+loop-run X C n k body o kl nl bl ak h hb zero db L s e r lb =
+  let hd = lp-head X C n k (cp body) o db L s kl nl bl h e r in
+  go hd.0 hd.1 hd.2
+  where
+    go : (t : St) → svm.Sbf.Hoare.Reach C s t
+      → (((t.pc ≡ o + 7 + length (cp body)) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
+      → Out C s (o + 7 + length (cp body))
+          (λ t. (r : PS) × (svm.Sbf.Prog.iterL (λ u. exec (envOf X) body u) n k zero (db, L) ≡ ok r) × Rep X r.0 r.1 t)
+          (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL (λ u. exec (envOf X) body u) n k zero (db, L) ≡ err (t.regs 0)))
+    go t rt (inl (pc, rp, lb2)) = (t, rt, inl (pc, ((db, L), unfold svm.Sbf.Prog.iterL in refl, rp)))
+    go t rt (inr (pc, rp, lt)) = absurd (omega (lb, lt-of lt))
+loop-run X C n k body o kl nl bl ak h hb (suc f) db L s e r lb =
+  let hd = lp-head X C n k (cp body) o db L s kl nl bl h e r in
+  go hd.0 hd.1 hd.2 (λ db' L' s' e' r' lb'. loop-run X C n k body o kl nl bl ak h hb f db' L' s' e' r' lb')
+  where
+    Bd : PS → Res PS
+    Bd u = exec (envOf X) body u
+    go : (t : St) → svm.Sbf.Hoare.Reach C s t
+      → (((t.pc ≡ o + 7 + length (cp body)) × Rep X db L t × (leb n (L k) ≡ true)) ⊎ ((t.pc ≡ o + 3) × Rep X db L t × (ltb (L k) n ≡ true)))
+      → ((db' : Db) (L' : Loc) (s' : St) → s'.pc ≡ o + 1 → Rep X db' L' s' → n ≤ L' k + f
+          → Out C s' (o + 7 + length (cp body)) (λ t. (r : PS) × (svm.Sbf.Prog.iterL Bd n k f (db', L') ≡ ok r) × Rep X r.0 r.1 t)
+              (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL Bd n k f (db', L') ≡ err (t.regs 0))))
+      → Out C s (o + 7 + length (cp body))
+          (λ t. (r : PS) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
+          (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
+    go t rt (inl (pc, rp, lb2)) ih = (t, rt, inl (pc, ((db, L), iterL-stop Bd n k (suc f) (db, L) lb2, rp)))
+    go t rt (inr (pc, rp, lt)) ih =
+      let nb = length (cp body) in
+      let R2 : List Insn = cp body ++ lpT k nb in
+      let hR2 : In C (o + 3) R2 = in-eq C _ (o + 3) R2 (in-r C o [ st 8 10 (61440 + 8 * k) 0, ldx 8 1 10 (61440 + 8 * k), jmp svm.Sbf.Isa.jge 1 (imm n) (nb + 4) ] R2 h) omega in
+      let hT : In C (o + 3 + nb) (lpT k nb) = in-r C (o + 3) (cp body) (lpT k nb) hR2 in
+      let bs = hb db L t pc rp in
+      go2 bs.0 (svm.Sbf.Hoare.reach-trans C s t bs.0 rt bs.1) bs.2 hT
+      where
+        go2 : (u : St) → svm.Sbf.Hoare.Reach C s u → (((u.pc ≡ o + 3 + length (cp body)) × PostS X body db L u) ⊎ FailS X body db L u)
+          → In C (o + 3 + length (cp body)) (lpT k (length (cp body)))
+          → Out C s (o + 7 + length (cp body))
+              (λ t. (r : PS) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
+              (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
+        go2 u ru (inr fl) hT = (u, ru, inr (fl.0, iterL-step Bd n k f (db, L) lt ∙ rw fl.1 refl))
+        go2 u ru (inl (pu, ps)) hT =
+          let rr = ps.0 in
+          let kk : rr.1 k ≡ L k = exec-keeps (envOf X) body k ak (db, L) rr ps.1 in
+          let lt2 = lt-of lt in
+          let tl = lp-tail X C rr.0 rr.1 k (length (cp body)) o (L k) u kl bl (omega (lt2, nl)) hT pu ps.2 kk in
+          let L2 = svm.Sbf.Prog.setL rr.1 k (L k + 1) in
+          let ihr = ih rr.0 L2 tl.0 tl.2 tl.3 (rw (svm.Sbf.Sim.setL-at rr.1 k (L k + 1) k, svm.Account.eqb-refl k) (omega lb)) in
+          let wk : svm.Sbf.Isa.wadd (rr.1 k) 1 ≡ L k + 1 = unfold svm.Sbf.Isa.wadd in rw kk (native.Nat.mod-eq_of_lt (omega (lt2, nl))) in
+          let it : svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ svm.Sbf.Prog.iterL Bd n k f (rr.0, L2) =
+            iterL-step Bd n k f (db, L) lt ∙ rw ps.1 (ap (λ v. svm.Sbf.Prog.iterL Bd n k f (rr.0, svm.Sbf.Prog.setL rr.1 k v)) wk) in
+          go3 (svm.Sbf.Prog.iterL Bd n k f (rr.0, L2)) ihr.0 (svm.Sbf.Hoare.reach-trans C s tl.0 ihr.0 (svm.Sbf.Hoare.reach-trans C s u tl.0 ru tl.1) ihr.1) ihr.2 it
+          where
+            go3 : (W : Res PS) (v : St) → svm.Sbf.Hoare.Reach C s v
+              → (((v.pc ≡ o + 7 + length (cp body)) × ((r : PS) × (W ≡ ok r) × Rep X r.0 r.1 v))
+                  ⊎ ((v.stat ≡ halted) × (W ≡ err (v.regs 0))))
+              → svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ W
+              → Out C s (o + 7 + length (cp body))
+                  (λ t. (r : PS) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ ok r) × Rep X r.0 r.1 t)
+                  (λ t. (t.stat ≡ halted) × (svm.Sbf.Prog.iterL Bd n k (suc f) (db, L) ≡ err (t.regs 0)))
+            go3 W v rv (inl (pv, q)) it2 = (v, rv, inl (pv, (q.0, it2 ∙ q.1, q.2)))
+            go3 W v rv (inr q) it2 = (v, rv, inr (q.0, it2 ∙ q.1))
