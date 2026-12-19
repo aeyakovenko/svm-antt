@@ -36,6 +36,6 @@ pub mod CorrectS
 pub mod InsS
 pub mod InsBridgeD
 pub mod InsBridgeW
-pub mod WdStrict
 pub mod Core
 pub mod InsCpi
+pub mod WdStrict

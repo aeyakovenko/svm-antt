@@ -341,3 +341,27 @@ loc-exec e j (clock a b) d L r h x =
   ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ x)) ∙ setL-ne' _ b _ j (and-r {a = not (eqb a j)} h) ∙ setL-ne' L a _ j (and-l h)
 loc-exec e j (log5 a b c dd f) d L r h x = ap (λ s. s.1 j) (sym (svm.sBPF.CpiDec.ok-inj _ _ x))
 loc-exec e j (invoke pid ms ds sd) d L r h x = absurd (svm.sBPF.CpiSeeds.ffs h)
+
+-- at the payout, local 1 is the pool kind and local 9 the pool's withdraw delay, both as the instruction found them
+pub wd-L1 : (e : Env) (d : Db) (L : Loc) (r : PS) → exec e (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) (d, L) ≡ ok r → L 1 ≡ 0
+  → r.1 1 ≡ svm.sBPF.InsSpec.kindOf e.ix d
+unfolding svm.sBPF.Examples.seqs noSet svm.sBPF.Opt.MulDivF.mulDivF
+wd-L1 e d L r h z =
+  let R = svm.sBPF.Examples.seqs (drop 1 svm.sBPF.InsFull.withdrawPre) in
+  let L1 = svm.sBPF.Prog.setL L 1 (svm.sBPF.InsSpec.kindOf e.ix d) in
+  loc-exec e 1 R d L1 r refl (sym (svm.sBPF.InsBridgeD.peek0 e d L R z) ∙ h) ∙ svm.sBPF.Opt.Frame.setL-at L 1 _
+
+pub wd-L9 : (e : Env) (d : Db) (L : Loc) (r : PS) → exec e (svm.sBPF.Examples.seqs svm.sBPF.InsFull.withdrawPre) (d, L) ≡ ok r
+  → r.1 9 ≡ svm.Account.fld 8 d (key e.ix 0) 152
+unfolding svm.sBPF.Examples.seqs exec noW noSet svm.sBPF.Opt.MulDivF.mulDivF
+wd-L9 e d L r h =
+  let n10 = wd-n10 e d L r h in let l168 = wd-l168 e d L r h in
+  let sp = exec-app e (take 38 svm.sBPF.InsFull.withdrawPre) (drop 38 svm.sBPF.InsFull.withdrawPre) (d, L) r (ap (λ l. exec e (svm.sBPF.Examples.seqs l) (d, L)) (native.List.take-append-drop 38 svm.sBPF.InsFull.withdrawPre) ∙ h) in
+  let s = sp.0 in
+  let ds : s.0 ≡ d = same-exec e (svm.sBPF.Examples.seqs (take 38 svm.sBPF.InsFull.withdrawPre)) d L s refl sp.1 in
+  let q = svm.Account.bind-ok (exec e (set 9 (svm.sBPF.Prog.dat 0 8 (lit 152))) s) (λ t. exec e (svm.sBPF.Examples.seqs (drop 39 svm.sBPF.InsFull.withdrawPre)) t) r sp.2 in
+  let ev : svm.sBPF.Prog.ev e s.0 s.1 (svm.sBPF.Prog.dat 0 8 (lit 152)) ≡ ok (svm.Account.fld 8 s.0 (key e.ix 0) 152) =
+    svm.sBPF.InsBridge.ev-dat e s.0 s.1 0 8 152 (omega n10) (rw ds (omega l168)) in
+  let q2 = svm.Account.bind-ok (svm.sBPF.Prog.ev e s.0 s.1 (svm.sBPF.Prog.dat 0 8 (lit 152))) (λ y. ok (s.0, svm.sBPF.Prog.setL s.1 9 y)) q.0 q.1 in
+  let x9 : q2.0 ≡ svm.Account.fld 8 s.0 (key e.ix 0) 152 = svm.sBPF.CpiDec.ok-inj _ _ (sym q2.1 ∙ ev) in
+  loc-exec e 9 (svm.sBPF.Examples.seqs (drop 39 svm.sBPF.InsFull.withdrawPre)) q.0.0 q.0.1 r refl q.2 ∙ ap (λ t. t.1 9) (sym (svm.sBPF.CpiDec.ok-inj _ _ q2.2)) ∙ svm.sBPF.Opt.Frame.setL-at s.1 9 q2.0 ∙ x9 ∙ rw ds refl
