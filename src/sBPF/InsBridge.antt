@@ -10,7 +10,7 @@ from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
 from std.List use List, [], ◌∷◌
 from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
 from svm.Account use Account, Db, Ix, key, isSigner, isWritable, isDup, nAccs, ixLen, fld, put, Res, ok, err, bind
-from svm.sBPF.Prog use Prog, Val, KRef, Env, Loc, PS, setL, b2n, binop, ev, kref, accChk, fits, wdata, canChange, withDb, exec, runP, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, ceq, cne, clt, cle, oand, oor, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
+from svm.sBPF.Prog use Prog, Val, KRef, Env, Loc, PS, setL, b2n, binop, ev, kref, accChk, fits, wdata, canChange, withDb, exec, runP, lit, loc, nacc, ixlen, ixd, dat, dlen, lam, signer, writable, keq, bin, kKey, kOwner, kProg, kFld, kIxd, oadd, omul, ceq, cne, clt, cle, oand, oor, skip, seq, set, ite, fail, wfld, wkey, wlam, loop, clock
 from svm.sBPF.Examples use seqs, req
 from svm.sBPF.MulDiv use cond-t, cond-f
 
@@ -168,3 +168,193 @@ cancel-bridge e db L hx =
     ∙ ex-wfld e d2 Lc 0 8 96 (lit 0) 0 W4 (omega n2) c2 (omega g2) (unfold ev in refl)
     ∙ ex-wfld e d3 Lc 0 8 120 (lit 0) 0 (seq W5 skip) (omega n2) c3 (omega g3) (unfold ev in refl)
     ∙ ex-wfld e d4 Lc 0 8 104 (loc 2) ix.slot skip (omega n2) c4 (omega g4) (unfold ev setL in refl))))))))))
+
+-- ---- databases as functions
+pub db-ext : (f g : Db) → ((j : ℕ) → f j ≡ g j) → f ≡ g
+db-ext f g h = λ i. λ j. h j i
+
+pub upd-upd : (db : Db) (k : ℕ) (a b : Account) → svm.Account.upd (svm.Account.upd db k a) k b ≡ svm.Account.upd db k b
+unfolding svm.Account.upd
+upd-upd db k a b = db-ext _ _ (λ j. go j (eqb j k))
+  where
+    go : (j : ℕ) (c : Bool) → cond c b (cond c a (db j)) ≡ cond c b (db j)
+    go j true = refl
+    go j false = refl
+
+pub sd-same : (db : Db) (k : ℕ) (a : List ℕ) → (svm.Account.setData db k a k).bytes ≡ a
+unfolding svm.Account.setData
+sd-same db k a = ap (λ c. c.bytes) (svm.Account.upd-same db k _)
+
+pub put-sd : (w : ℕ) (db : Db) (k o v : ℕ) (a : List ℕ) → put w (svm.Account.setData db k a) k o v ≡ svm.Account.setData db k (svm.Bytes.wr w a o v)
+unfolding put svm.Account.setData
+put-sd w db k o v a =
+  ap (λ c. svm.Account.upd (svm.Account.upd db k (record (db k) { bytes = a })) k c) (q (svm.Account.upd db k (record (db k) { bytes = a }) k) (svm.Account.upd-same db k _))
+  ∙ upd-upd db k _ _
+  where
+    q : (c : Account) → c ≡ record (db k) { bytes = a } → record c { bytes = svm.Bytes.wr w c.bytes o v } ≡ record (db k) { bytes = svm.Bytes.wr w a o v }
+    q c e = rw e refl
+
+pub sd-self : (db : Db) (k : ℕ) → svm.Account.setData db k (db k).bytes ≡ db
+unfolding svm.Account.setData svm.Account.upd
+sd-self db k = db-ext _ _ (λ j. go j (eqb j k) refl)
+  where
+    go : (j : ℕ) (c : Bool) → eqb j k ≡ c → cond c (record (db k) { bytes = (db k).bytes }) (db j) ≡ db j
+    go j true e = ap db (sym ((eqb-eq-true_iff j k).0 e))
+    go j false e = refl
+
+-- ---- zeroing a 136-byte account in 17 word writes
+abbrev pub Zb : List ℕ → ℕ → List ℕ
+Zb B j = std.List.◌++◌ (native.List.replicate (8 * j) 0) (native.List.drop (8 * j) B)
+
+pub zstep : (B : List ℕ) (j : ℕ) → length B ≡ 136 → j < 17 → svm.Bytes.wr 8 (Zb B j) (8 * j) 0 ≡ Zb B (suc j)
+zstep B j hl hj =
+  let xs : List ℕ = native.List.replicate (8 * j) 0 in
+  let ys : List ℕ = native.List.drop (8 * j) B in
+  let lx : length xs + 0 ≡ 8 * j = omega (native.List.length-replicate {A = ℕ} (8 * j) 0) in
+  let ly : 8 ≤ length ys = rw (native.List.length-drop (8 * j) B) (omega (hl, hj)) in
+  sym (ap (λ o. svm.Bytes.wr 8 (std.List.◌++◌ xs ys) o 0) lx)
+  ∙ svm.Bytes.wr-app-r 8 xs ys 0 0
+  ∙ ap (λ t. std.List.◌++◌ xs t) (svm.Bytes.wr-zero-prefix 8 ys ly)
+  ∙ sym (std.List.append_assoc xs (native.List.replicate 8 0) (native.List.drop 8 ys))
+  ∙ ap (λ t. std.List.◌++◌ t (native.List.drop 8 ys)) (native.List.replicate-append-replicate {A = ℕ} (8 * j) 8 0)
+  ∙ ap (λ t. std.List.◌++◌ (native.List.replicate (8 * j + 8) 0) t) (native.List.drop-drop 8 (8 * j) B)
+  ∙ ap (λ n. std.List.◌++◌ (native.List.replicate n 0) (native.List.drop n B)) e
+  where
+    e : 8 * j + 8 ≡ 8 * suc j
+    e = omega
+
+pub ex-wfld1 : (e : Env) (db : Db) (L : Loc) (i w : ℕ) (o v : Val) (off x : ℕ) → i < nAccs e.ix
+  → canChange e db i (key e.ix i) ≡ true → off + w ≤ length (db (key e.ix i)).bytes → ev e db L o ≡ ok off → ev e db L v ≡ ok x
+  → exec e (wfld i w o v) (db, L) ≡ ok (put w db (key e.ix i) off x, L)
+unfolding exec wdata withDb
+ex-wfld1 e db L i w o v off x h hc f ho hv = rw (ho, hv, accChk-ok e.ix i h, hc, fits-ok off w _ f) refl
+
+pub sd-owner : (db : Db) (k : ℕ) (a : List ℕ) (j : ℕ) → (svm.Account.setData db k a j).owner ≡ (db j).owner
+unfolding svm.Account.setData svm.Account.upd
+sd-owner db k a j = grind_qf
+
+pub sd-exec : (db : Db) (k : ℕ) (a : List ℕ) (j : ℕ) → (svm.Account.setData db k a j).executable ≡ (db j).executable
+unfolding svm.Account.setData svm.Account.upd
+sd-exec db k a j = grind_qf
+
+pub sd-lam : (db : Db) (k : ℕ) (a : List ℕ) (j : ℕ) → (svm.Account.setData db k a j).lamports ≡ (db j).lamports
+unfolding svm.Account.setData svm.Account.upd
+sd-lam db k a j = grind_qf
+
+pub canChange-sd : (e : Env) (db : Db) (k : ℕ) (a : List ℕ) (i j : ℕ) → canChange e (svm.Account.setData db k a) i j ≡ canChange e db i j
+unfolding canChange
+canChange-sd e db k a i j = rw (sd-owner db k a j, sd-exec db k a j) refl
+
+pub length-Zb : (B : List ℕ) (j : ℕ) → length B ≡ 136 → j ≤ 17 → length (Zb B j) ≡ 136
+length-Zb B j hl hj = native.List.length-append {A = ℕ} (native.List.replicate (8 * j) 0) (native.List.drop (8 * j) B) ∙ rw (native.List.length-replicate {A = ℕ} (8 * j) 0, native.List.length-drop {A = ℕ} (8 * j) B) (omega (hl, hj))
+
+abbrev pub zBody : Prog
+zBody = wfld 0 8 (bin omul (loc 11) (lit 8)) (lit 0)
+
+pub zloop : (e : Env) (db : Db) (B : List ℕ) → length B ≡ 136 → 0 < nAccs e.ix → canChange e db 0 (key e.ix 0) ≡ true
+  → (f j : ℕ) (L : Loc) → j + f ≡ 17 → L 11 ≡ j
+  → (L' : Loc) × (svm.sBPF.Prog.iterL (λ t. exec e zBody t) 17 11 f (svm.Account.setData db (key e.ix 0) (Zb B j), L)
+                  ≡ ok (svm.Account.setData db (key e.ix 0) (Zb B 17), L'))
+unfolding svm.sBPF.Prog.iterL
+zloop e db B hl hn hc zero j L hf hj = (L, ap (λ m. ok (svm.Account.setData db (key e.ix 0) (Zb B m), L)) (the17))
+  where
+    the17 : j ≡ 17
+    the17 = omega hf
+zloop e db B hl hn hc (suc f) j L hf hj =
+  let r = key e.ix 0 in
+  let D = svm.Account.setData db r (Zb B j) in
+  let lt : j < 17 = omega hf in
+  let cD : canChange e D 0 r ≡ true = canChange-sd e db r (Zb B j) 0 r ∙ hc in
+  let fD : 8 * j + 8 ≤ length (D r).bytes = rw (sd-same db r (Zb B j), length-Zb B j hl (omega lt)) (omega lt) in
+  let eo : ev e D L (bin omul (loc 11) (lit 8)) ≡ ok (8 * j) = unfold ev binop svm.sBPF.Isa.wmul in ap (λ x. ok (x * 8 % 18446744073709551616)) hj ∙ ap ok (omega lt) in
+  let step : exec e zBody (D, L) ≡ ok (svm.Account.setData db r (Zb B (suc j)), L) =
+    ex-wfld1 e D L 0 8 (bin omul (loc 11) (lit 8)) (lit 0) (8 * j) 0 hn cD fD eo (unfold ev in refl)
+    ∙ ap (λ d. ok (d, L)) (put-sd 8 db r (8 * j) 0 (Zb B j) ∙ ap (λ b. svm.Account.setData db r b) (zstep B j hl lt)) in
+  let L1 = setL L 11 (svm.sBPF.Isa.wadd (L 11) 1) in
+  let h1 : L1 11 ≡ suc j = unfold setL svm.sBPF.Isa.wadd in ap (λ x. (x + 1) % 18446744073709551616) hj ∙ omega lt in
+  let r2 = zloop e db B hl hn hc f (suc j) L1 (omega hf) h1 in
+  (r2.0, cond-t (ltb (L 11) 17) _ _ (ap (λ x. ltb x 17) hj ∙ (ltb-eq-true_iff j 17).1 lt)
+         ∙ ap (λ q. bind q (λ u. svm.sBPF.Prog.iterL (λ t. exec e zBody t) 17 11 f (u.0, setL u.1 11 (svm.sBPF.Isa.wadd (u.1 11) 1)))) step
+         ∙ r2.1)
+
+pub ex-wlam : (e : Env) (db : Db) (L : Loc) (i : ℕ) (v : Val) (x : ℕ) (R : Prog) → i < nAccs e.ix → ev e db L v ≡ ok x
+  → exec e (seq (wlam i v) R) (db, L) ≡ exec e R (svm.Account.upd db (key e.ix i) (record (db (key e.ix i)) { lamports = x }), L)
+unfolding exec
+ex-wlam e db L i v x R h hv = rw (hv, accChk-ok e.ix i h) refl
+
+pub ex-set1 : (e : Env) (db : Db) (L : Loc) (n : ℕ) (v : Val) (x : ℕ) (R : Prog) → ev e db L v ≡ ok x
+  → exec e (seq (set n v) R) (db, L) ≡ exec e R (db, setL L n x)
+unfolding exec
+ex-set1 e db L n v x R hv = rw hv refl
+
+-- the overflow test: for 64-bit a, b the wrapping sum is at least a iff a + b < 2^64
+pub nocarry-eq : (a b : ℕ) → a < 18446744073709551616 → b < 18446744073709551616
+  → leb a (svm.sBPF.Isa.wadd a b) ≡ ltb (a + b) 18446744073709551616
+unfolding svm.sBPF.Isa.wadd
+nocarry-eq a b ha hb = go (ltb (a + b) 18446744073709551616) refl
+  where
+    go : (c : Bool) → ltb (a + b) 18446744073709551616 ≡ c → leb a ((a + b) % 18446744073709551616) ≡ c
+    go true h = (leb-eq-true_iff _ _).1 (omega ((ltb-eq-true_iff _ _).0 h))
+    go false h = (leb-eq-false_iff _ _).1 (omega ((ltb-eq-false_iff _ _).0 h, ha, hb))
+
+pub ev-nocarry : (e : Env) (db : Db) (L : Loc) (i j : ℕ) → i < nAccs e.ix → j < nAccs e.ix
+  → (db (key e.ix i)).lamports < 18446744073709551616 → (db (key e.ix j)).lamports < 18446744073709551616
+  → ev e db L (bin cle (lam i) (bin oadd (lam i) (lam j))) ≡ ok (b2n (ltb ((db (key e.ix i)).lamports + (db (key e.ix j)).lamports) 18446744073709551616))
+unfolding binop
+ev-nocarry e db L i j hi hj li lj = ev-bin e db L cle _ _ _ _ (ev-lam e db L i hi) (ev-bin e db L oadd _ _ _ _ (ev-lam e db L i hi) (ev-lam e db L j hj))
+  ∙ ap (λ b. ok (b2n b)) (nocarry-eq _ _ li lj)
+
+-- ==== Op 3 CloseReceipt: the Prog is percolator-antt's `closeReceipt`
+pub close-bridge : (e : Env) (db : Db) (L : Loc) → (db (key e.ix 0)).executable ≡ false
+  → (db (key e.ix 0)).lamports < 18446744073709551616 → (db (key e.ix 1)).lamports < 18446744073709551616
+  → resDb (exec e svm.sBPF.Ins.closeP (db, L)) ≡ svm.sBPF.InsSpec.closeReceipt e.ix db
+unfolding svm.sBPF.Ins.closeP seqs svm.sBPF.InsSpec.closeReceipt svm.Contract.step svm.Account.guard svm.sBPF.InsSpec.closeChecks svm.Contract.closeEffs svm.sBPF.InsSpec.nonDup isDup svm.Account.mem svm.Contract.apply svm.Contract.apply1 svm.sBPF.InsSpec.len exec native.List.replicate bind
+close-bridge e db L hx hl0 hl1 =
+  let ix = e.ix in let r = key ix 0 in let o = key ix 1 in
+  let ps : List Prog = svm.sBPF.Ins.closeL in
+  ex-reqc e (bin cle (lit 2) nacc) 47244640256 (seqs (native.List.drop 1 ps)) db L (leb 2 (nAccs ix)) _ (unfold ev binop in refl) (λ h1.
+  let n2 : 2 ≤ nAccs ix = (leb-eq-true_iff _ _).0 h1 in
+  ex-reqc e (bin ceq (keq (kKey 1) (kKey 0)) (lit 0)) 109 (seqs (native.List.drop 2 ps)) db L (not (isDup ix 1)) _
+    (ev-not e db L _ _ (ev-keq e db L _ _ _ _ (kref-key e db 1 (omega n2)) (kref-key e db 0 (omega n2))) ∙ ap (λ b. ok (b2n (not b))) (sym (isDup1 ix n2))) (λ h2.
+  ex-reqc e (writable 0) 17179869184 (seqs (native.List.drop 3 ps)) db L (isWritable ix 0) _ (ev-writable e db L 0 (omega n2)) (λ h3.
+  ex-reqc e (writable 1) 17179869184 (seqs (native.List.drop 4 ps)) db L (isWritable ix 1) _ (ev-writable e db L 1 (omega n2)) (λ h3b.
+  ex-reqc e (signer 1) 34359738368 (seqs (native.List.drop 5 ps)) db L (isSigner ix 1) _ (ev-signer e db L 1 (omega n2)) (λ h4.
+  ex-reqc e (keq (kOwner 0) kProg) 77309411328 (seqs (native.List.drop 6 ps)) db L (eqb (db r).owner ix.prog) _ (ev-keq e db L _ _ _ _ (kref-owner e db 0 (omega n2)) (kref-prog e db)) (λ h5.
+  ex-reqc e (bin ceq (dlen 0) (lit 136)) 17179869184 (seqs (native.List.drop 7 ps)) db L (eqb (length (db r).bytes) 136) _ (ev-eqlit e db L _ _ 136 (ev-dlen e db L 0 (omega n2))) (λ h6.
+  let l136 : length (db r).bytes ≡ 136 = (eqb-eq-true_iff _ _).0 h6 in
+  ex-reqc e (bin ceq (dat 0 4 (lit 0)) (lit 1381191241)) 100 (seqs (native.List.drop 8 ps)) db L (eqb (fld 4 db r 0) 1381191241) _ (ev-eqlit e db L _ _ _ (ev-dat e db L 0 4 0 (omega n2) (omega l136))) (λ h7.
+  ex-reqc e (keq (kFld 0 48) (kKey 1)) 111 (seqs (native.List.drop 9 ps)) db L (eqb (fld 32 db r 48) (key ix 1)) _ (ev-keq e db L _ _ _ _ (kref-fld e db 0 48 (omega n2) (omega l136)) (kref-key e db 1 (omega n2))) (λ h8.
+  ex-reqc e (bin ceq (dat 0 8 (lit 8)) (lit 0)) 509 (seqs (native.List.drop 10 ps)) db L (eqb (fld 8 db r 8) 0) _ (ev-eqlit e db L _ _ _ (ev-dat e db L 0 8 8 (omega n2) (omega l136))) (λ h9.
+  let l1 = (db o).lamports in let l0 = (db r).lamports in
+  ex-reqc e (bin cle (lam 1) (bin oadd (lam 1) (lam 0))) 103079215104 (seqs (native.List.drop 11 ps)) db L (ltb (l1 + l0) 18446744073709551616) _
+    (ev-nocarry e db L 1 0 (omega n2) (omega n2) hl1 hl0) (λ h10.
+  let hn : 0 < nAccs ix = omega n2 in let hn1 : 1 < nAccs ix = omega n2 in
+  let ho : (db r).owner ≡ ix.prog = (eqb-eq-true_iff _ _).0 h5 in
+  let c0 : canChange e db 0 r ≡ true = canChange-ok e db 0 h3 ho hx in
+  let B : List ℕ = (db r).bytes in
+  let zl = zloop e db B l136 hn c0 17 0 (setL L 11 0) refl (svm.sBPF.MulDiv.setL-same L 11 0) in
+  let L' = zl.0 in
+  let R12 : Prog = seqs (native.List.drop 12 ps) in
+  let eloop : exec e (seq (loop 17 11 zBody) R12) (db, L) ≡ exec e R12 (svm.Account.setData db r (Zb B 17), L') =
+    svm.sBPF.MulDiv.ex-seq e (loop 17 11 zBody) R12 (db, L) _
+      (ap (λ d. svm.sBPF.Prog.iterL (λ t. exec e zBody t) 17 11 17 (d, setL L 11 0)) (sym (sd-self db r)) ∙ zl.1) in
+  let z17 : Zb B 17 ≡ native.List.replicate (length B) 0 =
+    ap (λ t. std.List.◌++◌ (native.List.replicate 136 0) t) (native.List.drop_of_length-le {A = ℕ} B {i = 8 * 17} (omega l136))
+    ∙ std.List.append-nil (native.List.replicate 136 0) ∙ ap (λ n. native.List.replicate n 0) (sym l136) in
+  let W' = svm.Account.setData db r (native.List.replicate (length B) 0) in
+  let pW : svm.Account.setData db r (Zb B 17) ≡ W' = ap (λ b. svm.Account.setData db r b) z17 in
+  let cW : canChange e W' 0 r ≡ true = canChange-sd e db r _ 0 r ∙ c0 in
+  let fW : 0 + 4 ≤ length (W' r).bytes = rw (sd-same db r _, native.List.length-replicate {A = ℕ} (length B) 0) (omega l136) in
+  let D = put 4 W' r 0 1145389380 in
+  let lam-D : (j : ℕ) → (D j).lamports ≡ (db j).lamports = λ j. svm.Account.put-lamports 4 W' r 0 1145389380 j ∙ sd-lam db r _ j in
+  let x = binop oadd (D o).lamports (D r).lamports in
+  let px : x ≡ l1 + l0 = unfold binop svm.sBPF.Isa.wadd in rw (lam-D o, lam-D r) (omega ((ltb-eq-true_iff _ _).0 h10)) in
+  let L8 = setL L' 8 x in
+  let D1 = svm.Account.upd D o (record (D o) { lamports = x }) in
+  let eff : exec e R12 (W', L') ≡ exec e skip (svm.Account.upd D1 r (record (D1 r) { lamports = 0 }), L8) =
+    ex-wfld e W' L' 0 4 0 (lit 1145389380) 1145389380 (seqs (native.List.drop 13 ps)) hn cW fW (unfold ev in refl)
+    ∙ ex-set1 e D L' 8 (bin oadd (lam 1) (lam 0)) x (seqs (native.List.drop 14 ps)) (ev-bin e D L' oadd _ _ _ _ (ev-lam e D L' 1 hn1) (ev-lam e D L' 0 hn))
+    ∙ ex-wlam e D L8 1 (loc 8) x (seqs (native.List.drop 15 ps)) hn1 (unfold ev setL in refl)
+    ∙ ex-wlam e D1 L8 0 (lit 0) 0 skip hn (unfold ev in refl) in
+  ap resDb (eloop ∙ ap (λ d. exec e R12 (d, L')) pW ∙ eff)
+  ∙ ap (λ v. ok (svm.Account.upd (svm.Account.upd D o (record (D o) { lamports = v })) r (record (svm.Account.upd D o (record (D o) { lamports = v }) r) { lamports = 0 }))) px)))))))))))
