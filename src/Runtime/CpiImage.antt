@@ -442,3 +442,32 @@ rtCpi-err S callee tx stack ro ix db0 db rs m hs inOk q c3 c hd hin sl hf hn hp 
   let hm : svm.Runtime.CpiGlue.ImgOk ix db0 db m.input = rw hin (imgOk-image ix db0 db sl hf) in
   rw (svm.Runtime.CpiGlue.rtCpi-cpiDb S (svm.Runtime.CpiStep.liftC callee) tx stack ro ix db0 db rs m hs inOk q hd hm hn hp hk,
       cpiDb-err S callee tx stack ix (λ k. length (db0 k).bytes) hs.cu hs.retProg hs.ret db q.prog q.metas q.dat q.seeds c3 c st h) refl
+
+-- THE BRIDGE FOR ANY CALLEE RUNNER that refines a Db-level callee (a registry call: machine code,
+-- models): when cpiDb with `call` succeeds, svm.Cpi.invoke callee gives the same accounts
+pub cpiDb-invoke-ref : (S : svm.Runtime.Pda.Sha) (call : List ℕ → ℕ → Ix → Db → svm.Account.Res (Db × ℕ × List ℕ × ℕ))
+  (callee : Ix → Db → svm.Account.Res Db) (tx stack : List ℕ) (ix : Ix) (n0 : ℕ → ℕ) (cu rp : ℕ) (ret0 : List ℕ) (db : Db)
+  (cid : ℕ) (ms : List svm.Runtime.Invoke.Meta) (dat : List ℕ) (seeds : List (List (List ℕ))) (v : View)
+  → ((st : List ℕ) (c : ℕ) (cix : Ix) (d : Db) (r : Db × ℕ × List ℕ × ℕ) → call st c cix d ≡ svm.Account.ok r → callee cix d ≡ svm.Account.ok r.0)
+  → ((post : Db) → callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.ok post
+       → (svm.Cpi.okAll cid ix.prog (svm.Runtime.Invoke.keysOf ms) (svm.Runtime.Invoke.wKeys ms) db post ≡ true)
+         × (svm.Cpi.restrict (svm.Runtime.Invoke.keysOf ms) db post ≡ post))
+  → svm.Runtime.CpiStep.cpiDb S call tx stack ix n0 cu rp ret0 db cid ms dat seeds ≡ svm.Account.ok v
+  → svm.Cpi.invoke callee ix.prog (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.ok v.live
+unfolding svm.Runtime.CpiStep.cpiDb svm.Runtime.CpiStep.cpiStep
+cpiDb-invoke-ref S call callee tx stack ix n0 cu rp ret0 db cid ms dat seeds v href hc e =
+  let V = svm.Runtime.CpiStep.viewOf db cu rp ret0 in let ks = svm.Runtime.CpiStep.uniq [] (svm.Runtime.Invoke.keysOf ms) in
+  let s1 = svm.Account.bind-ok (svm.Runtime.Budget.charge cu svm.Runtime.Budget.INVOKE_UNITS) _ v e in
+  let s2 = svm.Account.bind-ok (svm.Runtime.Budget.charge s1.0 (length dat / 250 + 34 * length ms / 250)) _ v s1.2 in
+  let s3 = svm.Account.bind-ok (svm.Runtime.Invoke.cpiChecks S tx ix cid ms seeds) _ v s2.2 in
+  let s4 = svm.Account.bind-ok (svm.Runtime.Budget.charge s2.0 (80 * length (svm.Runtime.Invoke.keysOf ms) / 250 + svm.Runtime.CpiStep.accCost V.live V.ilen ks)) _ v s3.2 in
+  let s5 = svm.Account.bind-ok (svm.Runtime.CpiStep.translate V.live n0 (svm.Runtime.Invoke.keysOf ms) V.ilen (λ k. false) ks) _ v s4.2 in
+  let s6 = svm.Account.bind-ok (svm.Runtime.Exec.syncIn ix.prog ix.writable (λ k. record { lam = (V.hdr k).lam; len = V.ilen k; own = (V.hdr k).own }) ks V.live) _ v s5.2 in
+  let s7 = svm.Account.bind-ok (svm.Runtime.Invoke.push stack cid (eqb (svm.Runtime.Ixn.lsum s6.0 [] ks) (svm.Runtime.Ixn.lsum V.live [] ks))) _ v s6.2 in
+  let s8 = svm.Account.bind-ok (call (cid ∷ stack) s4.0 (svm.Runtime.CpiStep.cixOf ix cid ms dat) s6.0) _ v s7.2 in
+  let d1 : db ≡ s6.0 = svm.Runtime.Budget.ok-inj (sym (svm.Runtime.CpiStep.syncIn-id ix.prog ix.writable db ks) ∙ s6.1) in
+  let cb : callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) db ≡ svm.Account.ok s8.0.0 =
+    ap (λ d. callee (svm.Runtime.CpiStep.cixOf ix cid ms dat) d) d1 ∙ href (cid ∷ stack) s4.0 (svm.Runtime.CpiStep.cixOf ix cid ms dat) s6.0 s8.0 s8.1 in
+  let lv : v.live ≡ s8.0.0 = svm.Runtime.CpiStep.syncOut-live n0 (svm.Runtime.Invoke.wKeys ms) s8.0.0 _ v ks s8.2 in
+  let h = hc s8.0.0 cb in
+  unfold svm.Cpi.invoke in rw (cb, h.0, h.1, lv) refl
