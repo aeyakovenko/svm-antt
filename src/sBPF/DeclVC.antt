@@ -191,3 +191,104 @@ pub ledger-frame : (L : LS) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (d
   → LedgerL L db → LedgerL L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
 ledger-frame L e h1 h2 db w nc pa m A =
   rw (svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa) (svm.Contract.eff-free (LedgerL L) (rsL L) _ db (ledgerL-dep L) m A)
+
+-- ==== THE INVARIANT WITH ITS KEY BOUND (ShareSum's shape): every parent's key fits 32 bytes, and the ledger
+abbrev pub LInvS : LS → Db → Type 0
+LInvS L d = (p : ℕ) → isPoolL L (d p) ≡ true → (p < 115792089237316195423570985008687907853269984665640564039457584007913129639936)
+  × ((S : List ℕ) → svm.Trace.nodupL S ≡ true → ((r : ℕ) → svm.Account.mem r S ≡ true → recL L p (d r) ≡ true) → svm.Trace.sumV (vL L) d S ≤ TL L d p)
+
+-- a step after which every parent was a parent keeps the bound; with the ledger, the invariant
+pub linv-step : (L : LS) (d e : Db) → ((p : ℕ) → isPoolL L (e p) ≡ true → isPoolL L (d p) ≡ true)
+  → (LedgerL L d → LedgerL L e) → LInvS L d → LInvS L e
+linv-step L d e hp hl A p pe = ((A p (hp p pe)).0, hl (λ q qe. (A q qe).1) p pe)
+
+-- the parents of a step keeping every account but r (r item-sized) and the parent magics, are parents before
+pub pools-back : (L : LS) (es : List svm.Contract.Eff) (d : Db) (r : ℕ) (ps : ℕ → Bool) → L.rLen < L.pLen
+  → ((k : ℕ) → eqb k r ≡ false → ps k ≡ false → svm.Contract.apply es d k ≡ d k) → length (d r).bytes ≡ L.rLen
+  → ((k : ℕ) → ps k ≡ true → fld 4 (svm.Contract.apply es d) k L.pMo ≡ fld 4 d k L.pMo)
+  → (p : ℕ) → isPoolL L (svm.Contract.apply es d p) ≡ true → isPoolL L (d p) ≡ true
+unfolding isPoolL
+pools-back L es d r ps rp fr lr pM p pe =
+  let e = svm.Contract.apply es d in
+  let lE : (k : ℕ) → length (e k).bytes ≡ length (d k).bytes = λ k. svm.Contract.apply-length es d k in
+  bc (eqb p r)
+    (λ z. absurd (let w : isPoolL L (e r) ≡ true = rw ((eqb-eq-true_iff _ _).0 z) at pe in
+      let l2 : L.pLen ≤ length (e r).bytes = (leb-eq-true_iff _ _).0 (unfold isPoolL in grind_qf w) in omega (l2, lE r, lr, rp)))
+    (λ z. bc (ps p)
+      (λ y. let m : svm.Bytes.rd 4 (e p).bytes L.pMo ≡ svm.Bytes.rd 4 (d p).bytes L.pMo = unfold fld in pM p y in
+        rw (← svm.Contract.apply-owner es d p, ← lE p, ← m) pe)
+      (λ y. rw (← fr p z y) pe))
+
+-- ---- KILL: only item r is written, and afterwards its magic is not an item's
+pub ledger-kill : (L : LS) (es : List svm.Contract.Eff) (d : Db) (r : ℕ) → L.rLen < L.pLen
+  → ((k : ℕ) → eqb k r ≡ false → svm.Contract.apply es d k ≡ d k) → length (d r).bytes ≡ L.rLen
+  → eqb (fld 4 (svm.Contract.apply es d) r L.rMo) L.rMag ≡ false → LedgerL L d → LedgerL L (svm.Contract.apply es d)
+unfolding recL
+ledger-kill L es d r rp fr lr mk = ledger-mono L d (svm.Contract.apply es d)
+  (λ p pe. let q = pools-back L es d r (λ k. false) rp (λ k a b. fr k a) lr (λ k b. absurd (let c : false ≡ true = b in cc)) p pe in
+    (q, bc (eqb p r) (λ z. absurd (let w : isPoolL L (svm.Contract.apply es d r) ≡ true = rw ((eqb-eq-true_iff _ _).0 z) at pe in
+        let l2 : L.pLen ≤ length (svm.Contract.apply es d r).bytes = (leb-eq-true_iff _ _).0 (unfold isPoolL in grind_qf w) in
+        omega (l2, svm.Contract.apply-length es d r, lr, rp)))
+      (λ z. unfold fld in rw (fr p z) omega)))
+  (λ p k re. bc (eqb k r)
+    (λ z. absurd (let w : recL L p (svm.Contract.apply es d r) ≡ true = rw ((eqb-eq-true_iff _ _).0 z) at re in
+      let m : eqb (fld 4 (svm.Contract.apply es d) r L.rMo) L.rMag ≡ true = unfold fld in grind_qf w in let c : true ≡ false = sym m ∙ mk in cc))
+    (λ z. (rw (fr k z) at re, unfold fld in rw (fr k z) omega)))
+
+pub linv-dep : (L : LS) → svm.Contract.DepOn (LInvS L) (rsL L)
+unfolding isPoolL svm.Contract.memR
+linv-dep L d e h = linv-step L d e
+  (λ p pe. let x = h p in let m : svm.Bytes.rd 4 (e p).bytes L.pMo ≡ svm.Bytes.rd 4 (d p).bytes L.pMo = unfold fld in x.2 L.pMo 4 (grind_qf (svm.Account.eqb-refl L.pMo)) in
+    rw (← x.0, ← x.1, ← m) pe)
+  (ledgerL-dep L d e h)
+
+-- ==== THE DECLARED STEPS, on the invariant with its key bound
+-- (iii) one item ir and its parent ip
+pub linv-decl : (L : LS) (N : ℕ) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) (ir ip : ℕ) → L.rLen < L.pLen
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.sBPF.Decl.Dist e N → ir < N → ip < N → (ir ≡ ip → ⊥)
+  → onB h1 ir ip ≡ true → svm.sBPF.Decl.tB N h1 ip L.pMo 4 ≡ false
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → length (db (svm.Account.key e.ix ir)).bytes ≡ L.rLen → L.pLen ≤ length (db (svm.Account.key e.ix ip)).bytes
+  → svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.bOff 32 ≡ svm.Account.key e.ix ip
+  → svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.vOff 8 + TL L db (svm.Account.key e.ix ip)
+    ≤ cond (recL L (svm.Account.key e.ix ip) (db (svm.Account.key e.ix ir))) (vL L db (svm.Account.key e.ix ir)) 0 + svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ip L.tOff 8
+  → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+linv-decl L N e h1 h2 db ir ip rp w nc D ir< ip< ne on tp pa lr lp bnd vc =
+  let F0 = svm.sBPF.ProgSpecN.F0 in let s0 : svm.sBPF.Prog.PS = (db, λ j. 0) in
+  let es = svm.sBPF.Decl.effB F0 e h1 s0 in
+  let Kr = svm.Account.key e.ix ir in let Kp = svm.Account.key e.ix ip in
+  let post : (svm.sBPF.Decl.semB F0 e h1 s0).1.0 ≡ svm.Contract.apply es db = svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa in
+  rw post (linv-step L db (svm.Contract.apply es db)
+    (pools-back L es db Kr (λ k. eqb k Kp) rp (λ k a b. svm.Contract.apply-frame es db k (onB-ok F0 e h1 s0 ir ip k on a b)) lr
+      (λ k b. rw ((eqb-eq-true_iff _ _).0 b) (svm.Contract.fld-apply-miss es db Kp L.pMo 4 (svm.sBPF.Decl.missB-ok N F0 e h1 s0 ip L.pMo 4 D tp))))
+    (λ A. rw (sym post) (ledger-decl L N e h1 h2 db ir ip rp w nc D ir< ip< ne on tp pa lr lp bnd vc A)))
+
+-- (ii) kill: only item ir is written, and afterwards its magic is not an item's
+pub linv-kill-decl : (L : LS) (N : ℕ) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db) (ir : ℕ) → L.rLen < L.pLen
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.sBPF.Decl.Dist e N → onB h1 ir ir ≡ true
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → length (db (svm.Account.key e.ix ir)).bytes ≡ L.rLen
+  → eqb (svm.sBPF.Decl.rdB N svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0) ir L.rMo 4) L.rMag ≡ false
+  → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+linv-kill-decl L N e h1 h2 db ir rp w nc D on pa lr mk =
+  let F0 = svm.sBPF.ProgSpecN.F0 in let s0 : svm.sBPF.Prog.PS = (db, λ j. 0) in
+  let es = svm.sBPF.Decl.effB F0 e h1 s0 in let Kr = svm.Account.key e.ix ir in
+  let w1 : svm.sBPF.Decl.wB (λ j. true) h1 ≡ true = svm.sBPF.Correct.and-l (sym (svm.sBPF.Decl.wB-app (λ j. true) h1 h2) ∙ w) in
+  let post : (svm.sBPF.Decl.semB F0 e h1 s0).1.0 ≡ svm.Contract.apply es db = svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa in
+  let fr : (k : ℕ) → eqb k Kr ≡ false → svm.Contract.apply es db k ≡ db k = λ k a. svm.Contract.apply-frame es db k (onB-ok F0 e h1 s0 ir ir k on a a) in
+  let mg : eqb (fld 4 (svm.Contract.apply es db) Kr L.rMo) L.rMag ≡ false =
+    rw (sym (svm.sBPF.Decl.rdB-ok N F0 (λ j. true) e h1 s0 ir L.rMo 4 w1 (λ i il bi. omega) (svm.sBPF.ProgSpecN.holds0 e db) nc D pa ∙ ap (λ d. fld 4 d Kr L.rMo) post)) mk in
+  rw post (linv-step L db (svm.Contract.apply es db)
+    (pools-back L es db Kr (λ k. false) rp (λ k a b. fr k a) lr (λ k b. absurd (let c : false ≡ true = b in cc)))
+    (ledger-kill L es db Kr rp fr lr mg))
+
+-- (i) frame: the effects miss the invariant's fields
+pub linv-frame-decl : (L : LS) (e : svm.sBPF.Prog.Env) (h1 h2 : svm.sBPF.Decl.B) (db : Db)
+  → svm.sBPF.Decl.wB (λ j. true) (svm.sBPF.Decl.bapp h1 h2) ≡ true → svm.sBPF.ProgSpec.noCpi (svm.sBPF.Decl.elab h1) ≡ true
+  → svm.Account.allOk (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).0 ≡ true
+  → svm.Contract.missOffs (svm.sBPF.Decl.effB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)) (rsL L) ≡ true
+  → LInvS L db → LInvS L (svm.sBPF.Decl.semB svm.sBPF.ProgSpecN.F0 e h1 (db, λ j. 0)).1.0
+linv-frame-decl L e h1 h2 db w nc pa m A =
+  rw (svm.sBPF.Decl.semB-eff e h1 h2 db w nc pa) (svm.Contract.eff-free (LInvS L) (rsL L) _ db (linv-dep L) m A)
