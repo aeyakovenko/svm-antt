@@ -14,6 +14,18 @@
 //!                 and s signer-seed lists; all non-duplicate accounts are passed as infos
 //!   0x07 FAIL    c:u32                  return Custom(c)
 //!   0x08 SETRET  n:u16 b*n              sol_set_return_data
+//!   A 256-byte, 8-aligned stack scratch buffer serves the syscall ops:
+//!   0x0A LDS     i:u8 off:u32 n:u8 s:u8   scratch[s..s+n] := data(i)[off..off+n] (byte loads)
+//!   0x0B STS     i:u8 off:u32 n:u8 s:u8   data(i)[off..off+n] := scratch[s..s+n] (byte stores)
+//!   0x0C SYS     id:u8 f:u8 a1..a5:u64    syscall `id` with args a1..a5, arg k a scratch pointer
+//!                                          (scratch + ak) when bit k-1 of f is set; r0 is
+//!                                          written to scratch[248..256]
+//!                                          ids: 1 clock, 2 memcpy, 3 memmove, 4 memset, 5 memcmp,
+//!                                          6 set_return_data, 7 get_return_data, 8 sha256,
+//!                                          9 create_program_address, 10 try_find_program_address,
+//!                                          11 log_64
+//!   0x0D PTR     s1:u8 s2:u8              scratch[s1..s1+8] := le(scratch + s2)
+//!   0x0E SETS    s:u8 n:u8 b*n            scratch[s..s+n] := b
 #![no_std]
 
 const MAX_ACCTS: usize = 32;
@@ -33,6 +45,17 @@ struct SolBytes { addr: *const u8, len: u64 }
 use solana_define_syscall::define_syscall;
 define_syscall!(fn sol_invoke_signed_c(ix: *const u8, infos: *const u8, n_infos: u64, seeds: *const u8, n_seeds: u64) -> u64);
 define_syscall!(fn sol_set_return_data(data: *const u8, len: u64));
+define_syscall!(fn sol_get_clock_sysvar(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_memcpy_(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_memmove_(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_memset_(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_memcmp_(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_get_return_data(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_sha256(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_create_program_address(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_try_find_program_address(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+define_syscall!(fn sol_log_64_(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64);
+
 
 #[derive(Clone, Copy)]
 struct Acc { hdr: *mut u8 }
@@ -69,6 +92,8 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
     let dlen = rd_u64(p) as usize;
     let mut d = p.add(8);
     let end = d.add(dlen);
+    let mut scratch = [0u64; 32];
+    let sp = scratch.as_mut_ptr() as *mut u8;
     let mut infos = [SolAccountInfo { key: core::ptr::null(), lamports: core::ptr::null_mut(), data_len: 0, data: core::ptr::null_mut(), owner: core::ptr::null(), rent_epoch: 0, is_signer: false, is_writable: false, executable: false }; MAX_ACCTS];
     while d < end {
         let op = *d;
@@ -137,6 +162,42 @@ pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
             }
             7 => { return rd_u32(d) as u64; }
             8 => { let k = rd_u16(d) as usize; sol_set_return_data(d.add(2), k as u64); d = d.add(2 + k); }
+            10 => {
+                let a = accs[*d as usize]; let off = rd_u32(d.add(1)) as usize; let k = *d.add(5) as usize; let s = *d.add(6) as usize;
+                for j in 0..k { core::ptr::write_volatile(sp.add(s + j), core::ptr::read_volatile(a.data().add(off + j))); }
+                d = d.add(7);
+            }
+            11 => {
+                let a = accs[*d as usize]; let off = rd_u32(d.add(1)) as usize; let k = *d.add(5) as usize; let s = *d.add(6) as usize;
+                for j in 0..k { core::ptr::write_volatile(a.data().add(off + j), core::ptr::read_volatile(sp.add(s + j))); }
+                d = d.add(7);
+            }
+            12 => {
+                let id = *d; let f = *d.add(1);
+                let mut a = [0u64; 5];
+                for k in 0..5 {
+                    let v = rd_u64(d.add(2 + 8 * k));
+                    a[k] = if f & (1 << k) != 0 { (sp as u64) + v } else { v };
+                }
+                d = d.add(42);
+                let r = match id {
+                    1 => sol_get_clock_sysvar(a[0], a[1], a[2], a[3], a[4]),
+                    2 => sol_memcpy_(a[0], a[1], a[2], a[3], a[4]),
+                    3 => sol_memmove_(a[0], a[1], a[2], a[3], a[4]),
+                    4 => sol_memset_(a[0], a[1], a[2], a[3], a[4]),
+                    5 => sol_memcmp_(a[0], a[1], a[2], a[3], a[4]),
+                    6 => { sol_set_return_data(a[0] as *const u8, a[1]); 0 }
+                    7 => sol_get_return_data(a[0], a[1], a[2], a[3], a[4]),
+                    8 => sol_sha256(a[0], a[1], a[2], a[3], a[4]),
+                    9 => sol_create_program_address(a[0], a[1], a[2], a[3], a[4]),
+                    10 => sol_try_find_program_address(a[0], a[1], a[2], a[3], a[4]),
+                    11 => sol_log_64_(a[0], a[1], a[2], a[3], a[4]),
+                    _ => return 2u64 << 32,
+                };
+                core::ptr::write_unaligned(sp.add(248) as *mut u64, r);
+            }
+            13 => { let s1 = *d as usize; let s2 = *d.add(1) as usize; core::ptr::write_unaligned(sp.add(s1) as *mut u64, (sp as u64) + s2 as u64); d = d.add(2); }
+            14 => { let s = *d as usize; let k = *d.add(1) as usize; for j in 0..k { *sp.add(s + j) = *d.add(2 + j); } d = d.add(2 + k); }
             _ => { return 2u64 << 32; } // InvalidArgument
         }
     }

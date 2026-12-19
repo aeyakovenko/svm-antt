@@ -11,21 +11,53 @@
 -- (`update_caller_account`).
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
 from native.Bool use leb, ltb, eqb
-from native.List use length, take, drop
+from native.List use length, take, drop, replicate
 from std.Bool use Bool, true, false, cond, ◌&&◌, not
 from std.List use List, [], ◌∷◌, ◌++◌
-from svm.Bytes use rd
+from svm.Bytes use rd, le
 from svm.Account use Account, Db, Ix, key, mem, Res, ok, err, bind, upd
 from svm.Runtime.Ixn use Out, postIx, setLam, setLenU, setOwnU, lsum, MAX_INCREASE
 from svm.Runtime.Mem use load, storeAt
 from svm.Runtime.Err use INVALID_ARGUMENT, INVALID_REALLOC, UNSUPPORTED_PROGRAM_ID, CALL_DEPTH
 from svm.Runtime.Invoke use Meta, keysOf, sKeys, wKeys, cpiChecks, push
 from svm.Runtime.Pda use Sha
+from svm.Runtime.Sys use MemI, HS, SR, sok, serr, clockSys, memcpy, memset, memcmp, setReturn, getReturn, sha256, createPA, findPA, log64, PFC
 from svm.Runtime.Exec use syncIn
 
 pub record PS : Type 0 where
   pub live : Db
   pub hdr : ℕ → Out
+  -- the 256-byte stack scratch buffer and the syscall host state
+  pub scr : List ℕ
+  pub hs : HS
+
+-- the scratch buffer as syscall memory (addresses are scratch offsets: the buffer is 8-aligned)
+abbrev pub putL : List ℕ → ℕ → List ℕ → List ℕ
+putL m a bs = take a m ++ (bs ++ drop (a + length bs) m)
+
+abbrev pub scrI : MemI (List ℕ)
+scrI = record { rdM = λ m a n. cond (leb (a + n) 256) (ok (take n (drop a m))) (err PFC)
+              ; wrM = λ m a bs. cond (leb (a + length bs) 256) (ok (putL m a bs)) (err PFC) }
+
+-- syscall `id` on the scratch buffer
+unfoldable pub sys : Sha → ℕ → HS → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → SR (List ℕ)
+sys S id hs m a b c e f =
+  cond (eqb id 1) (clockSys scrI hs m a)
+  (cond (eqb id 2) (memcpy scrI true hs m a b c)
+  (cond (eqb id 3) (memcpy scrI false hs m a b c)
+  (cond (eqb id 4) (memset scrI hs m a b c)
+  (cond (eqb id 5) (memcmp scrI hs m a b c e)
+  (cond (eqb id 6) (setReturn scrI hs m a b)
+  (cond (eqb id 7) (getReturn scrI hs m a b c)
+  (cond (eqb id 8) (sha256 scrI S hs m a b c)
+  (cond (eqb id 9) (createPA scrI S hs m a b c e)
+  (cond (eqb id 10) (findPA scrI S hs m a b c e f)
+  (cond (eqb id 11) (log64 hs m a b c e f)
+  (serr INVALID_ARGUMENT)))))))))))
+
+-- the scratch byte offset of an argument (pointer args are scratch offsets in the model)
+abbrev pub argv : List ℕ → ℕ → ℕ
+argv d pos = rd 8 d pos
 
 abbrev pub setH : (ℕ → Out) → ℕ → Out → ℕ → Out
 setH h k o j = cond (eqb j k) o (h j)
@@ -46,6 +78,15 @@ unfoldable pub loadB : ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → R
 loadB zero ix n0 live k off = ok 0
 loadB (suc n) ix n0 live k off = cond (inTail (n0 k) off) (loadB n ix n0 live k (off + 1))
   (bind (load ix.prog (mem k ix.writable) (n0 k) (live k) off 1) (λ x. loadB n ix n0 live k (off + 1)))
+
+unfoldable pub loadBytes : ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → Res (List ℕ)
+loadBytes zero ix n0 live k off = ok []
+loadBytes (suc n) ix n0 live k off = bind (load ix.prog (mem k ix.writable) (n0 k) (live k) off 1)
+  (λ x. bind (loadBytes n ix n0 live k (off + 1)) (λ r. ok (x ∷ r)))
+
+unfoldable pub storeBytes : List ℕ → Ix → (ℕ → ℕ) → Db → ℕ → ℕ → Res Db
+storeBytes [] ix n0 live k off = ok live
+storeBytes (b ∷ bs) ix n0 live k off = bind (storeAt ix n0 live k off 1 b) (λ l. storeBytes bs ix n0 l k (off + 1))
 
 -- ---- decoding op 6
 unfoldable pub metas : Ix → List ℕ → ℕ → ℕ → List Meta
@@ -99,7 +140,7 @@ cpi S call tx stack ix n0 s cid ms dat seeds =
   bind (push stack cid (eqb (lsum db1 [] ks) (lsum s.live [] ks))) (λ z.
   bind (call (cid ∷ stack) cix db1) (λ db2.
   bind (syncOut n0 (wKeys ms) db2 s.hdr ks) (λ h2.
-  ok (record { live = db2; hdr = h2 })))))))
+  ok (record s { live = db2; hdr = h2 })))))))
 
 -- ---- the script interpreter (fuel: one op per step)
 unfoldable pub exec : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → ℕ → Ix → (ℕ → ℕ) → List ℕ → ℕ → PS → Res PS
@@ -119,11 +160,22 @@ exec S call tx stack (suc f) ix n0 d pos s = cond (leb (length d) pos) (ok s)
       bind (cpi S call tx stack ix n0 s (key ix (rd 1 d (pos + 1))) (metas ix d (pos + 3) m) (slice d (p1 + 2) dl) sg.0)
         (λ s2. exec S call tx stack f ix n0 d sg.1 s2))
    (cond (eqb op 7) (err (rd 4 d (pos + 1)))
-   (err INVALID_ARGUMENT))))))))
+   (cond (eqb op 10) (bind (loadBytes (rd 1 d (pos + 6)) ix n0 s.live k (rd 4 d (pos + 2)))
+       (λ bs. exec S call tx stack f ix n0 d (pos + 8) (record s { scr = putL s.scr (rd 1 d (pos + 7)) bs })))
+   (cond (eqb op 11) (bind (storeBytes (take (rd 1 d (pos + 6)) (drop (rd 1 d (pos + 7)) s.scr)) ix n0 s.live k (rd 4 d (pos + 2)))
+       (λ l. exec S call tx stack f ix n0 d (pos + 8) (record s { live = l })))
+   (cond (eqb op 12) (elim (sys S (rd 1 d (pos + 1)) s.hs s.scr (argv d (pos + 3)) (argv d (pos + 11)) (argv d (pos + 19)) (argv d (pos + 27)) (argv d (pos + 35)))
+       [ sok r m h ↦ exec S call tx stack f ix n0 d (pos + 43) (record s { scr = putL m 248 (le 8 r); hs = h })
+       | serr e ↦ err e ])
+   (cond (eqb op 13) (exec S call tx stack f ix n0 d (pos + 3) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (le 8 (rd 1 d (pos + 2))) }))
+   (cond (eqb op 14) (exec S call tx stack f ix n0 d (pos + 3 + rd 1 d (pos + 2)) (record s { scr = putL s.scr (rd 1 d (pos + 1)) (take (rd 1 d (pos + 2)) (drop (pos + 3) d)) }))
+   (err INVALID_ARGUMENT)))))))))))))
 
 -- the puppet as an instruction handler at stack `stack`
-unfoldable pub runP : Sha → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → Ix → Db → Res Db
-runP S call tx stack ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
+unfoldable pub runP : Sha → List ℕ → (List ℕ → Ix → Db → Res Db) → List ℕ → List ℕ → Ix → Db → Res Db
+runP S clock call tx stack ix db = let n0 : ℕ → ℕ = λ k. length (db k).bytes in
   bind (exec S call tx stack (length ix.ixd) ix n0 ix.ixd 0
-         (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner } }))
+         (record { live = db; hdr = λ k. record { lam = (db k).lamports; len = length (db k).bytes; own = (db k).owner }
+                 ; scr = replicate 256 0
+                 ; hs = record { cu = 1400000; prog = ix.prog; retProg = ix.prog; ret = []; clock = clock; logs = [] } }))
     (λ s. postIx ix n0 s.hdr s.live)

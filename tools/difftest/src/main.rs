@@ -176,6 +176,8 @@ struct Acc {
 }
 
 struct Vector {
+    /// SHA-256 preimages the model may hash (sol_sha256), as a table like `pdas`
+    hashes: Vec<Vec<u8>>,
     /// PDA derivations (seeds, program) the model may evaluate: their SHA-256 values and curve
     /// test come from the harness (sha2 + curve25519-dalek), as a table
     pdas: Vec<(Vec<Vec<u8>>, Address)>,
@@ -217,6 +219,14 @@ impl Script {
     fn owner(mut self, i: u8, o: Address) -> Self { self.0.push(4); self.0.push(i); self.0.extend_from_slice(o.as_ref()); self }
     fn setlen(mut self, i: u8, v: u64) -> Self { self.0.push(5); self.0.push(i); self.0.extend(v.to_le_bytes()); self }
     fn fail(mut self, c: u32) -> Self { self.0.push(7); self.0.extend(c.to_le_bytes()); self }
+    fn lds(mut self, i: u8, off: u32, n: u8, sc: u8) -> Self { self.0.extend([10, i]); self.0.extend(off.to_le_bytes()); self.0.extend([n, sc]); self }
+    fn sts(mut self, i: u8, off: u32, n: u8, sc: u8) -> Self { self.0.extend([11, i]); self.0.extend(off.to_le_bytes()); self.0.extend([n, sc]); self }
+    /// syscall `id`; `ptrs` bit k marks argument k+1 as a scratch offset
+    fn sys(mut self, id: u8, ptrs: u8, args: [u64; 5]) -> Self { self.0.extend([12, id, ptrs]); for a in args { self.0.extend(a.to_le_bytes()); } self }
+    fn ptr(mut self, s1: u8, s2: u8) -> Self { self.0.extend([13, s1, s2]); self }
+    fn sets(mut self, sc: u8, b: &[u8]) -> Self { self.0.extend([14, sc, b.len() as u8]); self.0.extend_from_slice(b); self }
+    /// a VmSlice {ptr, len} at scratch `at`, pointing at scratch `to`
+    fn slice(self, at: u8, to: u8, len: u64) -> Self { self.ptr(at, to).sets(at + 8, &len.to_le_bytes()) }
     /// CPI into the program at instruction-account index `p`; metas (index, flags: 1 signer, 2 writable)
     fn cpi(mut self, p: u8, metas: &[(u8, u8)], data: &[u8], seeds: &[&[&[u8]]]) -> Self {
         self.0.push(6);
@@ -258,7 +268,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
 
     // ---- System program
     let mk = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, ixs: Vec<Instruction>, report: Vec<Address>| Vector {
-        name: name.into(), accounts, signers, ixs, report, pdas: vec![],
+        name: name.into(), accounts, signers, ixs, report, pdas: vec![], hashes: vec![],
     };
     v.push(mk("sys-transfer-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
         vec![sys_ix(2, &sol.to_le_bytes(), vec![w(ak, true), w(c, false)])], vec![ak, c]));
@@ -321,7 +331,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
 
     // ---- puppet: the deserialization rules and SIMD-0460 accesses
     let p = |name: &str, accounts: Vec<Acc>, s: Script, metas: Vec<AccountMeta>, report: Vec<Address>| Vector {
-        name: name.into(), accounts, signers: vec![], ixs: vec![puppet_ix(s, metas)], report, pdas: vec![],
+        name: name.into(), accounts, signers: vec![], ixs: vec![puppet_ix(s, metas)], report, pdas: vec![], hashes: vec![],
     };
     let own = |k: Address, lam: u64, len: usize| acc(k, lam, PUPPET, vec![0xab; len]);
     let foreign = |k: Address, lam: u64, len: usize| acc(k, lam, other, vec![0xcd; len]);
@@ -405,7 +415,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
     let xfer = |amt: u64| { let mut d = vec![3u8]; d.extend(amt.to_le_bytes()); d };
     let xfer_c = |amt: u64, dec: u8| { let mut d = vec![12u8]; d.extend(amt.to_le_bytes()); d.push(dec); d };
     let t = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, ixs: Vec<Instruction>| Vector {
-        name: name.into(), accounts, signers, ixs, report: vec![c, d], pdas: vec![],
+        name: name.into(), accounts, signers, ixs, report: vec![c, d], pdas: vec![], hashes: vec![],
     };
     let base = || vec![acc(ak, sol, SYSTEM, vec![]), mint_acc(mint, 6), tok(c, mint, ak, 100, 1), tok(d, mint, bk, 5, 1)];
     v.push(t("tok-transfer-ok", base(), vec![kp(11)], vec![tix(xfer(30), vec![w(c, false), w(d, false), r(ak, true)])]));
@@ -428,6 +438,7 @@ fn vectors(lpb: u64) -> Vec<Vector> {
     v.push(t("tok-checked-wrong-mint", vec![acc(ak, sol, SYSTEM, vec![]), mint_acc(mint, 6), mint_acc(mint2, 6), tok(c, mint, ak, 100, 1), tok(d, mint, bk, 5, 1)], vec![kp(11)],
         vec![tix(xfer_c(30, 6), vec![w(c, false), r(mint2, false), w(d, false), r(ak, true)])]));
     v.extend(cpi_vectors(lpb));
+    v.extend(syscall_vectors());
     v.push(t("tok-checked-insufficient", base(), vec![kp(11)], vec![tix(xfer_c(300, 6), vec![w(c, false), r(mint, false), w(d, false), r(ak, true)])]));
     v
 }
@@ -456,7 +467,7 @@ fn cpi_vectors(lpb: u64) -> Vec<Vector> {
     let mut v = vec![];
     // metas of the outer puppet instruction: index 0 = system program, 1.. = accounts
     let x = |name: &str, accounts: Vec<Acc>, signers: Vec<Keypair>, s: Script, metas: Vec<AccountMeta>, report: Vec<Address>| Vector {
-        name: name.into(), accounts, signers, ixs: vec![puppet_ix(s, metas)], report, pdas: derivs.clone(),
+        name: name.into(), accounts, signers, ixs: vec![puppet_ix(s, metas)], report, pdas: derivs.clone(), hashes: vec![],
     };
     let sysm = r(SYSTEM, false);
     v.push(x("cpi-sys-transfer-ok", vec![acc(ak, 10 * sol, SYSTEM, vec![])], vec![kp(11)],
@@ -531,6 +542,57 @@ fn cpi_vectors(lpb: u64) -> Vec<Vector> {
     v.push(x("cpi-pending-owner-then-callee", vec![acc(c, sol, PUPPET, vec![0; 8])], vec![],
         Script::default().owner(1, other).cpi(0, &[(0, 0), (1, 2)], &Script::default().0, &[]),
         vec![pupm.clone(), w(c, false)], vec![c]));
+    v
+}
+
+fn syscall_vectors() -> Vec<Vector> {
+    let sol = 1_000_000_000u64;
+    let c = Address::new_from_array([0x33; 32]);
+    let mut v = vec![];
+    let x = |name: &str, s: Script, pdas: Vec<(Vec<Vec<u8>>, Address)>, hashes: Vec<Vec<u8>>| Vector {
+        name: name.into(), accounts: vec![acc(c, sol, PUPPET, vec![0; 300])], signers: vec![],
+        ixs: vec![puppet_ix(s, vec![w(c, false)])], report: vec![c], pdas, hashes,
+    };
+    let out = |s: Script| s.sts(0, 0, 255, 0).sts(0, 255, 1, 255);
+    // past the slice entries (scratch 0..32 holds absolute pointers, which the model keeps as offsets)
+    let out_hi = |s: Script| s.sts(0, 64, 192, 64);
+    let z = [0u64; 5];
+    v.push(x("sc-clock", out(Script::default().sys(1, 1, z)), vec![], vec![]));
+    v.push(x("sc-clock-unaligned", out(Script::default().sys(1, 1, [4, 0, 0, 0, 0])), vec![], vec![]));
+    v.push(x("sc-memcpy", out(Script::default().sets(0, &[1, 2, 3, 4, 5, 6, 7, 8]).sys(2, 3, [16, 0, 8, 0, 0])), vec![], vec![]));
+    v.push(x("sc-memcpy-overlap", out(Script::default().sets(0, &[1, 2, 3, 4, 5, 6, 7, 8]).sys(2, 3, [4, 0, 8, 0, 0])), vec![], vec![]));
+    v.push(x("sc-memcpy-adjacent", out(Script::default().sets(0, &[1, 2, 3, 4, 5, 6, 7, 8]).sys(2, 3, [8, 0, 8, 0, 0])), vec![], vec![]));
+    v.push(x("sc-memmove-overlap", out(Script::default().sets(0, &[1, 2, 3, 4, 5, 6, 7, 8]).sys(3, 3, [4, 0, 8, 0, 0])), vec![], vec![]));
+    v.push(x("sc-memset", out(Script::default().sys(4, 1, [3, 0x1ab, 10, 0, 0])), vec![], vec![]));
+    v.push(x("sc-memcmp-lt", out(Script::default().sets(0, &[1, 2, 3]).sets(8, &[1, 5, 0]).sys(5, 11, [0, 8, 3, 40, 0])), vec![], vec![]));
+    v.push(x("sc-memcmp-gt", out(Script::default().sets(0, &[1, 9, 3]).sets(8, &[1, 5, 0]).sys(5, 11, [0, 8, 3, 40, 0])), vec![], vec![]));
+    v.push(x("sc-memcmp-eq", out(Script::default().sets(0, &[1, 2, 3]).sets(8, &[1, 2, 3]).sys(5, 11, [0, 8, 3, 40, 0])), vec![], vec![]));
+    v.push(x("sc-memcmp-unaligned-result", out(Script::default().sys(5, 11, [0, 8, 3, 42, 0])), vec![], vec![]));
+    v.push(x("sc-return-roundtrip", out(Script::default().sets(0, &[9, 8, 7, 6, 5]).sys(6, 1, [0, 5, 0, 0, 0]).sys(7, 5, [64, 3, 128, 0, 0])), vec![], vec![]));
+    v.push(x("sc-return-get-all", out(Script::default().sets(0, &[9, 8, 7, 6, 5]).sys(6, 1, [0, 5, 0, 0, 0]).sys(7, 5, [64, 50, 128, 0, 0])), vec![], vec![]));
+    v.push(x("sc-return-get-zero-len", out(Script::default().sets(0, &[9, 8, 7]).sys(6, 1, [0, 3, 0, 0, 0]).sys(7, 5, [64, 0, 128, 0, 0])), vec![], vec![]));
+    v.push(x("sc-return-get-unset", out(Script::default().sys(7, 5, [64, 10, 128, 0, 0])), vec![], vec![]));
+    v.push(x("sc-return-too-large", out(Script::default().sys(6, 1, [0, 1025, 0, 0, 0])), vec![], vec![]));
+    v.push(x("sc-return-overwrite", out(Script::default().sets(0, &[1, 2, 3, 4]).sys(6, 1, [0, 4, 0, 0, 0]).sys(6, 1, [0, 2, 0, 0, 0]).sys(7, 5, [64, 10, 128, 0, 0])), vec![], vec![]));
+    let sha = Script::default().slice(0, 64, 5).slice(16, 96, 3).sets(64, b"hello").sets(96, b"abc").sys(8, 5, [0, 2, 128, 0, 0]);
+    v.push(x("sc-sha256", out_hi(sha), vec![], vec![b"helloabc".to_vec()]));
+    v.push(x("sc-sha256-empty", out(Script::default().sys(8, 5, [0, 0, 128, 0, 0])), vec![], vec![vec![]]));
+    v.push(x("sc-sha256-too-many", out(Script::default().sys(8, 5, [0, 20001, 128, 0, 0])), vec![], vec![]));
+    v.push(x("sc-sha256-unaligned-vals", out(Script::default().sys(8, 5, [4, 1, 128, 0, 0])), vec![], vec![]));
+    // PDA syscalls: seeds array at 0 (entries at 0 and 16), seed bytes at 64 / 72, program id at 96
+    let (pda, bump) = Address::find_program_address(&[b"vault"], &PUPPET);
+    let mut on_curve_bump = 255u8;
+    while Address::create_program_address(&[b"vault", &[on_curve_bump]], &PUPPET).is_ok() { on_curve_bump -= 1; }
+    let _ = pda;
+    let with_bump = |b: u8| Script::default().slice(0, 64, 5).slice(16, 72, 1).sets(64, b"vault").sets(72, &[b]).sets(96, PUPPET.as_ref());
+    let one = |b: u8| (vec![b"vault".to_vec(), vec![b]], PUPPET);
+    v.push(x("sc-create-pda", out_hi(with_bump(bump).sys(9, 13, [0, 2, 96, 128, 0])), vec![one(bump)], vec![]));
+    v.push(x("sc-create-pda-on-curve", out_hi(with_bump(on_curve_bump).sys(9, 13, [0, 2, 96, 128, 0])), vec![one(on_curve_bump)], vec![]));
+    v.push(x("sc-create-pda-too-many-seeds", out(with_bump(bump).sys(9, 13, [0, 17, 96, 128, 0])), vec![], vec![]));
+    v.push(x("sc-create-pda-long-seed", out(with_bump(bump).sets(8, &33u64.to_le_bytes()).sys(9, 13, [0, 2, 96, 128, 0])), vec![], vec![]));
+    let find_derivs: Vec<_> = (bump..=255u8).map(|b| one(b)).collect();
+    v.push(x("sc-find-pda", out_hi(with_bump(0).sys(10, 29, [0, 1, 96, 128, 160])), find_derivs, vec![]));
+    v.push(x("sc-log64", out(Script::default().sys(11, 0, [1, 2, 3, 4, 5])), vec![], vec![]));
     v
 }
 
@@ -672,15 +734,22 @@ fn main() {
             }
             tbl.push(format!("({}, {})", antt_list(pre.iter().map(|b| b.to_string())), le_decimal(&hash)));
         }
+        for pre in &v.hashes {
+            let hash: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(pre).into();
+            tbl.push(format!("({}, {})", antt_list(pre.iter().map(|b| b.to_string())), le_decimal(&hash)));
+        }
     }
     writeln!(src, "abbrev TBL : List (List ℕ × ℕ)\nTBL = {}\n", antt_list(tbl)).unwrap();
     writeln!(src, "abbrev CURVE : List ℕ\nCURVE = {}\n", antt_list(curve)).unwrap();
     src.push_str("look : List (List ℕ × ℕ) → List ℕ → ℕ\nlook [] a = 0\nlook ((p, v) ∷ r) a = cond (svm.Cpi.beqL p a) v (look r a)\n\n");
     src.push_str("SHA : svm.Runtime.Pda.Sha\nSHA = record { h = λ a. look TBL a % 115792089237316195423570985008687907853269984665640564039457584007913129639936; onCurve = λ k. svm.Account.mem k CURVE; lt = λ a. native.Nat.mod-lt _ omega }\n\n");
+    let clock: solana_clock::Clock = new_svm(&live).get_sysvar();
+    let i64u = |x: i64| (x as u64).to_string();
+    writeln!(src, "abbrev CLOCK : List ℕ\nCLOCK = [ {}, {}, {}, {}, {} ]\n", clock.slot, i64u(clock.epoch_start_timestamp), clock.epoch, clock.leader_schedule_epoch, i64u(clock.unix_timestamp)).unwrap();
     src.push_str("-- the programs of the vectors: System, the two puppets, the SPL Token transfers; `f` bounds the CPI depth\n");
     src.push_str("runAt : List ℕ → ℕ → List ℕ → Ix → Db → Res Db\nrunAt tx zero stack ix db = err 0\n");
     src.push_str("runAt tx (suc f) stack ix db = cond (eqb ix.prog 0) (svm.Runtime.System.run ix db)\n");
-    src.push_str("  (cond (eqb ix.prog PUPPET || eqb ix.prog PUPPET2) (difftest.Puppet.runP SHA (runAt tx f) tx stack ix db)\n");
+    src.push_str("  (cond (eqb ix.prog PUPPET || eqb ix.prog PUPPET2) (difftest.Puppet.runP SHA CLOCK (runAt tx f) tx stack ix db)\n");
     src.push_str("  (cond (eqb (svm.Bytes.rd 1 ix.ixd 0) 3) (svm.Spl.transfer ix db) (svm.Spl.transferChecked ix db)))\n\n");
     src.push_str("handler : List ℕ → Ix → Db → Res Db\nhandler tx ix db = runAt tx 8 (ix.prog ∷ []) ix db\n\n");
     for (i, v) in vs.iter().enumerate() {

@@ -1,0 +1,168 @@
+-- Syscall semantics (R1) for the syscalls Percolator-style programs use, Agave 4.3.2
+-- (solana-syscalls 4.3.2; live gates: SIMD-0459 `syscall_parameter_address_restrictions`).
+-- Generic over the program's memory: `MemI M` reads / writes byte strings at VM addresses and
+-- reports a fault code (the sBPF machine's `Sbf.Isa.Mem` and the difftest puppet's account view are
+-- two instances). Host state `HS`: the CU meter (`Runtime.Budget`), the running program id, the
+-- transaction's return data, the Clock sysvar, the log. Every fault below is
+-- ProgramFailedToComplete (SyscallError / EbpfError) except ComputationalBudgetExceeded.
+--   sol_get_clock_sysvar(addr)      100 + 40 CU; addr 8-aligned and below MM_INPUT (SIMD-0459,
+--                                    InvalidPointer); writes slot, epoch_start_timestamp, epoch,
+--                                    leader_schedule_epoch, unix_timestamp (5 × u64/i64)
+--   sol_log_64_(a, b, c, d, e)      100 CU
+--   sol_memcpy_(dst, src, n)        max(10, n/250) CU; |dst - src| < n is CopyOverlapping
+--   sol_memmove_(dst, src, n)       same cost, overlap allowed
+--   sol_memset_(dst, c, n)          same cost
+--   sol_memcmp_(a, b, n, res)       same cost; res 4-aligned; writes the i32 a[i] - b[i] at the
+--                                    first difference, else 0
+--   sol_set_return_data(addr, n)    n/250 + 100 CU charged first; n > 1024 is ReturnDataTooLarge;
+--                                    the data becomes (current program id, bytes)
+--   sol_get_return_data(buf, n, p)  100 CU; m = min(n, length); if m ≠ 0: (m + 32)/250 CU, copies m
+--                                    bytes to buf and the program id to p; returns the FULL length
+--   sol_sha256(vals, n, res)        n > 20000 is TooManySlices (no charge); 85 CU; vals 8-aligned
+--                                    array of (addr, len); res checked writable first; per slice
+--                                    max(10, len/2) CU; writes the 32-byte hash (`Pda.Sha.h`, the
+--                                    SAME function PDAs use)
+--   sol_create_program_address(seeds, n, prog, out)      1500 CU; > 16 seeds or a seed > 32
+--                                    bytes faults; a curve point returns 1; else writes, returns 0
+--   sol_try_find_program_address(seeds, n, prog, out, bump)  1500 CU, then 1500 per failed bump;
+--                                    bumps 255 down to 1; returns 1 if none
+-- sol_invoke_signed_c is `Runtime.Invoke` (checks) + `Runtime.Exec` (sync, callee); its memory
+-- decoding is with the machine (see docs/RUNTIME.md).
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb, ltb, eqb
+from native.List use length, replicate, take
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from svm.Bytes use rd, le
+from svm.Account use Res, ok, err, bind
+from svm.Runtime.Err use PROGRAM_FAILED_TO_COMPLETE
+from svm.Runtime.Budget use charge, memOpCost, max2, sysvarCost, setReturnCost, LOG_64_UNITS, SYSCALL_BASE_COST, CPI_BYTES_PER_UNIT, SHA256_BASE_COST, MEM_OP_BASE_COST, CREATE_PROGRAM_ADDRESS_UNITS
+from svm.Runtime.Pda use Sha, pda, seedsOk
+
+abbrev pub PFC : ℕ
+PFC = PROGRAM_FAILED_TO_COMPLETE
+abbrev pub MM_INPUT : ℕ
+MM_INPUT = 17179869184
+abbrev pub MAX_RETURN_DATA : ℕ
+MAX_RETURN_DATA = 1024
+
+-- the program's memory, as syscalls translate it
+pub record MemI (M : Type 0) : Type 0 where
+  pub rdM : M → ℕ → ℕ → Res (List ℕ)
+  pub wrM : M → ℕ → List ℕ → Res M
+
+pub record HS : Type 0 where
+  pub cu : ℕ
+  pub prog : ℕ
+  pub retProg : ℕ
+  pub ret : List ℕ
+  -- Clock: slot, epoch_start_timestamp, epoch, leader_schedule_epoch, unix_timestamp (as u64 bit patterns)
+  pub clock : List ℕ
+  pub logs : List ℕ
+
+pub data SR (M : Type 0) : Type 0 where
+  sok : ℕ → M → HS → SR M
+  serr : ℕ → SR M
+
+abbrev pub chg : {M : Type 0} → HS → ℕ → (HS → SR M) → SR M
+chg hs c k = elim (charge hs.cu c) [ ok m ↦ k (record hs { cu = m }) | err e ↦ serr e ]
+
+abbrev pub then : {M A : Type 0} → Res A → (A → SR M) → SR M
+then r k = elim r [ ok a ↦ k a | err e ↦ serr e ]
+
+-- a list of n numbers as one little-endian 8n-byte string
+unfoldable pub les : List ℕ → List ℕ
+les [] = []
+les (x ∷ xs) = le 8 x ++ les xs
+
+-- the first difference of two byte strings as an i32 bit pattern (0 if none)
+unfoldable pub cmpI32 : List ℕ → List ℕ → ℕ
+cmpI32 [] ys = 0
+cmpI32 (x ∷ xs) [] = 0
+cmpI32 (x ∷ xs) (y ∷ ys) = cond (eqb x y) (cmpI32 xs ys) (cond (leb y x) (x - y) (4294967296 - (y - x)))
+
+unfoldable pub clockSys : {M : Type 0} → MemI M → HS → M → ℕ → SR M
+clockSys I hs m a = chg hs (sysvarCost 40) (λ hs1.
+  cond (eqb (a % 8) 0 && ltb a MM_INPUT) (then (I.wrM m a (les hs1.clock)) (λ m1. sok 0 m1 hs1)) (serr PFC))
+
+unfoldable pub log64 : {M : Type 0} → HS → M → ℕ → ℕ → ℕ → ℕ → ℕ → SR M
+log64 hs m a b c d e = chg hs LOG_64_UNITS (λ hs1. sok 0 m (record hs1 { logs = hs1.logs ++ (a ∷ b ∷ c ∷ d ∷ e ∷ []) }))
+
+-- |a - b| < n
+abbrev pub overlap : ℕ → ℕ → ℕ → Bool
+overlap a b n = cond (leb a b) (ltb (b - a) n) (ltb (a - b) n)
+
+unfoldable pub memcpy : {M : Type 0} → MemI M → Bool → HS → M → ℕ → ℕ → ℕ → SR M
+memcpy I checkOverlap hs m dst src n = chg hs (memOpCost n) (λ hs1.
+  cond (checkOverlap && overlap dst src n) (serr PFC)
+    (then (I.rdM m src n) (λ bs. then (I.wrM m dst bs) (λ m1. sok 0 m1 hs1))))
+
+unfoldable pub memset : {M : Type 0} → MemI M → HS → M → ℕ → ℕ → ℕ → SR M
+memset I hs m dst c n = chg hs (memOpCost n) (λ hs1. then (I.wrM m dst (replicate n (c % 256))) (λ m1. sok 0 m1 hs1))
+
+unfoldable pub memcmp : {M : Type 0} → MemI M → HS → M → ℕ → ℕ → ℕ → ℕ → SR M
+memcmp I hs m a b n res = chg hs (memOpCost n) (λ hs1.
+  then (I.rdM m a n) (λ xs. then (I.rdM m b n) (λ ys.
+    cond (eqb (res % 4) 0) (then (I.wrM m res (le 4 (cmpI32 xs ys))) (λ m1. sok 0 m1 hs1)) (serr PFC))))
+
+unfoldable pub setReturn : {M : Type 0} → MemI M → HS → M → ℕ → ℕ → SR M
+setReturn I hs m a n = chg hs (setReturnCost n) (λ hs1.
+  cond (ltb MAX_RETURN_DATA n) (serr PFC)
+    (then (I.rdM m a n) (λ bs. sok 0 m (record hs1 { retProg = hs1.prog; ret = bs }))))
+
+abbrev pub min2 : ℕ → ℕ → ℕ
+min2 a b = cond (leb a b) a b
+
+unfoldable pub getReturn : {M : Type 0} → MemI M → HS → M → ℕ → ℕ → ℕ → SR M
+getReturn I hs m buf n pid = chg hs SYSCALL_BASE_COST (λ hs1.
+  let k = min2 n (length hs1.ret) in
+  cond (eqb k 0) (sok (length hs1.ret) m hs1)
+    (chg hs1 ((k + 32) / CPI_BYTES_PER_UNIT) (λ hs2.
+      then (I.wrM m buf (take k hs1.ret)) (λ m1. then (I.wrM m1 pid (le 32 hs1.retProg)) (λ m2. sok (length hs1.ret) m2 hs2)))))
+
+-- the slices (addr, len) of a `vals` array of n 16-byte entries
+unfoldable pub slices : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List (ℕ × ℕ))
+slices I m a zero = ok []
+slices I m a (suc n) = bind (I.rdM m a 16) (λ e. bind (slices I m (a + 16) n) (λ r. ok ((rd 8 e 0, rd 8 e 8) ∷ r)))
+
+-- read every slice, charging per slice
+unfoldable pub hashIn : {M : Type 0} → MemI M → HS → M → List (ℕ × ℕ) → (HS → List ℕ → SR M) → SR M
+hashIn I hs m [] k = k hs []
+hashIn I hs m ((a, l) ∷ r) k = then (I.rdM m a l) (λ bs. chg hs (max2 MEM_OP_BASE_COST (l / 2)) (λ hs1.
+  hashIn I hs1 m r (λ hs2 rest. k hs2 (bs ++ rest))))
+
+unfoldable pub sha256 : {M : Type 0} → MemI M → Sha → HS → M → ℕ → ℕ → ℕ → SR M
+sha256 I S hs m vals n res = cond (ltb 20000 n) (serr PFC) (chg hs SHA256_BASE_COST (λ hs1.
+  cond (eqb (vals % 8) 0 || eqb n 0)
+    (then (slices I m vals n) (λ ss. hashIn I hs1 m ss (λ hs2 bytes.
+      then (I.wrM m res (le 32 (S.h bytes))) (λ m1. sok 0 m1 hs2))))
+    (serr PFC)))
+
+-- the seeds of a `seeds` array of n (addr, len) entries
+unfoldable pub seedBytes : {M : Type 0} → MemI M → M → List (ℕ × ℕ) → Res (List (List ℕ))
+seedBytes I m [] = ok []
+seedBytes I m ((a, l) ∷ r) = bind (I.rdM m a l) (λ bs. bind (seedBytes I m r) (λ rest. ok (bs ∷ rest)))
+
+unfoldable pub seedsIn : {M : Type 0} → MemI M → M → ℕ → ℕ → Res (List (List ℕ))
+seedsIn I m a n = cond (eqb (a % 8) 0 || eqb n 0) (bind (slices I m a n) (λ ss. bind (seedBytes I m ss) (λ bs.
+  cond (seedsOk bs) (ok bs) (err PFC)))) (err PFC)
+
+unfoldable pub createPA : {M : Type 0} → MemI M → Sha → HS → M → ℕ → ℕ → ℕ → ℕ → SR M
+createPA I S hs m seeds n pid out = chg hs CREATE_PROGRAM_ADDRESS_UNITS (λ hs1.
+  then (seedsIn I m seeds n) (λ ss. then (I.rdM m pid 32) (λ p.
+    cond (S.onCurve (pda S ss (rd 32 p 0))) (sok 1 m hs1)
+      (then (I.wrM m out (le 32 (pda S ss (rd 32 p 0)))) (λ m1. sok 0 m1 hs1)))))
+
+-- bumps b, b-1, …, 1; one charge per failed attempt
+unfoldable pub findLoop : {M : Type 0} → MemI M → Sha → HS → M → List (List ℕ) → ℕ → ℕ → ℕ → ℕ → SR M
+findLoop I S hs m ss p out bumpOut zero = sok 1 m hs
+findLoop I S hs m ss p out bumpOut (suc b) =
+  cond (seedsOk (ss ++ ((suc b) ∷ []) ∷ []) && not (S.onCurve (pda S (ss ++ ((suc b) ∷ []) ∷ []) p)))
+    (then (I.wrM m out (le 32 (pda S (ss ++ ((suc b) ∷ []) ∷ []) p))) (λ m1. then (I.wrM m1 bumpOut ((suc b) ∷ [])) (λ m2. sok 0 m2 hs)))
+    (chg hs CREATE_PROGRAM_ADDRESS_UNITS (λ hs1. findLoop I S hs1 m ss p out bumpOut b))
+
+unfoldable pub findPA : {M : Type 0} → MemI M → Sha → HS → M → ℕ → ℕ → ℕ → ℕ → ℕ → SR M
+findPA I S hs m seeds n pid out bumpOut = chg hs CREATE_PROGRAM_ADDRESS_UNITS (λ hs1.
+  then (seedsIn I m seeds n) (λ ss. then (I.rdM m pid 32) (λ p. findLoop I S hs1 m ss (rd 32 p 0) out bumpOut 255)))

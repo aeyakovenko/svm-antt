@@ -51,6 +51,7 @@ to a newer LiteSVM.
 | `Runtime.Tx` | A transaction's instructions run on uncommitted state. Then the rent-state rule over the message's writable accounts (LiteSVM lib.rs `check_accounts_rent`, utils/rent.rs, which follow Agave's svm rent_state.rs), then commit with deletion at 0 lamports. **One step removed:** transcribed from LiteSVM's copy, not from the Agave `svm` crate. | — (tested) |
 | `Runtime.Budget` | One CU meter per transaction (invoke_context.rs `ComputeMeter`); the limit is the requested value or 200000 per non-builtin and 3000 per builtin instruction, capped at 1.4M (compute_budget_instruction_details.rs); syscall costs (execution_budget.rs). | A sequence of charges succeeds exactly when their total fits the meter, and leaves the meter minus the total (`charges-ok`, `charges-fit`). This is the CU-bound interface for liveness. |
 | `Runtime.Exec` | What ANY program can do in one instruction, as an inductive relation `Run`: store into data, invoke a callee after `syncIn` (cpi.rs `update_callee_account`: lamports, then length, then owner, with the CALLER's privileges), end with `postIx`. Header values, offsets and callees are all the program's choice. `Chain n` covers nested CPIs among non-registry programs, up to depth `n`; each callee is an sBPF `Run` or the System program. The difftest puppet model uses this `syncIn`. | `svm.Trace.ForeignOk` is reflexive and transitive. Every step of a non-registry program keeps it: a store (`store-foreignOk`), the CPI sync (`syncIn-foreignOk`), deserialization (`post-foreignOk`), and the System program (`system-fo`). **Every run of a program outside the registry, CPIs to other such programs and to System included, keeps `ForeignOk`** (`run-foreignOk`, `chain-foreignOk`, `top-foreignOk`). Trace's foreign-step hypothesis is thereby DERIVED from the runtime rules. What remains assumed is the SPL spec (`SplSpec`) and that the operational model is right (tested). |
+| `Runtime.Sys` | R1: syscall semantics over an abstract memory `MemI M` (the sBPF machine's memory and the puppet's scratch are both instances) and a host state (CU meter, program id, return data, Clock, log). Covers clock (SIMD-0459 input-region and alignment checks), log_64, memcpy/memmove/memset/memcmp, set/get return data, sha256 (with the SAME `Pda.Sha.h` as PDAs), create/try_find program address. `sol_invoke_signed_c` is `Runtime.Invoke` plus `Runtime.Exec`; its decoding from memory is left to the machine. | — (tested: 27 vectors) |
 | `Runtime.Pda` | `create_program_address` and `try_find_program_address` (bumps 255 down to 1; 0 is never tried). | Unless SHA-256 collides on the two preimages, a PDA determines its program (`pda-prog`). |
 | `Runtime.Invoke` | CPI checks (cpi.rs:773-891, invoke_context.rs:275-304 and 349-496). Signer seeds are derived with the caller's id. Pass 1: every meta must be a transaction account. Pass 2: in meta order, with duplicate flags OR-ed, the key must be a caller account and no writable or signer escalation is allowed. Then the program id must be a caller account. `push` checks reentrancy, then balance, then depth 5. | No privilege escalation (`cpi-writable`, `cpi-signer`). Reentrancy only as direct self-recursion; depth below 5 (`push-ok`). A CPI never signs for another program's PDA unless SHA-256 collides (`signPdas-foreign`). Every checked CPI satisfies `svm.Trace.sigOk` for a `World` whose PDA classification SHA-256 induces (`cpi-sigOk`). |
 
@@ -94,7 +95,7 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 | D14 | `Sbf.Isa` host | stateless `host : ℕ → (ℕ→ℕ) → Mem → SysRes`; `inOk` fixed per run | CPI, return data and CU need host state; a callee's realloc remaps the caller's region (cpi.rs:867-888) | blocks R1 | parameterize `Cfg`/`St`/`SysRes` by a host-state type (proposal to antt-sbf; arbitration requested) |
 | D15 | everywhere except `Runtime.Budget` | no compute budget | 1.4M CU per transaction; 200k default per non-builtin instruction; 1 CU per sBPF instruction; syscall costs (invoke 946, PDA 1500 per attempt, sha256 85 + …); `ComputationalBudgetExceeded`, or `ProgramFailedToComplete` for the instruction meter | over-approximation: liveness claims need a CU bound | `Runtime.Budget` provides the meter and `charges-fit`; the per-instruction meter lives with the machine (D14) |
 | D16 | `Account.Ix` | Clock slot only | Clock also has `unix_timestamp`, `epoch` and others (40 bytes; Percolator reads slot and ts) | missing input | `Sbf.Host.clockMem` takes ts; `Ix` should carry it |
-| D17 | — | no return data | one transaction-wide slot (program id, ≤1024 bytes), reset at the start of every instruction, CPI included | missing | with the syscall host (D14) |
+| D17 | `Account`/`Trace` | no return data | one transaction-wide slot (program id, ≤1024 bytes), reset at the start of every instruction, CPI included | missing in the account model | `Runtime.Sys.HS` carries it; wiring with D14 |
 
 ## Not modeled in Runtime (the remaining gap)
 
@@ -105,12 +106,10 @@ is **unsound** for safety. An error-code-only divergence moves no success/failur
 * Fees and the fee payer; nonce accounts; address lookup tables; precompiles; sysvar accounts
   other than Clock and Rent; System instructions other than CreateAccount, Assign, Transfer and
   Allocate (`System.UNMODELED`).
-* Syscalls (R1) other than PDA derivation: clock, return data, logs, mem ops and sha256 wait on
-  the host interface (D14). Their Agave rules and costs are collected for that milestone:
-  * `sol_memcpy_` faults on overlap (`|src-dst| < n`, CopyOverlapping);
-  * `memcmp` writes an i32 result;
-  * `get_return_data` returns the full length and copies `min`;
-  * sysvar getters cost `100 + size`.
+* Wiring `Runtime.Sys` into the sBPF machine waits on the host interface (D14). Return data
+  across a CPI is not tested: it is reset at every instruction start and the caller sees what
+  the callee subtree set last. `sol_invoke_signed_c`'s decoding of `SolInstruction`, metas and
+  seeds from memory is not modeled; the difftest puppet builds these structures itself.
 
 ## Differential testing (tools/difftest) — tested, not proved
 
@@ -121,13 +120,14 @@ with `antt nf` at about 0.1-0.2 s per vector. The comparison covers outcome, fai
 error code, the rent account, and each reported account's lamports, owner, length and data
 checksum.
 
-Latest run: **104 vectors. 99 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
+Latest run: **131 vectors. 126 agree; 5 are the known `svm.Spl` error codes (D10); 0 unexpected.**
 
 | group | vectors | covers |
 |---|---|---|
 | System | 26 | signatures, rent, insufficient funds, data on `from`, foreign-owned `from`, read-only, self-transfer, short data, too few accounts, create (in use, unsigned, too big, below rent), assign, allocate, multi-instruction atomicity |
 | deserialization and SIMD-0460 | 42 | balanced and unbalanced moves; spending from a foreign account vs crediting it; read-only lamports and data; stores (owned, read-only, foreign, past data_len, at the end of the reserved space, wholly past it into the serialized metadata, which does not fault); loads (in, past for read-only, foreign, writable, empty, past the reserved space); grow-on-store with and without setting data_len; 10 KiB limit (+10240 ok, +10241 not); shrink; owner change (zeroed, non-zero, zeroed in the same instruction, after shrink, read-only, foreign); custom error; duplicate accounts; rent (below minimum, grandfathered, lowered while rent-paying, closed, grown without rent) |
 | CPI | 20 | System transfer from a signer and from a PDA; signer and writable escalation; duplicate metas with mixed flags; another program's PDA; on-curve seeds; pending foreign spend; pending unbalanced change, passed and unpassed; balanced pending moves; self-recursion; depth 4 vs 5; A→B→A; callee grow seen by the caller; callee growth past the caller's limit; callee store into a read-only account; callee writes the caller sees; pending owner change before a CPI |
+| syscalls (`Runtime.Sys` via the puppet's scratch buffer) | 27 | `sol_get_clock_sysvar` (bytes, misaligned pointer); memcpy (copy, overlap → fault, adjacent ok); memmove overlapping; memset (byte of c); memcmp (<, >, =, misaligned result); return data (set+get, short buffer, zero length, unset, > 1024, overwrite); sha256 (two slices, no slices, too many, misaligned vals); create_program_address (ok, curve point → 1, 17 seeds, 33-byte seed); try_find_program_address (bump search); log_64. CU consumption is not compared |
 | SPL Token | 16 | Transfer and TransferChecked: ok, all, insufficient, wrong owner, unsigned, self, mint mismatch, frozen, uninitialized, read-only source, short data, too few accounts, decimals, wrong mint |
 
 Bugs found by the harness and fixed: System's "too few accounts" is `MissingAccount`
