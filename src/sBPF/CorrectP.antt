@@ -1393,7 +1393,7 @@ pub cp-ite : (X : Ctx) (C : Cfg) (v : Val) (p q : Prog) (o bp bq : ℕ) → WfX 
   → (db : Db) (L : Loc)
   → SpecB C (o + length (cv v 0) + 1) (cp p) bp (Rep X db L) (PostS X p db L) (FailS X p db L)
   → SpecB C (o + length (cv v 0) + 1 + length (cp p) + 1) (cp q) bq (Rep X db L) (PostS X q db L) (FailS X q db L)
-  → SpecB C o (cp (ite v p q)) (length (cv v 0) + (2 + bp + bq)) (Rep X db L) (PostS X (ite v p q) db L) (FailS X (ite v p q) db L)
+  → SpecB C o (cp (ite v p q)) (length (cv v 0) + (2 + Prim.Native.Nat.max bp bq)) (Rep X db L) (PostS X (ite v p q) db L) (FailS X (ite v p q) db L)
 unfolding cp wfP
 cp-ite X C v p q o bp bq wx co wf h db L hp hq =
   let A : List Insn = cv v 0 in
@@ -1402,7 +1402,7 @@ cp-ite X C v p q o bp bq wx co wf h db L hp hq =
   let ex : (b : Bool) → F b → exec (envOf X) (ite v p q) (db, L) ≡ cond b (exec (envOf X) q (db, L)) (exec (envOf X) p (db, L)) =
     λ b f. unfold exec in ev-ok-bind X db L v _ f.0 f.1 ∙ rw f.2 refl in
   let hA = in-l C o A B h in
-  svm.sBPF.StepB.specB-seq C o A B (length A) (2 + bp + bq) _ (PostV X db L T0 0 v) _ _
+  svm.sBPF.StepB.specB-seq C o A B (length A) (2 + Prim.Native.Nat.max bp bq) _ (PostV X db L T0 0 v) _ _
     (specB-rep X C o A db L _ _ hA (fwd-cv v 0) (λ t z. z.0.0) (λ t z. z.0)
       (spec-mono _ o A (Pre X db L T0 0) _ _ _ (FailV X db L v) _ (λ s z. pre0 X db L s z) (λ t z. z)
         (λ t z. (z.0, unfold exec in ev-err-bind X db L v _ (t.regs 0) z.1))
@@ -1441,7 +1441,7 @@ or-r {a = false} e = e
 -- ---- the worst-case instruction count of a statement's block (a loop: n rounds of body + 6, then 3)
 unfoldable pub insnP : Prog → ℕ
 insnP (seq a b) = insnP a + insnP b
-insnP (ite v a b) = length (cv v 0) + (2 + insnP a + insnP b)
+insnP (ite v a b) = length (cv v 0) + (2 + Prim.Native.Nat.max (insnP a) (insnP b))
 insnP (loop n k b) = 1 + (2 + n * (insnP b + 6))
 insnP p = length (cp p)
 

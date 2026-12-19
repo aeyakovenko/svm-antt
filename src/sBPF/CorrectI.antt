@@ -474,7 +474,7 @@ pub iteIB : {sm : Bool} {K : ℕ} → (S : svm.Runtime.Pda.Sha) (code : List svm
   → (Ff X db L v false → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) (o + length (svm.sBPF.Compile.cv v 0) + 1) (svm.sBPF.Compile.cp a) ba (PreI sm K X cp cl db L) (PostI sm K X cp cl a db L) (FailI sm X a db L))
   → (Ff X db L v true → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) (o + length (svm.sBPF.Compile.cv v 0) + 1 + length (svm.sBPF.Compile.cp a) + 1) (svm.sBPF.Compile.cp b) bb
       (PreI sm K X cp cl db L) (PostI sm K X cp cl b db L) (FailI sm X b db L))
-  → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (ite v a b)) (length (svm.sBPF.Compile.cv v 0) + (2 + ba + bb)) (PreI sm K X cp cl db L) (PostI sm K X cp cl (ite v a b) db L) (FailI sm X (ite v a b) db L)
+  → svm.sBPF.StepB.SpecB (svm.Runtime.sBPFHost.rtCfg S code ro) o (svm.sBPF.Compile.cp (ite v a b)) (length (svm.sBPF.Compile.cv v 0) + (2 + Prim.Native.Nat.max ba bb)) (PreI sm K X cp cl db L) (PostI sm K X cp cl (ite v a b) db L) (FailI sm X (ite v a b) db L)
 unfolding svm.sBPF.Compile.cp
 iteIB {sm = sm} {K = K} S code ro X cp cl v a b o ba bb db L wx hs ht ni wv la lb h sa sb =
   let C1 = svm.sBPF.RtLift.refCfgZ X code ro in
@@ -490,7 +490,7 @@ iteIB {sm = sm} {K = K} S code ro X cp cl v a b o ba bb db L wx hs ht ni wv la l
   let M : svm.sBPF.Isa.StH svm.Runtime.sBPFHost.RtH → Type 0 = λ t. (A0 : Db) ×
     ((svm.sBPF.Correct.PostV X db L svm.sBPF.CorrectP.T0 0 v (svm.sBPF.Lift.dn t) × (cl ≡ true → svm.sBPF.RtLift.AgB X.ix A0 db)) × IB t.hs A0) in
   let nA = length A in
-  svm.sBPF.StepB.specB-seq C2 o A B nA (2 + ba + bb) (PreI sm K X cp cl db L) M Post Fl
+  svm.sBPF.StepB.specB-seq C2 o A B nA (2 + Prim.Native.Nat.max ba bb) (PreI sm K X cp cl db L) M Post Fl
     (svm.sBPF.StepB.specB-mono C2 o A nA nA (λ t. (A0 : Db) × PA A0 t) (PreI sm K X cp cl db L) M M Fl Fl
       omega (λ t z. (t.hs.acc, ((svm.sBPF.CorrectP.pre0 X db L (svm.sBPF.Lift.dn t) z.0, z.3), ((z.1, z.2, refl), z.4)))) (λ t z. z) (λ t z. z)
       (svm.sBPF.StepB.specB-ex Db C2 o A nA PA M Fl (λ A0.

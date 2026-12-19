@@ -437,7 +437,7 @@ mod _ {H : Type 0} where
     → ((s : StH H) → s.pc ≡ o → P0 s → (s.stat ≡ running)
         × (svm.sBPF.Isa.cnd k (s.regs d) (svm.sBPF.Isa.operand s.regs src) ≡ true → P2 (record s { pc = suc o + length Pc + 1 }))
         × (svm.sBPF.Isa.cnd k (s.regs d) (svm.sBPF.Isa.operand s.regs src) ≡ false → P1 (record s { pc = suc o })))
-    → SpecB C o (svm.sBPF.Hoare.iteB k d src Pc Qc) (2 + bP + bQ) P0 Q R
+    → SpecB C o (svm.sBPF.Hoare.iteB k d src Pc Qc) (2 + Prim.Native.Nat.max bP bQ) P0 Q R
   unfolding fetch
   specB-ite C o k d src Pc Qc bP bQ P0 P1 P2 Q R lt1 lt2 h hp hq stq runq ob s e p =
     let B = svm.sBPF.Hoare.iteB k d src Pc Qc in
@@ -451,13 +451,13 @@ mod _ {H : Type 0} where
           × (svm.sBPF.Isa.cnd k (s.regs d) (svm.sBPF.Isa.operand s.regs src) ≡ true → P2 (record s { pc = suc o + length Pc + 1 }))
           × (svm.sBPF.Isa.cnd k (s.regs d) (svm.sBPF.Isa.operand s.regs src) ≡ false → P1 (record s { pc = suc o }))
         → fetch C.code s.pc ≡ some (jmp k d src (suc (length Pc)))
-        → (t : StH H) × (m : ℕ) × (m ≤ 2 + bP + bQ) × (run C m s ≡ t) × (((t.pc ≡ o + length (svm.sBPF.Hoare.iteB k d src Pc Qc)) × Q t) ⊎ R t)
+        → (t : StH H) × (m : ℕ) × (m ≤ 2 + Prim.Native.Nat.max bP bQ) × (run C m s ≡ t) × (((t.pc ≡ o + length (svm.sBPF.Hoare.iteB k d src Pc Qc)) × Q t) ⊎ R t)
       go true c r f0 =
         let s1 = record s { pc = suc o + length Pc + 1 } in
         let st1 : step C s ≡ s1 = svm.sBPF.Hoare.step-exec C s _ h.1 r.0 f0
           ∙ svm.sBPF.Hoare.exec-jmp-t C s k d src (suc (length Pc)) (suc o + length Pc + 1) c (svm.sBPF.Hoare.jtgt-fwd s.pc _ lt1 ∙ ap some (rw e omega)) in
         let z = hq s1 refl (r.1 c) in
-        (z.0, 1 + z.1, omega z.2, svm.sBPF.Hoare.run-add C 1 z.1 s ∙ ap (run C z.1) (run-one C s s1 st1) ∙ z.3,
+        (z.0, 1 + z.1, omega (z.2, native.Nat.le-max_right bP bQ), svm.sBPF.Hoare.run-add C 1 z.1 s ∙ ap (run C z.1) (run-one C s s1 st1) ∙ z.3,
          elim z.4 [ inl q ↦ inl (q.0 ∙ rw (svm.sBPF.Hoare.length-iteB k d src Pc Qc) omega, q.1) | inr x ↦ inr x ])
       go false c r f0 =
         let s1 = record s { pc = suc o } in
@@ -466,7 +466,7 @@ mod _ {H : Type 0} where
         let z = hp s1 refl (r.2 c) in
         let r1 : run C (1 + z.1) s ≡ z.0 = svm.sBPF.Hoare.run-add C 1 z.1 s ∙ ap (run C z.1) (run-one C s s1 st1) ∙ z.3 in
         elim z.4
-          [ inr x ↦ (z.0, 1 + z.1, omega z.2, r1, inr x)
+          [ inr x ↦ (z.0, 1 + z.1, omega (z.2, native.Nat.le-max_left bP bQ), r1, inr x)
           | inl q ↦
               let u = z.0 in
               let fj : fetch C.code u.pc ≡ some (ja (length Qc)) =
@@ -476,7 +476,7 @@ mod _ {H : Type 0} where
                   ∙ svm.sBPF.Hoare.fetch-app-r Pc (ja (length Qc) ∷ Qc) 0 in
               let u2 = record u { pc = suc u.pc + length Qc } in
               let st2 : step C u ≡ u2 = svm.sBPF.Hoare.step-exec C u _ h.1 (runq u q.1) fj ∙ svm.sBPF.Hoare.exec-ja C u (length Qc) _ (svm.sBPF.Hoare.jtgt-fwd u.pc (length Qc) lt2) in
-              (u2, 1 + z.1 + 1, omega z.2, svm.sBPF.Hoare.run-add C (1 + z.1) 1 s ∙ ap (run C 1) r1 ∙ run-one C u u2 st2,
+              (u2, 1 + z.1 + 1, omega (z.2, native.Nat.le-max_left bP bQ), svm.sBPF.Hoare.run-add C (1 + z.1) 1 s ∙ ap (run C 1) r1 ∙ run-one C u u2 st2,
                inl (rw (q.0, svm.sBPF.Hoare.length-iteB k d src Pc Qc) omega, stq u _ q.1)) ]
 
   pub specB-pure : (C : CfgH H) (o : ℕ) (c : List Insn) (b : ℕ) (P Q R : StH H → Type 0) (F : Type 0)
