@@ -3,7 +3,8 @@
 //!
 //! usage: sbpf-harness FIXTURE.json [PROGRAM.so]
 //!
-//! Fixture keys: `program` (path, relative to the fixture), `features` ("mainnet" | "simd0460"),
+//! Fixture keys: `program` (path, relative to the fixture), `programs` (other programs to load:
+//! [{name, path, key?}], e.g. a CPI callee; its key as for accounts), `features` ("mainnet" | "simd0460"),
 //! `clock` {slot, unix_timestamp}, `accounts` [{name, owner, lamports, data (hex), executable,
 //! signer, writable, key?}], `metas` (account names in instruction order, repeats allowed;
 //! default: `accounts` in order), `data` (hex instruction data), `cu_limit`.
@@ -149,6 +150,15 @@ fn main() {
         let name = a["name"].as_str().unwrap().to_string();
         let k = ctx.key_of(&name, a["key"].as_str());
         ctx.keys.insert(name, k);
+    }
+    // other programs (CPI callees), keyed like accounts
+    for pr in fx["programs"].as_array().cloned().unwrap_or_default() {
+        let name = pr["name"].as_str().expect("program name").to_string();
+        let k = ctx.key_of(&name, pr["key"].as_str());
+        ctx.keys.insert(name, k);
+        let path = PathBuf::from(pr["path"].as_str().expect("program path"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        svm.add_program(k, &bytes).expect("callee program load");
     }
     let mut signers: Vec<Keypair> = Vec::new();
     let mut flags: HashMap<String, (bool, bool)> = HashMap::new();

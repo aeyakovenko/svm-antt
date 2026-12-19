@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""simd0460-test: SIMD-0460's load-past-data_len fault on LiteSVM against the model (src/sBPF/FaultTest.antt,
+whose refl theorems state the model's outcome: past-faults, inside-halts). Emits both ELFs, runs each in
+the mainnet and simd0460 feature modes. Env: ANTT, HARNESS, OUT."""
+import json, os, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
+H = os.environ["HARNESS"]; out = os.environ.get("OUT", "/tmp")
+data = (bytes(range(1, 9)) + bytes(8)).hex()   # as FaultTest.db0
+want = {"past": ("err", "AccountDataTooSmall"), "inside": ("ok", None)}
+bad = 0
+for so in ("past", "inside"):
+    path = os.path.join(out, f"ft-{so}.so")
+    subprocess.run([os.path.join(here, "emit"), os.path.join(root, "src/sBPF/FaultTest.antt"), f"{so}Elf", path], check=True, capture_output=True)
+    for mode in ("mainnet", "simd0460"):
+        fx = {"program": path, "features": mode, "data": "",
+              "accounts": [{"name": "a", "owner": "someone", "lamports": 1000000, "data": data, "writable": False}]}
+        json.dump(fx, open(os.path.join(out, "ft.json"), "w"))
+        r = json.loads(subprocess.run([H, os.path.join(out, "ft.json")], capture_output=True, text=True).stdout)
+        st, er = want[so]
+        okk = r["status"] == st and (er is None or er in str(r["err"]))
+        bad += not okk
+        print(f"{so:7} {mode:9} {r['status']} {r['err']}  model: {'faulted' if st == 'err' else 'halted, r0 = 0'}  {'AGREE' if okk else 'DIFFER'}")
+sys.exit(1 if bad else 0)

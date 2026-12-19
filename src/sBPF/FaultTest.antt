@@ -1,0 +1,47 @@
+-- SIMD-0460's rule, tested on both sides: a load past an account's data_len faults (the account
+-- below is read-only, so not changeable). The model (`Isa.run` with `Load.inOk`) is checked by refl;
+-- the same code as an ELF (`pastElf`, `insideElf`) runs on LiteSVM with the gates on
+-- (tools/sbpf/cases/simd0460.json). Account 0 has 16 data bytes; its data starts at input offset 96.
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from svm.Account use Account, Db, Ix
+from svm.Serial use image
+from svm.sBPF.Isa use Insn, ldx, exit, Stat, halted, faulted, run, start
+from svm.sBPF.Load use inOk
+from svm.sBPF.Host use stdHost
+from svm.sBPF.Elf use elf
+
+abbrev ix0 : Ix
+ix0 = record { prog = 5; accs = [ 7 ]; signers = []; writable = []; ixd = []; slot = 0; slot_ok = omega }
+
+abbrev db0 : Db
+db0 k = record { lamports = 1000000; owner = 9; executable = std.Bool.false; bytes = [ 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0 ] }
+
+abbrev past : List Insn
+past = [ ldx 8 0 1 112, exit ]
+
+abbrev inside : List Insn
+inside = [ ldx 8 0 1 104, exit ]
+
+abbrev runSt : List Insn → svm.sBPF.Isa.St
+runSt c = run (record { code = c; ro = []; inOk = λ u. inOk ix0 db0 ix0.prog; host = stdHost 0 0 }) 4 (start (image ix0 db0))
+
+abbrev runIt : List Insn → Stat × ℕ
+runIt c = ((runSt c).stat, (runSt c).regs 0)
+
+pub past-faults : (runIt past).0 ≡ faulted
+unfolding run svm.sBPF.Isa.step start svm.sBPF.Isa.fetch svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.load svm.sBPF.Isa.inside svm.sBPF.Isa.wadd svm.sBPF.Isa.sext16 svm.sBPF.Isa.regs0 svm.sBPF.Isa.setR image inOk svm.sBPF.Load.segs svm.sBPF.Load.segsFrom svm.sBPF.Load.anySeg svm.sBPF.Load.inSeg svm.sBPF.Load.changeable svm.Bytes.le svm.Bytes.wr native.List.replicate svm.Serial.slots svm.Serial.slotAt svm.Account.isDup svm.Account.mem svm.Serial.fullSlot svm.Serial.slotHdr svm.Serial.slotTail
+past-faults = refl
+
+pub inside-halts : runIt inside ≡ (halted, 0)
+unfolding run svm.sBPF.Isa.step start svm.sBPF.Isa.fetch svm.sBPF.Isa.exec svm.sBPF.Isa.setOpt svm.sBPF.Isa.load svm.sBPF.Isa.inside svm.sBPF.Isa.wadd svm.sBPF.Isa.sext16 svm.sBPF.Isa.regs0 svm.sBPF.Isa.setR svm.sBPF.Isa.ret image inOk svm.sBPF.Load.segs svm.sBPF.Load.segsFrom svm.sBPF.Load.anySeg svm.sBPF.Load.inSeg svm.sBPF.Load.changeable svm.Bytes.le svm.Bytes.wr native.List.replicate svm.Serial.slots svm.Serial.slotAt svm.Account.isDup svm.Account.mem svm.Serial.fullSlot svm.Serial.slotHdr svm.Serial.slotTail svm.Bytes.rd svm.Bytes.byte
+inside-halts = refl
+
+pub pastElf : List ℕ
+unfolding elf svm.sBPF.Elf.text svm.sBPF.Elf.enc
+pastElf = elf past
+
+pub insideElf : List ℕ
+unfolding elf svm.sBPF.Elf.text svm.sBPF.Elf.enc
+insideElf = elf inside
